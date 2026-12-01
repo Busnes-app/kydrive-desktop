@@ -45,7 +45,7 @@ public struct MenuContent: View {
             Hairline()
             HStack {
                 SettingsButton().buttonStyle(KyButtonStyle())
-                Button("Quit \(Brand.name)") { NSApp.terminate(nil) }.buttonStyle(KyButtonStyle())
+                Button("Quit " + Brand.name) { NSApp.terminate(nil) }.buttonStyle(KyButtonStyle())
             }
         }
         .padding(16)
@@ -59,8 +59,8 @@ public struct MenuContent: View {
         Card {
             // Each label sits above its full-width field.
             VStack(alignment: .leading, spacing: 6) {
-                Text("\(Brand.name) address").font(KyType.nav)
-                TextField("https://drive.example.com", text: $server).accessibilityLabel(Text("\(Brand.name) address"))
+                Text(verbatim: "\(Brand.name) address").font(KyType.nav)
+                TextField("https://drive.example.com", text: $server).accessibilityLabel(Text(verbatim: "\(Brand.name) address"))
                     .disabled(model.linking)
                 Text("Computer name").font(KyType.nav).padding(.top, 10)
                 TextField("This computer's name", text: $name).accessibilityLabel(Text("Computer name"))
@@ -84,7 +84,7 @@ public struct MenuContent: View {
     private var signInForm: some View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
-                Text("\(Brand.name) no longer accepts this computer's sign-in. Sign in again with the same account to keep syncing your workspaces.")
+                Text(verbatim: "\(Brand.name) no longer accepts this computer's sign-in. Sign in again with the same account to keep syncing your workspaces.")
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button(model.linking ? "Waiting for approval in your browser…" : "Sign in again") { Task { await model.signIn() } }
@@ -161,9 +161,9 @@ public struct MenuContent: View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Unlink this computer?").font(KyType.section)
-                Text("\(Brand.name) stops syncing and this computer is revoked on the server.")
+                Text(verbatim: "\(Brand.name) stops syncing and this computer is revoked on the server.")
                     .fixedSize(horizontal: false, vertical: true)
-                Toggle("Also remove \(Brand.name) files from this computer (unuploaded edits are kept in Unsynced)", isOn: $removeFiles)
+                Toggle("Also remove " + Brand.name + " files from this computer (unuploaded edits are kept in Unsynced)", isOn: $removeFiles)
                 HStack {
                     Button("Cancel") { unlinking = false }.buttonStyle(KyButtonStyle())
                     Button("Unlink") {
@@ -192,7 +192,7 @@ struct BrandRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 28, height: 28)
-            Text(Brand.name).font(.system(size: 17, weight: .bold))
+            Text(verbatim: Brand.name).font(.system(size: 17, weight: .bold))
         }
     }
 }
@@ -375,7 +375,7 @@ struct HeldDeletesBanner: View {
     var fill = false
     var body: some View {
         Banner(danger: false, verbatim: "\(workspace.heldDeletes) items were deleted from \(workspace.name) on this computer.", fill: fill) {
-            Button("Delete from \(Brand.name) too") { Task { await model.confirmDeletes(workspace: workspace.id, allow: true) } }
+            Button("Delete from " + Brand.name + " too") { Task { await model.confirmDeletes(workspace: workspace.id, allow: true) } }
                 .buttonStyle(KyButtonStyle(kind: .danger))
             Button("Restore them") { Task { await model.confirmDeletes(workspace: workspace.id, allow: false) } }
                 .buttonStyle(KyButtonStyle())

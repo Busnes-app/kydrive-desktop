@@ -1,4 +1,4 @@
-# CI: launch KyDrive (an exe, or shell:AppsFolder\<family>!App), then check that it started the
+# CI: launch the app (an exe, or shell:AppsFolder\<family>!App), then check that it started the
 # core on $Socket and that its window shows the link form, which it renders only after the
 # core has answered Status. Saves a screenshot to $Shot.
 param([string]$Target, [string]$Socket, [string]$Shot)
@@ -9,12 +9,15 @@ function Find($scope, $name) {
     $scope.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.PropertyCondition]::new($ae::NameProperty, $name))
 }
 
+# The window and label carry the product name from assets/brand-build.json (scripts/brand.py).
+$name = (Get-Content (Join-Path $PSScriptRoot '..\assets\brand-build.json') -Raw | ConvertFrom-Json).products.kydrive.native.name
+
 Start-Process $Target
 $form = $null
 for ($i = 0; $i -lt 60 -and -not $form; $i++) {
     Start-Sleep -Milliseconds 500
-    $window = $ae::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, [Windows.Automation.PropertyCondition]::new($ae::NameProperty, 'KyDrive'))
-    if ($window) { $form = Find $window 'KyDrive address' }
+    $window = $ae::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, [Windows.Automation.PropertyCondition]::new($ae::NameProperty, $name))
+    if ($window) { $form = Find $window "$name address" }
 }
 
 $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
