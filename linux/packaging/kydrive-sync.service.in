@@ -1,5 +1,5 @@
 [Unit]
-Description=KyDrive sync core
+Description=Zentri.me Drive sync core
 After=graphical-session.target
 
 [Service]

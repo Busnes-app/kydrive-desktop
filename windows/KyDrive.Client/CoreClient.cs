@@ -28,7 +28,7 @@ public static class Upgrade
     public static bool Older(string? core, Version shell) =>
         Version.TryParse(core, out var v) && Plain(v) < Plain(shell);
 
-    public const string OlderRunning = "An older KyDrive is still running. Log out and back in to finish the upgrade.";
+    public const string OlderRunning = "An older " + Brand.Name + " is still running. Log out and back in to finish the upgrade.";
 
     // Q8: the released 0.6.0 core reports no version and has no Quit. The process that answered
     // (CoreClient.PeerProcessId) is ended if it is this user's core running from another folder
@@ -127,7 +127,7 @@ public sealed class CoreClient(string socketPath, string accountID = "")
         }
         catch (SocketException e)
         {
-            throw new CoreNotRunningException("KyDrive sync is not running: " + e.Message);
+            throw new CoreNotRunningException(Brand.Name + " sync is not running: " + e.Message);
         }
         try
         {
@@ -144,7 +144,7 @@ public sealed class CoreClient(string socketPath, string accountID = "")
         }
         catch (Exception e) when (e is IOException or JsonException or KeyNotFoundException)
         {
-            throw new CoreException("KyDrive sync stopped: " + e.Message);
+            throw new CoreException(Brand.Name + " sync stopped: " + e.Message);
         }
     }
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 	"github.com/Busnes-app/kydrive-desktop/core/engine"
 	"github.com/zalando/go-keyring"
 )
@@ -77,7 +78,7 @@ func (m *accountManager) resolve(id string) (*Core, error) {
 		for _, d := range m.accounts {
 			if d.db.Get("server") != "" {
 				if only != nil {
-					return nil, errors.New("choose a KyDrive account")
+					return nil, errors.New("choose a " + brand.Name + " account")
 				}
 				only = d
 			}
@@ -89,7 +90,7 @@ func (m *accountManager) resolve(id string) (*Core, error) {
 	}
 	d := m.accounts[id]
 	if d == nil {
-		return nil, errors.New("unknown KyDrive account")
+		return nil, errors.New("unknown " + brand.Name + " account")
 	}
 	return &Core{d: d, ctx: m.ctx}, nil
 }
@@ -192,7 +193,7 @@ func (m *accountManager) addAccount(in LinkArgs, out *AccountStatus) error {
 	d.prepareAccount = func(server string, t api.Token) error {
 		id := accountID(server, tokenAccount(t))
 		if id == "" {
-			return errors.New("KyDrive did not supply an immutable account identity; update the server before adding accounts")
+			return errors.New(brand.Name + " did not supply an immutable account identity; update the server before adding accounts")
 		}
 		if err := m.checkAccount(d, server, t); err != nil {
 			return err
@@ -453,7 +454,7 @@ func (c *AccountsCore) Quit(_ struct{}, out *struct{}) error {
 			for _, v := range locked {
 				v.work.Unlock()
 			}
-			return errors.New("KyDrive is syncing; try again shortly")
+			return errors.New(brand.Name + " is syncing; try again shortly")
 		}
 		locked = append(locked, d)
 		d.mu.Lock()

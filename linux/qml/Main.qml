@@ -3,11 +3,11 @@ import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// The KyDrive window: link this computer, then choose workspaces, answer held deletes, see
+// The app window: link this computer, then choose workspaces, answer held deletes, see
 // conflicts and unlink. Everything shown comes from the core (Core = CoreClient).
 Kirigami.ApplicationWindow {
     id: root
-    title: "KyDrive"
+    title: brandName
     width: Kirigami.Units.gridUnit * 30
     height: Kirigami.Units.gridUnit * 36
     property bool addingAccount: false
@@ -112,7 +112,7 @@ Kirigami.ApplicationWindow {
                 mipmap: true
             }
             Controls.Label {
-                text: "KyDrive"
+                text: brandName
                 font.pixelSize: theme.typeSection
                 font.weight: Font.Bold
                 color: theme.inkStrong
@@ -194,7 +194,7 @@ Kirigami.ApplicationWindow {
                     KyButton {
                         theme: root.ky
                         kind: "danger"
-                        text: i18n("Delete from KyDrive too")
+                        text: i18n("Delete from %1 too", brandName)
                         onClicked: Core.confirmDeletes(modelData.ID, true)
                     }
                     KyButton {
@@ -214,7 +214,7 @@ Kirigami.ApplicationWindow {
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.typeBody
                     color: theme.inkStrong
-                    text: i18n("KyDrive no longer accepts this computer's sign-in. Sign in again with the same account to keep syncing your workspaces.")
+                    text: i18n("%1 no longer accepts this computer's sign-in. Sign in again with the same account to keep syncing your workspaces.", brandName)
                 }
                 RowLayout {
                     Layout.topMargin: Kirigami.Units.gridUnit
@@ -240,12 +240,12 @@ Kirigami.ApplicationWindow {
                 theme: root.ky
                 visible: root.addingAccount || (!root.linked && !root.signedOut)
                 // Each label sits above its full-width field.
-                FieldLabel { theme: root.ky; text: i18n("KyDrive address") }
+                FieldLabel { theme: root.ky; text: i18n("%1 address", brandName) }
                 KyField {
                     id: server
                     theme: root.ky
                     Layout.fillWidth: true
-                    Accessible.name: i18n("KyDrive address")
+                    Accessible.name: i18n("%1 address", brandName)
                     placeholderText: "https://drive.example.com"
                     enabled: !Core.linking
                 }
@@ -457,7 +457,7 @@ Kirigami.ApplicationWindow {
         id: unlinkDialog
         title: i18n("Unlink this computer?")
         onOpened: removeFiles.checked = false // removing files is chosen afresh each time
-        subtitle: i18n("KyDrive stops syncing and this computer is revoked on the server.")
+        subtitle: i18n("%1 stops syncing and this computer is revoked on the server.", brandName)
         standardButtons: Kirigami.Dialog.Cancel
         customFooterActions: [
             Kirigami.Action {
@@ -472,7 +472,7 @@ Kirigami.ApplicationWindow {
         ]
         Controls.CheckBox {
             id: removeFiles
-            text: i18n("Also remove KyDrive files from this computer (unuploaded edits are kept in Unsynced)")
+            text: i18n("Also remove %1 files from this computer (unuploaded edits are kept in Unsynced)", brandName)
         }
     }
 }

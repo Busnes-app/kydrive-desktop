@@ -22,11 +22,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 var (
 	ErrRevoked   = errors.New("this computer's link was revoked")
-	ErrSignedOut = errors.New("KyDrive no longer accepts this computer's credentials")
+	ErrSignedOut = errors.New(brand.Name + " no longer accepts this computer's credentials")
 )
 
 // Unsynced is the folder under the root that keeps edits the server never received.
@@ -222,10 +223,10 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		if err == nil {
 			// Complete hosted claims are authoritative; local IDs belong to legacy servers.
 			if held := e.DB.Get("user_id"); account.Issuer == "" && held != "" && held != account.UserID {
-				return errors.New("KyDrive returned a different account identity")
+				return errors.New(brand.Name + " returned a different account identity")
 			}
 			if held := e.DB.Get("issuer"); held != "" && (held != account.Issuer || e.DB.Get("sub") != account.Sub || e.DB.Get("org_id") != account.OrgID) {
-				return errors.New("KyDrive returned a different KyIdentity account")
+				return errors.New(brand.Name + " returned a different sign-in account")
 			}
 			if err := e.DB.SetConfig(map[string]string{"user_id": account.UserID, "user": account.User, "issuer": account.Issuer, "sub": account.Sub, "org_id": account.OrgID, "identity_checked": "1"}); err != nil {
 				return err
@@ -259,7 +260,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		// The workspace folder moved elsewhere with a link (a Windows junction) left in its place:
 		// nothing syncs through it, or what the scan cannot see would be trashed.
 		if fi, err := os.Lstat(e.dir(w)); err == nil && fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
-			failed = errors.Join(failed, fmt.Errorf("%s: %s is a link; KyDrive does not sync through links. Move the folder back to sync it", w.Name, e.dir(w)))
+			failed = errors.Join(failed, fmt.Errorf("%s: %s is a link; %s does not sync through links. Move the folder back to sync it", w.Name, e.dir(w), brand.Name))
 			continue
 		}
 		if w.Cursor >= 0 && !w.AllowDeletes && list[i].Role != "reader" && missing(e.dir(w)) {

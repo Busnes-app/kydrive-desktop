@@ -1,4 +1,5 @@
 #include "Autostart.h"
+#include "Brand.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -97,8 +98,8 @@ void Autostart::setEnabled(bool on)
         QDir().mkpath(QFileInfo(m_file).absolutePath());
         QSaveFile f(m_file);
         ok = f.open(QIODevice::WriteOnly)
-            && f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=KyDrive\nExec=%1\nIcon=com.kysecurity.drive\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
-                           .arg(quoted(m_exec)).toUtf8()) > 0
+            && f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=%2\nExec=%1\nIcon=com.kysecurity.drive\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
+                           .arg(quoted(m_exec), QStringLiteral(KY_BRAND_NAME)).toUtf8()) > 0
             && f.commit();
     } else if (QFileInfo::exists(m_file)) {
         ok = QFile::remove(m_file);

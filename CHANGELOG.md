@@ -2,6 +2,8 @@
 
 ## 0.7.0 — pending
 
+- The app shows as Zentri.me Drive on every OS: window, menu bar and tray, notifications, dialogs, core messages, the link page, the Linux desktop entry, AppStream and systemd unit, the macOS bundle name and the Windows package name. The name comes from ky-ui's `brand-build.json` through `scripts/brand.py`. Bundle and package IDs, binaries, `~/KyDrive`, the keyring service and the startup entries are unchanged, so upgrades keep their data, sign-in and Start at login.
+
 - Accept complete matching hosted identities without a legacy local user ID, preserving strict issuer/subject/organization checks and account storage through upgrades.
 - Keep the Linux Add account form in add mode after approval fails, so retry cannot accidentally relink the selected account.
 

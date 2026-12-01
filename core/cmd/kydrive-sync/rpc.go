@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 	"github.com/Busnes-app/kydrive-desktop/core/engine"
 	"github.com/Busnes-app/kydrive-desktop/core/link"
 )
@@ -67,11 +68,11 @@ type LinkArgs struct{ Server, Name string }
 func serverOrigin(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return "", errors.New("enter the KyDrive address, e.g. https://drive.example.com")
+		return "", errors.New("enter the " + brand.Name + " address, e.g. https://drive.example.com")
 	}
 	ip := net.ParseIP(u.Hostname())
 	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()))) {
-		return "", errors.New("KyDrive must be reached over https")
+		return "", errors.New(brand.Name + " must be reached over https")
 	}
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
@@ -169,7 +170,7 @@ func (c *Core) Link(in LinkArgs, _ *struct{}) error {
 	if restore {
 		held, err := serverOrigin(heldServer)
 		if err != nil || held != server {
-			return errors.New("use this account's KyDrive server to restore its link")
+			return errors.New("use this account's " + brand.Name + " server to restore its link")
 		}
 		return c.SignIn(struct{}{}, &struct{}{})
 	}
@@ -343,18 +344,18 @@ func (d *daemon) sameAccount(tok api.Token) error {
 		if tok.UserID == id {
 			return nil
 		}
-		return errors.New("the sign-in did not confirm the same KyDrive account; sign in with the original account, or unlink to use another account")
+		return errors.New("the sign-in did not confirm the same " + brand.Name + " account; sign in with the original account, or unlink to use another account")
 	}
 	switch was := d.db.Get("user"); {
 	case was == "":
-		return errors.New("this computer was linked before KyDrive recorded which account it syncs, so it cannot sign in again; unlink, then link it")
+		return errors.New("this computer was linked before " + brand.Name + " recorded which account it syncs, so it cannot sign in again; unlink, then link it")
 	case !strings.EqualFold(tok.User, was): // the server's usernames are unique regardless of case
 		return fmt.Errorf("you signed in as %s, but this computer syncs the files of %s; sign in as %s, or unlink to use another account", tok.User, was, was)
 	}
 	return nil
 }
 
-var errSignInPin = errors.New("KyDrive's certificate changed and the server did not vouch for the new one, so this computer cannot sign in again safely. Unlink, then link again: files stay on this computer, but you choose its workspaces again")
+var errSignInPin = errors.New(brand.Name + "'s certificate changed and the server did not vouch for the new one, so this computer cannot sign in again safely. Unlink, then link again: files stay on this computer, but you choose its workspaces again")
 
 // keepPin carries the pin this computer holds, rolled over if the server signed a renewal,
 // into a sign-in's credential. The identity key is write-once: a reply with another is refused.
@@ -464,7 +465,7 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 		// Recorded first, like a wipe the server asks for: a file that cannot go yet (open
 		// elsewhere) is removed by a later pass, and Link waits for it.
 		if err := d.engine().StartWipe(); err != nil {
-			wiped = errors.New("unlinked, but files from this computer are not all removed yet; KyDrive removes them once no app is using them, and linking waits until then: " + err.Error())
+			wiped = errors.New("unlinked, but files from this computer are not all removed yet; " + brand.Name + " removes them once no app is using them, and linking waits until then: " + err.Error())
 		}
 	} else {
 		ws, err := d.db.Workspaces()
@@ -565,7 +566,7 @@ func (c *Core) ConfirmDeletes(in struct {
 func (c *Core) Quit(_ struct{}, _ *struct{}) error {
 	d := c.d
 	if !d.work.TryLock() {
-		return errors.New("KyDrive is syncing; try again shortly")
+		return errors.New(brand.Name + " is syncing; try again shortly")
 	}
 	d.mu.Lock()
 	busy := d.linking != nil

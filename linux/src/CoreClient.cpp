@@ -1,4 +1,5 @@
 #include "CoreClient.h"
+#include "Brand.h"
 
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -26,7 +27,7 @@ CoreClient::CoreClient(const QString& socketPath, const QString& corePath, QObje
     });
     connect(&m_socket, &QLocalSocket::disconnected, this, [this] {
         emit connectedChanged();
-        failAll(tr("KyDrive sync stopped"));
+        failAll(tr("%1 sync stopped").arg(QStringLiteral(KY_BRAND_NAME)));
     });
     connect(&m_socket, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
         if (m_socket.state() == QLocalSocket::ConnectedState)
@@ -36,7 +37,7 @@ CoreClient::CoreClient(const QString& socketPath, const QString& corePath, QObje
             m_started.start();
             QProcess::startDetached(m_corePath, {});
         }
-        failAll(tr("KyDrive sync is not running"));
+        failAll(tr("%1 sync is not running").arg(QStringLiteral(KY_BRAND_NAME)));
     });
     connect(&m_socket, &QLocalSocket::readyRead, this, &CoreClient::readReplies);
     m_poll.setInterval(3000);
@@ -146,7 +147,7 @@ void CoreClient::refresh()
         if (!error.isEmpty())
             return setError(error);
         // The core answers again: a lost-connection error no longer holds.
-        if (m_error == tr("KyDrive sync stopped") || m_error == tr("KyDrive sync is not running"))
+        if (m_error == tr("%1 sync stopped").arg(QStringLiteral(KY_BRAND_NAME)) || m_error == tr("%1 sync is not running").arg(QStringLiteral(KY_BRAND_NAME)))
             setError(QString());
         m_status = result.toObject().toVariantMap();
         replaceIfOlder();
@@ -235,7 +236,7 @@ void CoreClient::endUnversioned()
 
 QString CoreClient::olderRunning()
 {
-    return tr("An older KyDrive is still running. Log out and back in to finish the upgrade.");
+    return tr("An older %1 is still running. Log out and back in to finish the upgrade.").arg(QStringLiteral(KY_BRAND_NAME));
 }
 
 void CoreClient::loadWorkspaces()

@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
+
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 // TLS leaf pinning with signed rollover, KyDrive-server internal/api/tls_pin.go: a session
@@ -80,7 +82,7 @@ type Pins struct {
 }
 
 // ErrPinChanged: the server presented another leaf and no signed rollover vouched for it.
-var ErrPinChanged = errors.New("KyDrive's certificate changed and the server did not vouch for the new one; sign in again")
+var ErrPinChanged = errors.New(brand.Name + "'s certificate changed and the server did not vouch for the new one; sign in again")
 
 var errPinMismatch = errors.New("TLS leaf does not match the pin")
 

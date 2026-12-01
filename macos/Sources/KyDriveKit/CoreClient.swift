@@ -19,10 +19,10 @@ public enum CoreError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .notRunning: return "KyDrive sync is not running"
-        case .stopped: return "KyDrive sync stopped"
+        case .notRunning: return "\(Brand.name) sync is not running"
+        case .stopped: return "\(Brand.name) sync stopped"
         case .pathTooLong(let path):
-            return "The KyDrive socket path is \(path.utf8.count) bytes, over the 103 macOS allows: \(path)"
+            return "The \(Brand.name) socket path is \(path.utf8.count) bytes, over the 103 macOS allows: \(path)"
         case .message(let text): return text
         }
     }

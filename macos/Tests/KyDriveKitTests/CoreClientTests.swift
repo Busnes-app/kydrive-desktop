@@ -168,7 +168,7 @@ final class CoreClientTests: XCTestCase {
         await model.refresh()
         await model.refresh()
         XCTAssertEqual(ends, 1)
-        XCTAssertEqual(model.shownError, "An older KyDrive is still running. Log out and back in to finish the upgrade.")
+        XCTAssertEqual(model.shownError, "An older Zentri.me Drive is still running. Log out and back in to finish the upgrade.")
         status["Version"] = "9.9.9"
         fake.answer("Core.Status", status)
         await model.refresh()
@@ -294,7 +294,7 @@ final class CoreClientTests: XCTestCase {
         var asked = 0
         lonely.onNotRunning = { asked += 1 }
         await lonely.refresh()
-        XCTAssertEqual(lonely.shownError, "KyDrive sync is not running")
+        XCTAssertEqual(lonely.shownError, "Zentri.me Drive sync is not running")
         XCTAssertEqual(asked, 1)
     }
 
