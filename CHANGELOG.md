@@ -8,6 +8,8 @@
 
 ## 0.7.0 — pending
 
+- Drain test-owned client idle pools before switching the TLS fixture leaf; keep live pooling and the strict pin/no-request assertions while avoiding a Windows/macOS socket-close race. Runtime TLS behavior is unchanged.
+
 - Accept complete matching hosted identities without a legacy local user ID, preserving strict issuer/subject/organization checks and account storage through upgrades.
 - Keep the Linux Add account form in add mode after approval fails, so retry cannot accidentally relink the selected account.
 
