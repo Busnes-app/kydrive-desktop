@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 var timeout = 10 * time.Minute
@@ -70,7 +71,7 @@ func Link(ctx context.Context, r Request) (api.Token, error) {
 		}
 		select {
 		case codes <- req.URL.Query().Get("code"):
-			io.WriteString(w, "KyDrive is linked. You can close this window.")
+			io.WriteString(w, brand.Name+" is linked. You can close this window.")
 		default:
 			http.Error(w, "This link request was already answered.", 400)
 		}

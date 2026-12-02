@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 // errSnapshot asks for a full re-enumeration: the feed named a folder or parent this
@@ -784,7 +785,7 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 				return errors.Join(probe, aerr)
 			}
 			if e.Memory.once(w.ID + "/download-network") {
-				e.warn("Some files of %s could not be downloaded; KyDrive will retry: %v", w.Name, err)
+				e.warn("Some files of %s could not be downloaded; %s will retry: %v", w.Name, brand.Name, err)
 			}
 			return aerr
 		}

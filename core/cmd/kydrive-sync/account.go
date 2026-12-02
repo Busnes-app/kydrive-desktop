@@ -9,11 +9,12 @@ import (
 	"strings"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 	"github.com/zalando/go-keyring"
 )
 
 // OS keyring boundary; tests inject availability failures without changing its store.
-var errKeyringUnavailable = errors.New("OS keyring unavailable; unlock it and KyDrive will retry")
+var errKeyringUnavailable = errors.New("OS keyring unavailable; unlock it and " + brand.Name + " will retry")
 
 var migrationGet = keyring.Get
 var migrationSet = keyring.Set

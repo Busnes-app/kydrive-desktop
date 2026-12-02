@@ -52,7 +52,7 @@ public final class AppModel: ObservableObject {
 
     var shownError: String? {
         let stale = olderRunning && (status.version ?? "").isEmpty
-        let e = offline ?? (actionError.isEmpty ? (stale ? "An older KyDrive is still running. Log out and back in to finish the upgrade." : status.error) : actionError)
+        let e = offline ?? (actionError.isEmpty ? (stale ? "An older \(Brand.name) is still running. Log out and back in to finish the upgrade." : status.error) : actionError)
         return e.isEmpty ? nil : e
     }
 
@@ -210,7 +210,7 @@ public func webURL(_ s: String) -> URL? {
 /// A notification for a core warning. Its body is plain text; nothing in it is interpreted.
 public func notice(_ message: String) -> UNMutableNotificationContent {
     let content = UNMutableNotificationContent()
-    content.title = "KyDrive"
+    content.title = Brand.name
     content.body = message
     return content
 }

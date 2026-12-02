@@ -8,7 +8,7 @@ struct KyDriveApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra("KyDrive", systemImage: "externaldrive.badge.icloud") {
+        MenuBarExtra(Brand.name, systemImage: "externaldrive.badge.icloud") {
             ScrollingMenu { MenuContent(model: delegate.model) }
         }
         .menuBarExtraStyle(.window)

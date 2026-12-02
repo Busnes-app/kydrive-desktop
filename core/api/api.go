@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 type Workspace struct {
@@ -194,11 +196,11 @@ func validateAccount(a Account) error {
 	}
 	u, err := url.Parse(a.Issuer)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" || a.Sub == "" {
-		return errors.New("KyDrive returned an incomplete account identity")
+		return errors.New(brand.Name + " returned an incomplete account identity")
 	}
 	for _, v := range []string{a.Issuer, a.Sub, a.OrgID, a.UserID} {
 		if len(v) > 2048 || strings.TrimSpace(v) != v || strings.ContainsAny(v, "\x00\r\n") {
-			return errors.New("KyDrive returned an invalid account identity")
+			return errors.New(brand.Name + " returned an invalid account identity")
 		}
 	}
 	return nil
@@ -224,7 +226,7 @@ func (c *Client) DeviceAccount(ctx context.Context) (Account, error) {
 		c.Pins.learn(res, out.IdentityKey, out.IdentityKeyHybrid, out.IdentityKeyHybridSig)
 	}
 	if (out.UserID == "" && out.Sub == "") || out.User == "" {
-		return out.Account, errors.New("KyDrive did not confirm this computer's account identity")
+		return out.Account, errors.New(brand.Name + " did not confirm this computer's account identity")
 	}
 	if err := validateAccount(out.Account); err != nil {
 		return out.Account, err

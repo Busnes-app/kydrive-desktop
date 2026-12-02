@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 type entry struct {
@@ -215,7 +216,7 @@ func serverName(name string) bool {
 
 func (e *Engine) placeable(w Workspace, rel string) (string, bool, error) {
 	if !serverName(path.Base(rel)) {
-		return "", false, e.DB.AddIssue(w.ID, rel, "skipped", "KyDrive does not accept this name")
+		return "", false, e.DB.AddIssue(w.ID, rel, "skipped", brand.Name+" does not accept this name")
 	}
 	return e.parentID(w, rel)
 }
@@ -425,7 +426,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	// must not dilute them below the threshold.
 	if !w.AllowDeletes && (folderGone || w.Deletes > 0 || (count > 20 && count*2 > total)) {
 		if w.Deletes != count {
-			e.warn("%d items were deleted from %s on this computer. Confirm to delete them from KyDrive too", count, w.Name)
+			e.warn("%d items were deleted from %s on this computer. Confirm to delete them from %s too", count, w.Name, brand.Name)
 		}
 		w.Deletes = count
 		return e.DB.PutWorkspace(w)
@@ -464,7 +465,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		case s == 0 || s == 401:
 			return err
 		default:
-			e.warn("KyDrive refused to delete %s: %v", it.Path, err)
+			e.warn("%s refused to delete %s: %v", brand.Name, it.Path, err)
 			w.Cursor = -1 // a fresh snapshot restores it
 		}
 	}

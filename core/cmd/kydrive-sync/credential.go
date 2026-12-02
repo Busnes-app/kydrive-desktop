@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 	"github.com/zalando/go-keyring"
 )
 
@@ -16,9 +17,9 @@ import (
 // seconds). One item, so all of it is stored and deleted together. A software key the keyring
 // guards; a platform key that cannot be exported (TPM, Secure Enclave) would be stronger.
 
-var errCredentialUnread = errors.New("the saved KyDrive credential is unavailable; unlock or restore the OS keyring and wait for recovery before signing in again, or unlink and link again")
+var errCredentialUnread = errors.New("the saved " + brand.Name + " credential is unavailable; unlock or restore the OS keyring and wait for recovery before signing in again, or unlink and link again")
 
-var errDamaged = errors.New("the keyring's KyDrive credential is damaged; sign in again")
+var errDamaged = errors.New("the keyring's " + brand.Name + " credential is damaged; sign in again")
 
 func storeCredential(server, token string, key *api.SigningKey, pin api.Pin) error {
 	if token == "" {

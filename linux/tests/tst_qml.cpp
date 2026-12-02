@@ -1,5 +1,6 @@
 #include "Appearance.h"
 #include "Autostart.h"
+#include "Brand.h"
 #include "CoreClient.h"
 #include "FakeCore.h"
 
@@ -73,6 +74,7 @@ private:
         QIcon::setThemeName(QStringLiteral("breeze")); // so message icons show, as on a desktop
         KLocalization::setupLocalizedContext(&engine);
         engine.rootContext()->setContextProperty(QStringLiteral("Core"), &client);
+        engine.rootContext()->setContextProperty(QStringLiteral("brandName"), QStringLiteral(KY_BRAND_NAME));
         engine.rootContext()->setContextProperty(QStringLiteral("Appearance"), &m_appearance);
         engine.rootContext()->setContextProperty(QStringLiteral("Autostart"), &m_autostart);
         engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));

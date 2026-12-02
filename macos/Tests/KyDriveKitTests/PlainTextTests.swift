@@ -58,7 +58,7 @@ final class PlainTextTests: XCTestCase {
 
     func testNotificationBodyIsTheMessageVerbatim() {
         let content = notice(hostile)
-        XCTAssertEqual(content.title, "KyDrive")
+        XCTAssertEqual(content.title, "Krotri Drive")
         XCTAssertEqual(content.body, hostile)
     }
 

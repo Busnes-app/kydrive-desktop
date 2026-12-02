@@ -3,9 +3,9 @@
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15938/badge)](https://www.bestpractices.dev/projects/15938)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Busnes-app/kydrive-desktop/badge)](https://scorecard.dev/viewer/?uri=github.com/Busnes-app/kydrive-desktop)
 
-KyDrive desktop sync client for Windows, macOS and Linux. A linked computer keeps the
+Krotri Drive desktop sync client for Windows, macOS and Linux. A linked computer keeps the
 workspaces you choose in `~/KyDrive`, works offline, and syncs edits both ways with your
-KyDrive server.
+Krotri Drive server.
 
 - **Conflict handling.** A stale edit becomes a conflict copy beside the server's version.
   Losing access to a workspace, or a revoke that asks for a wipe, removes the synced copies
@@ -24,8 +24,8 @@ KyDrive server.
   ([TLS key policy](docs/TLS-KEY-POLICY.md#tls-leaf-pinning)); otherwise syncing stops and
   Sign in again is refused too, leaving Unlink and Link again (files stay; workspaces are
   chosen again). A computer linked before pinning pins the leaf of its next successful sync.
-- **Linking happens in your browser:** you sign in to KyDrive as usual and approve the
-  computer. Revoke it any time from your KyDrive account page.
+- **Linking happens in your browser:** you sign in to Krotri Drive as usual and approve the
+  computer. Revoke it any time from your Krotri Drive account page.
 
 Requires KyDrive Server 0.4.3 or later, the first release with linked computers and the change
 feed (milestone M7). Workspaces sync; files and folders shared with you individually (Shared with

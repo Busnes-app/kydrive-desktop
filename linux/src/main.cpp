@@ -1,5 +1,6 @@
 #include "Appearance.h"
 #include "Autostart.h"
+#include "Brand.h"
 #include "CoreClient.h"
 
 #include <KDBusService>
@@ -22,7 +23,7 @@ int main(int argc, char* argv[])
     // QApplication, not QGuiApplication: the tray's context menu is a QMenu.
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("drive"));
-    app.setApplicationDisplayName(QStringLiteral("KyDrive"));
+    app.setApplicationDisplayName(QStringLiteral(KY_BRAND_NAME));
     app.setOrganizationDomain(QStringLiteral("kysecurity.com"));
     app.setDesktopFileName(QStringLiteral("com.kysecurity.drive"));
     app.setQuitOnLastWindowClosed(false);
@@ -36,6 +37,7 @@ int main(int argc, char* argv[])
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);
     engine.rootContext()->setContextProperty(QStringLiteral("Core"), &core);
+    engine.rootContext()->setContextProperty(QStringLiteral("brandName"), QStringLiteral(KY_BRAND_NAME));
     QSettings settings;
     Appearance appearance(&settings);
     engine.rootContext()->setContextProperty(QStringLiteral("Appearance"), &appearance);
@@ -49,7 +51,7 @@ int main(int argc, char* argv[])
 
     KStatusNotifierItem tray(QStringLiteral("com.kysecurity.drive"));
     tray.setIconByName(QStringLiteral("com.kysecurity.drive"));
-    tray.setTitle(QStringLiteral("KyDrive"));
+    tray.setTitle(QStringLiteral(KY_BRAND_NAME));
     tray.setCategory(KStatusNotifierItem::ApplicationStatus);
     tray.setStatus(KStatusNotifierItem::Active);
     tray.setAssociatedWindow(window);
@@ -67,17 +69,17 @@ int main(int argc, char* argv[])
         const QVariantMap s = core.status();
         pause->setChecked(s.value(QStringLiteral("Paused")).toBool());
         // A core that stopped answering never shows its last state.
-        tray.setToolTip(QStringLiteral("com.kysecurity.drive"), QStringLiteral("KyDrive"),
+        tray.setToolTip(QStringLiteral("com.kysecurity.drive"), QStringLiteral(KY_BRAND_NAME),
                         !core.connected() ? i18n("Not running")
                         : s.value(QStringLiteral("Linked")).toBool() ? s.value(QStringLiteral("State")).toString() : i18n("Not linked"));
     };
     QObject::connect(&core, &CoreClient::statusChanged, &tray, tip);
     QObject::connect(&core, &CoreClient::connectedChanged, &tray, tip);
     QObject::connect(&core, &CoreClient::warning, &tray, [&](const QString& message) {
-        tray.showMessage(QStringLiteral("KyDrive"), message, QStringLiteral("dialog-warning"));
+        tray.showMessage(QStringLiteral(KY_BRAND_NAME), message, QStringLiteral("dialog-warning"));
     });
     QObject::connect(&autostart, &Autostart::failed, &tray, [&](const QString& message) {
-        tray.showMessage(QStringLiteral("KyDrive"), message.toHtmlEscaped(), QStringLiteral("dialog-warning"));
+        tray.showMessage(QStringLiteral(KY_BRAND_NAME), message.toHtmlEscaped(), QStringLiteral("dialog-warning"));
     });
     // Launching the app again shows the running one's window.
     QObject::connect(&service, &KDBusService::activateRequested, window, [window] {

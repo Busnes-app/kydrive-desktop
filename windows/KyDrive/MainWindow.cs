@@ -37,7 +37,7 @@ sealed class MainWindow : Window
     int actions;
     string accountsKey = "";
     readonly StackPanel linkForm = new() { Spacing = 12 };
-    readonly TextBox server = new() { Header = "KyDrive address", PlaceholderText = "https://drive.example.com" };
+    readonly TextBox server = new() { Header = Brand.Name + " address", PlaceholderText = "https://drive.example.com" };
     readonly TextBox deviceName = new() { Header = "Computer name", PlaceholderText = "This computer's name" };
     readonly Button linkButton = new();
     readonly Button cancelLink;
@@ -64,7 +64,7 @@ sealed class MainWindow : Window
     {
         this.notifications = notifications;
         ui = DispatcherQueue;
-        Title = "KyDrive";
+        Title = Brand.Name;
         SystemBackdrop = new MicaBackdrop();
         AppWindow.SetIcon(Path.Join(AppContext.BaseDirectory, "Assets", "kydrive.ico"));
         AppWindow.Resize(new SizeInt32(560, 760));
@@ -91,7 +91,7 @@ sealed class MainWindow : Window
         signInButton.Click += (_, _) => WaitForBrowser(c => c.SignIn());
         cancelSignIn = Act("Cancel", () => Run(c => c.CancelLink()));
         signInUnlink = Act("Unlink…", ConfirmUnlink);
-        signInPanel.Children.Add(Plain("KyDrive no longer accepts this computer's sign-in. Sign in again with the same account to keep syncing your workspaces."));
+        signInPanel.Children.Add(Plain(Brand.Name + " no longer accepts this computer's sign-in. Sign in again with the same account to keep syncing your workspaces."));
         signInPanel.Children.Add(Row(signInButton, cancelSignIn, signInUnlink));
 
         startAtLogin.Click += (_, _) => SetStartAtLogin(startAtLogin.IsChecked == true);
@@ -117,7 +117,7 @@ sealed class MainWindow : Window
 
         pauseItem.Command = Command(TogglePause);
         var menu = new MenuFlyout();
-        menu.Items.Add(new MenuFlyoutItem { Text = "Open KyDrive", Command = Command(Reveal) });
+        menu.Items.Add(new MenuFlyoutItem { Text = "Open " + Brand.Name, Command = Command(Reveal) });
         menu.Items.Add(new MenuFlyoutItem { Text = "Open KyDrive folder", Command = Command(OpenFolder) });
         menu.Items.Add(new MenuFlyoutItem { Text = "Open in browser", Command = Command(OpenInBrowser) });
         menu.Items.Add(pauseItem);
@@ -125,7 +125,7 @@ sealed class MainWindow : Window
         menu.Items.Add(new MenuFlyoutItem { Text = "Quit", Command = Command(Quit) });
         tray = new TaskbarIcon
         {
-            ToolTipText = "KyDrive",
+            ToolTipText = Brand.Name,
             Icon = new System.Drawing.Icon(Path.Join(AppContext.BaseDirectory, "Assets", "kydrive.ico")),
             ContextFlyout = menu,
             ContextMenuMode = ContextMenuMode.PopupMenu,
@@ -207,7 +207,7 @@ sealed class MainWindow : Window
             // An older core that answers again after quitting was started by an older KyDrive
             // still running (unzipped elsewhere): only the user can quit that one.
             if (!quitNow && status.Version == quitVersion && Upgrade.Older(status.Version, typeof(MainWindow).Assembly.GetName().Version!))
-                coreError = $"An older KyDrive ({status.Version}) is still running. Quit it from its tray icon to finish the upgrade.";
+                coreError = $"An older {Brand.Name} ({status.Version}) is still running. Quit it from its tray icon to finish the upgrade.";
             var issues = await selected.Conflicts();
             var activity = await selected.Activity(warnings.After);
             if (!ReferenceEquals(selected,core)) return;
@@ -298,7 +298,7 @@ sealed class MainWindow : Window
 
         linked.Visibility = Show(isLinked);
         // A core that stopped answering never shows its last state.
-        tray.ToolTipText = coreError != "" ? "KyDrive: not running" : isLinked ? "KyDrive: " + s!.State : "KyDrive: not linked";
+        tray.ToolTipText = coreError != "" ? Brand.Name + ": not running" : isLinked ? Brand.Name + ": " + s!.State : Brand.Name + ": not linked";
         if (s == null)
             return;
         serverText.Text = s.Server ?? "";
@@ -324,7 +324,7 @@ sealed class MainWindow : Window
                 IsOpen = true,
                 IsClosable = false,
                 Message = $"{w.HeldDeletes} items were deleted from {w.Name} on this computer.",
-                Content = Row(Act("Delete from KyDrive too", () => Run(c => c.ConfirmDeletes(w.ID, true))),
+                Content = Row(Act("Delete from " + Brand.Name + " too", () => Run(c => c.ConfirmDeletes(w.ID, true))),
                               Act("Restore them", () => Run(c => c.ConfirmDeletes(w.ID, false)))),
             });
     }
@@ -451,8 +451,8 @@ sealed class MainWindow : Window
             else
                 actionError = await (await StartupTask.GetAsync("KyDriveStartup")).RequestEnableAsync() switch
                 {
-                    StartupTaskState.DisabledByUser => "Start at login was turned off in Task Manager; turn KyDrive on in Settings > Apps > Startup.",
-                    StartupTaskState.DisabledByPolicy => "Your organisation does not allow KyDrive to start at login.",
+                    StartupTaskState.DisabledByUser => $"Start at login was turned off in Task Manager; turn {Brand.Name} on in Settings > Apps > Startup.",
+                    StartupTaskState.DisabledByPolicy => $"Your organisation does not allow {Brand.Name} to start at login.",
                     _ => "",
                 };
         }
@@ -468,9 +468,9 @@ sealed class MainWindow : Window
 
     async void ConfirmUnlink()
     {
-        var removeFiles = new CheckBox { Content = Plain("Also remove KyDrive files from this computer (unuploaded edits are kept in Unsynced)") };
+        var removeFiles = new CheckBox { Content = Plain("Also remove " + Brand.Name + " files from this computer (unuploaded edits are kept in Unsynced)") };
         var body = new StackPanel { Spacing = 12 };
-        body.Children.Add(Plain("KyDrive stops syncing and this computer is revoked on the server."));
+        body.Children.Add(Plain(Brand.Name + " stops syncing and this computer is revoked on the server."));
         body.Children.Add(removeFiles);
         var dialog = new ContentDialog
         {
@@ -514,7 +514,7 @@ sealed class MainWindow : Window
     void Notify(string message)
     {
         if (notifications)
-            AppNotificationManager.Default.Show(new AppNotification(Safe.ToastXml("KyDrive", message)));
+            AppNotificationManager.Default.Show(new AppNotification(Safe.ToastXml(Brand.Name, message)));
     }
 
     void Quit()

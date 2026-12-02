@@ -1,5 +1,5 @@
 [Unit]
-Description=KyDrive sync core
+Description=Krotri Drive sync core
 After=graphical-session.target
 
 [Service]

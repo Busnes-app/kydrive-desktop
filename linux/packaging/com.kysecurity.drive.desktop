@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=KyDrive
-Comment=Keep KyDrive workspaces in a folder on this computer
+Name=Krotri Drive
+Comment=Keep Krotri Drive workspaces in a folder on this computer
 Exec=kydrive-desktop
 Icon=com.kysecurity.drive
 Categories=Network;FileTransfer;Qt;KDE;
