@@ -3,5 +3,5 @@ namespace KyDrive;
 
 public static class Brand
 {
-    public const string Name = "Zentri.me Drive";
+    public const string Name = "Krotri Drive";
 }

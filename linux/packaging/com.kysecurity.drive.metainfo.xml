@@ -3,10 +3,10 @@
   <id>com.kysecurity.drive</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <name>Zentri.me Drive</name>
-  <summary>Keep Zentri.me Drive workspaces in a folder on this computer</summary>
+  <name>Krotri Drive</name>
+  <summary>Keep Krotri Drive workspaces in a folder on this computer</summary>
   <description>
-    <p>Zentri.me Drive keeps the workspaces you choose from your Zentri.me Drive server in ~/KyDrive, works offline, and syncs edits both ways. A stale edit becomes a conflict copy, never a silent overwrite, and edits that never uploaded are kept when access ends.</p>
+    <p>Krotri Drive keeps the workspaces you choose from your Krotri Drive server in ~/KyDrive, works offline, and syncs edits both ways. A stale edit becomes a conflict copy, never a silent overwrite, and edits that never uploaded are kept when access ends.</p>
   </description>
   <launchable type="desktop-id">com.kysecurity.drive.desktop</launchable>
   <url type="homepage">https://github.com/Busnes-app/kydrive-desktop</url>

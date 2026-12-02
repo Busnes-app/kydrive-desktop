@@ -59,7 +59,7 @@ private slots:
         QVERIFY(f.open(QIODevice::ReadOnly));
         const QString entry = QString::fromUtf8(f.readAll());
         QVERIFY2(entry.contains(QStringLiteral("\nExec=\"/opt/My Apps/kydrive-desktop\"\n")), qPrintable(entry));
-        QVERIFY2(entry.contains(QStringLiteral("\nName=Zentri.me Drive\n")), qPrintable(entry));
+        QVERIFY2(entry.contains(QStringLiteral("\nName=Krotri Drive\n")), qPrintable(entry));
         a.setEnabled(false);
         QVERIFY(!a.enabled());
         QVERIFY(!QFile::exists(file));

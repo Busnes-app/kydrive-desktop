@@ -214,7 +214,7 @@ private slots:
             QSignalSpy status(&client, &CoreClient::statusChanged);
             client.refresh();
             QVERIFY(status.wait());
-            QCOMPARE(client.error().startsWith(QStringLiteral("An older Zentri.me Drive is still running")), !syncing);
+            QCOMPARE(client.error().startsWith(QStringLiteral("An older Krotri Drive is still running")), !syncing);
             core.status[QStringLiteral("Version")] = QStringLiteral("999.0.0");
             client.refresh();
             QVERIFY(status.wait());
@@ -243,7 +243,7 @@ private slots:
         client.refresh();
         QTRY_COMPARE_WITH_TIMEOUT(old.state(), QProcess::NotRunning, 10000);
         QCOMPARE(old.exitStatus(), QProcess::NormalExit);
-        QCOMPARE(client.error().startsWith(QStringLiteral("An older Zentri.me Drive")), false);
+        QCOMPARE(client.error().startsWith(QStringLiteral("An older Krotri Drive")), false);
     }
 
     // A shell upgraded alone starts the same older core again: it is not asked to quit again.
