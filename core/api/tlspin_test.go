@@ -142,7 +142,7 @@ func (p *pinServer) leaf() *tls.Certificate {
 
 // use serves leaf from the next handshake on.
 func (p *pinServer) use(leaf *tls.Certificate) {
-	// Drain both sides before changing leaves so a stale socket cannot mask a pin error.
+	// Drain client pools before changing leaves so a stale socket cannot mask a pin error.
 	for _, closeIdle := range p.closeIdle {
 		closeIdle()
 	}
@@ -234,12 +234,13 @@ func (p *pinServer) client(store PinStore) *Client {
 		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: p.roots}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	c := &Client{Base: p.srv.URL, Token: "kyd_secret", Key: key, HTTP: base, Pins: &Pins{Store: store}}
+	pins := &Pins{Store: store}
+	c := &Client{Base: p.srv.URL, Token: "kyd_secret", Key: key, HTTP: base, Pins: pins}
 	closeIdle := func() {
 		base.CloseIdleConnections()
-		c.Pins.mu.Lock()
-		defer c.Pins.mu.Unlock()
-		for _, pinned := range c.Pins.clients {
+		pins.mu.Lock()
+		defer pins.mu.Unlock()
+		for _, pinned := range pins.clients {
 			pinned.CloseIdleConnections()
 		}
 	}
