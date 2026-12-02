@@ -1,8 +1,16 @@
 # Changelog
 
+## 0.7.1 — pending
+
+- Drain test-owned client idle pools before switching the TLS fixture leaf; keep live pooling and the strict pin/no-request assertions while avoiding a Windows/macOS socket-close race. Runtime TLS behavior is unchanged.
+
+- Refresh SQLite to `v1.63.0`, preserving its upstream-required libc `v1.80.1` and coupled runtime dependencies. All native version fields and the macOS build counter move together. No database, account, key or configuration migration is required.
+
 ## 0.7.0 — pending
 
 - The app shows as Krotri Drive on every OS: window, menu bar and tray, notifications, dialogs, core messages, the link page, the Linux desktop entry, AppStream and systemd unit, the macOS bundle name and the Windows package name. The name comes from ky-ui's `brand-build.json` through `scripts/brand.py`. Bundle and package IDs, binaries, `~/KyDrive`, the keyring service and the startup entries are unchanged, so upgrades keep their data, sign-in and Start at login.
+
+- Drain test-owned client idle pools before switching the TLS fixture leaf; keep live pooling and the strict pin/no-request assertions while avoiding a Windows/macOS socket-close race. Runtime TLS behavior is unchanged.
 
 - Accept complete matching hosted identities without a legacy local user ID, preserving strict issuer/subject/organization checks and account storage through upgrades.
 - Keep the Linux Add account form in add mode after approval fails, so retry cannot accidentally relink the selected account.
