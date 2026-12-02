@@ -66,13 +66,14 @@ func TestTLSPinGoldenVector(t *testing.T) {
 
 // pinServer is an HTTPS server whose leaf can change, signed by a test-only CA for 127.0.0.1.
 type pinServer struct {
-	t        *testing.T
-	srv      *httptest.Server
-	roots    *x509.CertPool
-	ca       *x509.Certificate
-	caKey    *ecdsa.PrivateKey
-	identity ed25519.PrivateKey
-	serve    func() *tls.Certificate // the leaf of the next handshake
+	t         *testing.T
+	srv       *httptest.Server
+	roots     *x509.CertPool
+	ca        *x509.Certificate
+	caKey     *ecdsa.PrivateKey
+	identity  ed25519.PrivateKey
+	serve     func() *tls.Certificate // the leaf of the next handshake
+	closeIdle []func()                // client pools owned by this fixture
 
 	mu       sync.Mutex
 	requests []*http.Request // every request that reached a handler
@@ -141,6 +142,10 @@ func (p *pinServer) leaf() *tls.Certificate {
 
 // use serves leaf from the next handshake on.
 func (p *pinServer) use(leaf *tls.Certificate) {
+	// Drain both sides before changing leaves so a stale socket cannot mask a pin error.
+	for _, closeIdle := range p.closeIdle {
+		closeIdle()
+	}
 	p.serve = func() *tls.Certificate { return leaf }
 	p.srv.CloseClientConnections()
 }
@@ -229,8 +234,18 @@ func (p *pinServer) client(store PinStore) *Client {
 		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: p.roots}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	p.t.Cleanup(base.CloseIdleConnections)
-	return &Client{Base: p.srv.URL, Token: "kyd_secret", Key: key, HTTP: base, Pins: &Pins{Store: store}}
+	c := &Client{Base: p.srv.URL, Token: "kyd_secret", Key: key, HTTP: base, Pins: &Pins{Store: store}}
+	closeIdle := func() {
+		base.CloseIdleConnections()
+		c.Pins.mu.Lock()
+		defer c.Pins.mu.Unlock()
+		for _, pinned := range c.Pins.clients {
+			pinned.CloseIdleConnections()
+		}
+	}
+	p.closeIdle = append(p.closeIdle, closeIdle)
+	p.t.Cleanup(closeIdle)
+	return c
 }
 
 func eq(a, b []string) bool {
