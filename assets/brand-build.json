@@ -1,7 +1,7 @@
 {
   "suite": "Krotri",
   "strings": {
-    "operatorLine": "Krotri is operated by busnes.app LLC. Built on Ky Technologies.",
+    "operatorLine": "Krotri, built on Ky Technologies.",
     "technologyLine": "Built on Ky Technologies.",
     "encryptedMailSubject": "[Encrypted] Email sent by Krotri Mail"
   },
