@@ -254,6 +254,7 @@ private slots:
         auto core = std::make_unique<FakeCore>(path);
         core->status[QStringLiteral("Version")] = QStringLiteral("0.0.1");
         CoreClient client(path, QStringLiteral("/nonexistent/kydrive-sync"));
+        client.setQuitCooldownMs(50);
         QSignalSpy status(&client, &CoreClient::statusChanged);
         client.refresh();
         QTRY_COMPARE(core->methods.count(QStringLiteral("Core.Quit")), 1);
@@ -263,7 +264,7 @@ private slots:
         core->status[QStringLiteral("Version")] = QStringLiteral("0.0.1");
         client.refresh();
         QTRY_VERIFY(status.count() >= 2);
-        QTest::qWait(61000); // past the once-a-minute limit
+        QTest::qWait(100); // past the quit cooldown
         client.refresh();
         QVERIFY(status.wait());
         QTest::qWait(100);
