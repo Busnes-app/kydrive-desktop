@@ -35,8 +35,11 @@ func TestCarryoverControlsInterruptRunningPass(t *testing.T) {
 					}
 					select {
 					case <-r.Context().Done():
+						return
 					case <-release:
 					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"folders":[],"files":[],"head":0}`))
 					return
 				}
 				proxy.ServeHTTP(w, r)

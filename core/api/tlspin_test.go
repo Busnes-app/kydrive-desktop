@@ -238,11 +238,7 @@ func (p *pinServer) client(store PinStore) *Client {
 	c := &Client{Base: p.srv.URL, Token: "kyd_secret", Key: key, HTTP: base, Pins: pins}
 	closeIdle := func() {
 		base.CloseIdleConnections()
-		pins.mu.Lock()
-		defer pins.mu.Unlock()
-		for _, pinned := range pins.clients {
-			pinned.CloseIdleConnections()
-		}
+		pins.CloseIdleConnections()
 	}
 	p.closeIdle = append(p.closeIdle, closeIdle)
 	p.t.Cleanup(closeIdle)

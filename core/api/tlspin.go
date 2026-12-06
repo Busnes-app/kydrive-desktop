@@ -329,6 +329,18 @@ func (p *Pins) drop(leaf string) {
 	}
 }
 
+// CloseIdleConnections drains idle sockets on all per-leaf HTTP clients.
+func (p *Pins) CloseIdleConnections() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.clients {
+		c.CloseIdleConnections()
+	}
+}
+
 // wantIdentity is true once for a session pinned without its identity key(s).
 func (p *Pins) wantIdentity() bool {
 	pin, err := p.Store.Current()

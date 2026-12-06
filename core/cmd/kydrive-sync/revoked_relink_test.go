@@ -161,6 +161,7 @@ func TestRevokedSelectedAccountRelinksWithoutLosingBindings(t *testing.T) {
 				t.Fatal(err)
 			}
 			client.Transport.(*http.Transport).TLSClientConfig.RootCAs.AddCert(newLeaf)
+			client.CloseIdleConnections()
 			f.server.CloseClientConnections()
 			f.server.TLS.Certificates[0] = newCert
 			beforeOpen, beforeIssue := opened, f.issued.Load()
@@ -170,6 +171,7 @@ func TestRevokedSelectedAccountRelinksWithoutLosingBindings(t *testing.T) {
 			if token, key, pin, err := loadCredential(slot); err != nil || token != "" || key != nil || pin != held {
 				t.Fatal("refused replacement changed the pin-only entry")
 			}
+			client.CloseIdleConnections()
 			f.server.CloseClientConnections()
 			f.server.TLS.Certificates[0] = oldCert
 			if err := linkSelected(f.server.URL); err != nil {
