@@ -57,6 +57,7 @@ func TestRealServerTLSPinRollover(t *testing.T) {
 	var mu sync.Mutex
 	var served tls.Certificate
 	var front *httptest.Server
+	var closeIdle func()
 	// serve has the front present c; signed also writes it where the server reads its certificate.
 	serve := func(c tls.Certificate, signed bool) {
 		if signed {
@@ -64,6 +65,9 @@ func TestRealServerTLSPinRollover(t *testing.T) {
 			if err := os.WriteFile(certFile, pemBytes, 0o600); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if closeIdle != nil {
+			closeIdle()
 		}
 		mu.Lock()
 		served = c
@@ -107,7 +111,13 @@ func TestRealServerTLSPinRollover(t *testing.T) {
 		t.Fatalf("link pin %+v", r.pin)
 	}
 	store := api.NewMemoryPins(r.pin)
-	c := &api.Client{Base: r.base, Token: r.token, Key: r.key, HTTP: hc, Pins: &api.Pins{Store: store}}
+	pins := &api.Pins{Store: store}
+	c := &api.Client{Base: r.base, Token: r.token, Key: r.key, HTTP: hc, Pins: pins}
+	closeIdle = func() {
+		hc.CloseIdleConnections()
+		pins.CloseIdleConnections()
+	}
+	t.Cleanup(closeIdle)
 	ctx := context.Background()
 	if _, err := c.Workspaces(ctx); err != nil {
 		t.Fatal(err)

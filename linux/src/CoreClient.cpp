@@ -192,7 +192,7 @@ void CoreClient::replaceIfOlder()
         setError(QString());
     const QVersionNumber running = QVersionNumber::fromString(version);
     if (m_corePath.isEmpty() || running.isNull() || running >= QVersionNumber::fromString(QStringLiteral(KYDRIVE_VERSION))
-        || version == m_quitVersion || (m_quitAsked.isValid() && !m_quitAsked.hasExpired(60000)))
+        || version == m_quitVersion || (m_quitAsked.isValid() && !m_quitAsked.hasExpired(m_quitCooldownMs)))
         return;
     m_quitAsked.start();
     call(QStringLiteral("Quit"), {}, [this, version](const QJsonValue&, const QString& error) {
@@ -208,7 +208,7 @@ void CoreClient::replaceIfOlder()
 void CoreClient::endUnversioned()
 {
     if (m_status.value(QStringLiteral("State")).toString() == QStringLiteral("syncing")
-        || (m_quitAsked.isValid() && !m_quitAsked.hasExpired(60000)))
+        || (m_quitAsked.isValid() && !m_quitAsked.hasExpired(m_quitCooldownMs)))
         return;
     if (!m_unversionedEnded) {
         ucred peer{};

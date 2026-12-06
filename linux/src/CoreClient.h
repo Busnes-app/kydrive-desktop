@@ -46,6 +46,7 @@ public:
     QString error() const { return m_error; }
 
     void call(const QString& method, const QVariantMap& params, Reply done = {});
+    void setQuitCooldownMs(qint64 ms) { m_quitCooldownMs = ms; }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void loadWorkspaces();
@@ -90,6 +91,7 @@ private:
     qint64 m_lastActivity = -1;
     QElapsedTimer m_started; // when the core was last started here
     QElapsedTimer m_quitAsked; // when an older core was last asked to quit
+    qint64 m_quitCooldownMs = 60000;
     QString m_quitVersion; // the version it reported: one that comes back is the installed core
     bool m_unversionedEnded = false; // an unversioned (0.6.0) core was sent SIGTERM
     bool m_linking = false;
