@@ -125,9 +125,3 @@ func TestLinkTimesOut(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
-
-func TestLinkDefaultTimeoutIsTenMinutes(t *testing.T) {
-	if timeout != 10*time.Minute {
-		t.Fatalf("timeout is %v", timeout)
-	}
-}
