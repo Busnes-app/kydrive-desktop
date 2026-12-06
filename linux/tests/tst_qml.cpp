@@ -90,7 +90,7 @@ private:
         window->show();
         if (!QTest::qWaitForWindowExposed(window))
             return nullptr;
-        QTest::qWait(qEnvironmentVariableIsEmpty("KYDRIVE_SHOT_DIR") ? 50 : 500);
+        QTest::qWait(500);
         if (!m_warnings.isEmpty())
             qWarning() << m_warnings;
         save(window, shot);
@@ -288,7 +288,7 @@ private slots:
         QVERIFY(render(engine, client, QStringLiteral("main-") + shot));
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
         QMetaObject::invokeMethod(window, "showAppearance");
-        QTest::qWait(qEnvironmentVariableIsEmpty("KYDRIVE_SHOT_DIR") ? 50 : 800);
+        QTest::qWait(800);
         QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
         save(window, QStringLiteral("settings-") + shot);
 
