@@ -5,10 +5,10 @@ go 1.27.4
 godebug fips140=on
 
 require (
-	github.com/Busnes-app/ky-primitives v0.12.0
+	github.com/Busnes-app/ky-primitives v0.13.1
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/zalando/go-keyring v0.2.8
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
