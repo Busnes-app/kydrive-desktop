@@ -1,8 +1,10 @@
 # Changelog
 
-## 0.7.1 — pending
+## 0.7.2 — pending
 
-- Build with Go 1.27.5, which fixes Go 1.27.4 standard-library vulnerabilities reported by `govulncheck`. No database, account, key or configuration change.
+- Build with Go 1.27.5, which fixes Go 1.27.4 standard-library vulnerabilities reported by `govulncheck`. All native version fields and the macOS build counter move together. No database, account, key or configuration change.
+
+## 0.7.1 — pending
 
 - Drain test-owned client idle pools before switching the TLS fixture leaf; keep live pooling and the strict pin/no-request assertions while avoiding a Windows/macOS socket-close race. Runtime TLS behavior is unchanged.
 
