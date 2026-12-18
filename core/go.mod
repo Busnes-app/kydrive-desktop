@@ -1,6 +1,6 @@
 module github.com/Busnes-app/kydrive-desktop/core
 
-go 1.27.4
+go 1.27.5
 
 godebug fips140=on
 
