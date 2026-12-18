@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.3 — pending
+
+- Refresh Go dependencies: `github.com/Busnes-app/ky-primitives` `v0.14.0` and `github.com/zalando/go-keyring` `v0.2.9`. All native version fields and the macOS build counter move together. No database, account, key or configuration change.
+
 ## 0.7.2 — pending
 
 - Build with Go 1.27.5, which fixes Go 1.27.4 standard-library vulnerabilities reported by `govulncheck`. All native version fields and the macOS build counter move together. No database, account, key or configuration change.
