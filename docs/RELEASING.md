@@ -23,6 +23,9 @@ trailing `.0`) in `windows/KyDrive/Package.appxmanifest`, `Version` in
 job refuses a tag that does not match all six. A shell replaces a running core older than its own
 version (`Core.Quit`), so the six must move together.
 
+Before tagging a stable release, date its `CHANGELOG.md` heading and its `<release>` in the
+metainfo with the release day, and mark earlier unreleased headings as released in it.
+
 ```sh
 git tag v0.4.0-test.1 && git push origin v0.4.0-test.1
 ```

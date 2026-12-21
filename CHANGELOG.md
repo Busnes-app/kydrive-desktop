@@ -1,20 +1,21 @@
 # Changelog
 
-## 0.7.3 — pending
+## 0.7.3 — 2026-12-21
 
+- First release since 0.6.0; it also ships every change listed under 0.6.1 to 0.7.2, which were not released on their own. Upgrading from 0.6.0 keeps `~/KyDrive`, the link and Start at login: the app now shows as Krotri Drive, and the existing link migrates to the new account storage once the server confirms its identity, so leave it connected for one successful sync. The updated shell replaces a running 0.6.0 core; if it says an older KyDrive is still running, log out and back in once. Flatpak bundles do not update themselves: install the new `KyDrive-linux.flatpak` the same way as before.
 - Refresh Go dependencies: `github.com/Busnes-app/ky-primitives` `v0.14.0` and `github.com/zalando/go-keyring` `v0.2.9`. All native version fields and the macOS build counter move together. No database, account, key or configuration change.
 
-## 0.7.2 — pending
+## 0.7.2 — released in 0.7.3
 
 - Build with Go 1.27.5, which fixes Go 1.27.4 standard-library vulnerabilities reported by `govulncheck`. All native version fields and the macOS build counter move together. No database, account, key or configuration change.
 
-## 0.7.1 — pending
+## 0.7.1 — released in 0.7.3
 
 - Drain test-owned client idle pools before switching the TLS fixture leaf; keep live pooling and the strict pin/no-request assertions while avoiding a Windows/macOS socket-close race. Runtime TLS behavior is unchanged.
 
 - Refresh SQLite to `v1.63.0`, preserving its upstream-required libc `v1.80.1` and coupled runtime dependencies. All native version fields and the macOS build counter move together. No database, account, key or configuration migration is required.
 
-## 0.7.0 — pending
+## 0.7.0 — released in 0.7.3
 
 - The app shows as Krotri Drive on every OS: window, menu bar and tray, notifications, dialogs, core messages, the link page, the Linux desktop entry, AppStream and systemd unit, the macOS bundle name and the Windows package name. The name comes from ky-ui's `brand-build.json` through `scripts/brand.py`. Bundle and package IDs, binaries, `~/KyDrive`, the keyring service and the startup entries are unchanged, so upgrades keep their data, sign-in and Start at login.
 
@@ -46,7 +47,7 @@
 - Bump all six version fields to 0.7.0 so each updated shell replaces an older single-account daemon.
 - Isolate desktop accounts, credentials and state on shared KyDrive origins; add account selection, browser linking and removal to each shell, with idempotent legacy credential migration.
 
-## 0.6.1 — pending
+## 0.6.1 — released in 0.7.3
 
 - TLS pin rollover regression tests replay the retired leaf's earlier signed statement, avoiding a wall-clock boundary flake while retaining pin and no-credential-leak assertions. Runtime TLS behavior is unchanged.
 
