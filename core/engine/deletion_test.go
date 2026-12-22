@@ -31,7 +31,7 @@ var mayDeleteYes = []struct {
 	{int(causeMoved), all, all, all, all, all, 0, all},
 	{int(causeFeed), all, all, all, all, all, 0, all},
 	{int(causeSnapshot), all, all, all, all, all, 0, all},
-	{int(causeOlder), all, all, all, all, all, 0, all},
+	{int(causeReplaced), all, all, all, all, all, 0, all},
 	{int(causeLost), int(listAbsent), int(listAbsent), int(probeRefused), int(identitySame), 1, 0, all},
 }
 
@@ -291,17 +291,7 @@ func TestOldAccountLearnsItsIdentityFirst(t *testing.T) {
 // removals with a rising head still delete.
 func TestHeadBackDeletesNothing(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a", "b.txt": "b", "c.txt": "c"})
-	var back atomic.Bool
-	v.frontLists(nil, func(list []map[string]any) []map[string]any {
-		if back.Swap(false) {
-			for _, m := range list {
-				if m["id"] == v.ws {
-					m["head"] = 0
-				}
-			}
-		}
-		return list
-	})
+	back := v.headBack()
 	v.r.Remove(t, v.ws, "b.txt") // as if the restored state never had it
 	back.Store(true)
 	v.sync()
@@ -328,19 +318,9 @@ func TestHeadBackDeletesNothing(t *testing.T) {
 	}
 }
 
-// A head below the cursor with an older version of a synced file: the newer copy here is kept
-// in Unsynced/, not overwritten. Fake only: the real server never lowers a revision.
-func TestHeadBackKeepsTheNewerCopy(t *testing.T) {
-	f := newFake(t)
-	v := setupOn(t, f, map[string]string{"a.txt": "v1"})
-	f.Put(t, v.ws, "a.txt", []byte("v2"))
-	v.sync()
-	id := f.ID(t, v.ws, "a.txt")
-	f.mu.Lock()
-	f.items[id].rev--
-	f.items[id].data = []byte("v1")
-	f.mu.Unlock()
-	var back atomic.Bool
+// headBack makes the next list report the workspace's head as 0, once per Store(true).
+func (v *env) headBack() *atomic.Bool {
+	back := new(atomic.Bool)
 	v.frontLists(nil, func(list []map[string]any) []map[string]any {
 		if back.Swap(false) {
 			for _, m := range list {
@@ -351,14 +331,178 @@ func TestHeadBackKeepsTheNewerCopy(t *testing.T) {
 		}
 		return list
 	})
-	back.Store(true)
-	if err := v.e.Sync(context.Background()); err != nil {
+	return back
+}
+
+// kept reads rel from the workspace's folder in Unsynced/, "" when it is not there.
+func (v *env) kept(rel string) string {
+	b, _ := os.ReadFile(filepath.Join(v.root, Unsynced, "Docs", filepath.FromSlash(rel)))
+	return string(b)
+}
+
+// restoreFile gives a file on the fake other content, its revision moved by d, without a feed
+// entry, as a restored server has it.
+func (f *fake) restoreFile(t *testing.T, ws, rel, data string, d int64) {
+	id := f.ID(t, ws, rel)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.items[id].rev += d
+	f.items[id].data = []byte(data)
+}
+
+// A head below the cursor with another version of a synced file, whatever its revision: the
+// copy here is kept in Unsynced/, not overwritten. Fake only: the real server never lowers or
+// reuses a revision without a restore.
+func TestHeadBackKeepsACopyThatDiffers(t *testing.T) {
+	for name, d := range map[string]int64{"older": -1, "same revision": 0, "newer": 1} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			v := setupOn(t, f, map[string]string{"a.txt": "v1", "same.txt": "same"})
+			f.Put(t, v.ws, "a.txt", []byte("v2"))
+			v.sync()
+			f.restoreFile(t, v.ws, "a.txt", "server", d)
+			f.restoreFile(t, v.ws, "same.txt", "same", d)
+			v.headBack().Store(true)
+			v.sync()
+			if got := v.kept("a.txt"); got != "v2" {
+				t.Fatalf("the copy here was overwritten: %q in Unsynced/", got)
+			}
+			if v.read("a.txt") != "server" || v.read("same.txt") != "same" {
+				t.Fatal("the server's versions did not arrive")
+			}
+			if v.kept("same.txt") != "" {
+				t.Fatal("a copy equal to the server's was kept twice")
+			}
+		})
+	}
+}
+
+// A copy a head-back snapshot could not move to Unsynced/ is still kept, never deleted, by
+// the passes that try again, across restarts, though they see an ordinary head. What the
+// snapshot confirmed is deleted as usual by a later removal.
+func TestHeadBackOutlivesAFailedMove(t *testing.T) {
+	v := setup(t, map[string]string{"b.txt": "b", "c.txt": "c", "d/x.txt": "x"})
+	back := v.headBack()
+	v.r.Remove(t, v.ws, "b.txt")
+	v.r.Remove(t, v.ws, "d")
+	dir := filepath.Join(v.root, Unsynced)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(filepath.Join(v.root, Unsynced, "Docs", "a.txt")); err != nil || string(b) != "v2" {
-		t.Fatalf("the newer copy was overwritten: %q %v", b, err)
+	readOnly(t, dir)
+	back.Store(true)
+	for range 3 {
+		v.sync()
+		if v.read("b.txt") != "b" || v.read("d/x.txt") != "x" {
+			t.Fatal("a copy that could not be kept in Unsynced/ was deleted")
+		}
+		v.restart()
 	}
-	if v.read("a.txt") != "v1" {
-		t.Fatal("the server's version did not arrive")
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	if v.kept("b.txt") != "b" || v.kept("d/x.txt") != "x" || v.exists("b.txt") || v.exists("d") {
+		t.Fatalf("not kept in Unsynced/: b.txt %q, d/x.txt %q", v.kept("b.txt"), v.kept("d/x.txt"))
+	}
+	v.r.Remove(t, v.ws, "c.txt")
+	v.sync()
+	if v.exists("c.txt") || v.kept("c.txt") != "" {
+		t.Fatal("a confirmed copy's ordinary removal did not delete it")
+	}
+}
+
+// The same for a copy that differs from the restored server's: a retry does not overwrite it,
+// nor does the removal of the folder above it delete it.
+func TestHeadBackOutlivesAFailedReplace(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		f := newFake(t)
+		v := setupOn(t, f, map[string]string{"d/a.txt": "here"})
+		back := v.headBack()
+		f.restoreFile(t, v.ws, "d/a.txt", "server", 0)
+		dir := filepath.Join(v.root, Unsynced)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		readOnly(t, dir)
+		back.Store(true)
+		v.sync()
+		v.restart()
+		v.sync()
+		if v.read("d/a.txt") != "here" {
+			t.Fatal("a retry overwrote the copy")
+		}
+		if removed {
+			f.Remove(t, v.ws, "d")
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		v.restart()
+		v.sync()
+		if got := v.kept("d/a.txt"); got != "here" {
+			t.Fatalf("folder removed %v: the copy is gone: %q in Unsynced/", removed, got)
+		}
+		if !removed && v.read("d/a.txt") != "server" {
+			t.Fatal("the server's version did not arrive")
+		}
+	}
+}
+
+// A head-back snapshot cut off before its end is taken again, by a new core too, though the
+// server's head has passed the cursor since: what the restore lost has no feed entry. An
+// unchoose forgets it.
+func TestHeadBackSnapshotCutOff(t *testing.T) {
+	v := setup(t, map[string]string{"b.txt": "b", "lost.txt": "lost"})
+	var back, fail atomic.Bool
+	v.frontLists(func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/snapshot") && fail.Load() {
+			http.Error(w, "down", http.StatusBadGateway)
+			return true
+		}
+		return false
+	}, func(list []map[string]any) []map[string]any {
+		for _, m := range list {
+			if m["id"] == v.ws && back.Load() {
+				m["head"] = 0
+			}
+		}
+		return list
+	})
+	v.r.Remove(t, v.ws, "b.txt")
+	back.Store(true)
+	fail.Store(true)
+	if err := v.e.Sync(context.Background()); err == nil {
+		t.Fatal("the snapshot did not fail")
+	}
+	if f, ok := v.r.(*fake); ok {
+		id := f.ID(t, v.ws, "lost.txt")
+		f.mu.Lock()
+		delete(f.items, id)
+		f.mu.Unlock()
+	}
+	back.Store(false)
+	fail.Store(false)
+	v.restart()
+	v.sync()
+	if v.exists("b.txt") || v.kept("b.txt") != "b" {
+		t.Fatalf("b.txt was not kept after the snapshot was cut off: %q", v.kept("b.txt"))
+	}
+	if v.e.DB.Get(headBackKey(v.ws)) != "" {
+		t.Fatal("the finished snapshot is still recorded as cut off")
+	}
+	if _, ok := v.r.(*fake); ok && v.kept("lost.txt") != "lost" {
+		t.Fatal("the snapshot was not taken again: a file the restore lost still reads as synced")
+	}
+	back.Store(true)
+	fail.Store(true)
+	if err := v.e.Sync(context.Background()); err == nil || v.e.DB.Get(headBackKey(v.ws)) == "" {
+		t.Fatal("the second cut off is not recorded", err)
+	}
+	if err := v.e.Choose(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if v.e.DB.Get(headBackKey(v.ws)) != "" {
+		t.Fatal("an unchoose left the snapshot due")
 	}
 }
