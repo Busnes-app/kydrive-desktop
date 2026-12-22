@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,7 @@ func server(t *testing.T, challenge, publicKey *string) *httptest.Server {
 func TestLink(t *testing.T) {
 	var challenge, publicKey string
 	srv := server(t, &challenge, &publicKey)
+	called := make(chan struct{})
 	open := func(raw string) error {
 		u, err := url.Parse(raw)
 		q := u.Query()
@@ -47,6 +49,7 @@ func TestLink(t *testing.T) {
 		}
 		challenge = q.Get("challenge")
 		go func() {
+			defer close(called)
 			// A callback with the wrong state is refused and does not end the wait.
 			res, err := http.Get(q.Get("redirect") + "?code=code1&state=forged")
 			if err != nil || res.StatusCode != 400 {
@@ -60,6 +63,7 @@ func TestLink(t *testing.T) {
 		return nil
 	}
 	tok, err := Link(context.Background(), Request{Server: srv.URL, Name: "laptop", Platform: "linux", Open: open, HTTP: srv.Client()})
+	<-called
 	if err != nil || tok.Token != "kyd_tok" || tok.Key == nil || tok.Key.Hybrid == nil {
 		t.Fatalf("got %+v, %v (want hybrid key)", tok, err)
 	}
@@ -69,6 +73,55 @@ func TestLink(t *testing.T) {
 	}
 	if len(pub) != hybridsig.PublicKeyBytes || publicKey != base64.StdEncoding.EncodeToString(pub) {
 		t.Fatalf("redeemed with key len=%d, not the hybrid token key", len(pub))
+	}
+}
+
+// The browser's answer is complete even when Link ends first, on success and on error alike:
+// the callback handler is held before it writes until the listener is being closed, either by
+// a shutdown that waits for it or by a close that cuts its connection.
+func TestCallbackAnswerOutlivesLink(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		var challenge, publicKey string
+		srv := server(t, &challenge, &publicKey)
+		shutdown := make(chan struct{})
+		testServing = func(s *http.Server) { s.RegisterOnShutdown(func() { close(shutdown) }) }
+		testAnswer = func(r *http.Request) {
+			select {
+			case <-shutdown:
+			case <-r.Context().Done():
+			}
+		}
+		t.Cleanup(func() { testServing, testAnswer = nil, nil })
+		answered := make(chan error, 1)
+		open := func(raw string) error {
+			u, _ := url.Parse(raw)
+			q := u.Query()
+			challenge = q.Get("challenge")
+			code := "code1"
+			if fail {
+				code = "refused"
+			}
+			go func() {
+				res, err := http.Get(q.Get("redirect") + "?code=" + code + "&state=" + url.QueryEscape(q.Get("state")))
+				if err == nil {
+					var b []byte
+					b, err = io.ReadAll(res.Body)
+					res.Body.Close()
+					if err == nil && !strings.Contains(string(b), "is linked") {
+						err = fmt.Errorf("answer %q", b)
+					}
+				}
+				answered <- err
+			}()
+			return nil
+		}
+		_, err := Link(context.Background(), Request{Server: srv.URL, Name: "laptop", Platform: "linux", Open: open, HTTP: srv.Client()})
+		if (err != nil) != fail {
+			t.Fatalf("fail=%v: Link: %v", fail, err)
+		}
+		if err := <-answered; err != nil {
+			t.Fatalf("fail=%v: the browser's answer was cut: %v", fail, err)
+		}
 	}
 }
 
