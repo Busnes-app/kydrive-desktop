@@ -194,6 +194,10 @@ func (c *Core) Link(in LinkArgs, _ *struct{}) error {
 	if err := d.finishWipe(); err != nil {
 		return err
 	}
+	// Told before the browser opens: this link would be refused after the approval.
+	if err := d.finishRelease(); err != nil {
+		return err
+	}
 	host, _ := os.Hostname()
 	name := deviceName(cmp.Or(strings.TrimSpace(in.Name), host))
 	tok, err := link.Link(ctx, link.Request{Server: server, Name: name, Platform: platform(), Open: d.open, HTTP: d.http})
@@ -212,14 +216,10 @@ func (c *Core) Link(in LinkArgs, _ *struct{}) error {
 			return err
 		}
 	}
-	previous, err := d.db.Workspaces()
-	if err != nil {
-		return err
-	}
-	for _, w := range previous {
-		if err := d.db.DropWorkspace(w.ID); err != nil {
-			return err
-		}
+	// Kept files must be back under their names first (a crash's asides), or this link fails.
+	if err := d.engine().Release(); err != nil {
+		d.revoke(server, tok)
+		return releaseUnfinished(err)
 	}
 	return d.activate(server, name, tok)
 }
@@ -443,6 +443,20 @@ func wipeUnfinished(err error) error {
 	return errors.New("files from this computer's previous link are not all removed yet; close any app using them and try again: " + err.Error())
 }
 
+// finishRelease completes an unlink that keeps files, before a new link.
+func (d *daemon) finishRelease() error {
+	unlock := d.lockWork()
+	defer unlock()
+	if err := d.engine().ResumeRelease(); err != nil {
+		return releaseUnfinished(err)
+	}
+	return nil
+}
+
+func releaseUnfinished(err error) error {
+	return errors.New("files from this computer's previous link are not all back under their names yet; do this, then link again: " + err.Error())
+}
+
 // Unlink revokes this device on the server (best effort) and forgets the credential. Local
 // files stay unless RemoveFiles, which still keeps unuploaded edits in Unsynced/.
 func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
@@ -470,14 +484,8 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 		if err := d.engine().StartWipe(); err != nil {
 			wiped = errors.New("unlinked, but files from this computer are not all removed yet; " + brand.Name + " removes them once no app is using them, and linking waits until then: " + err.Error())
 		}
-	} else {
-		ws, err := d.db.Workspaces()
-		for _, w := range ws {
-			err = errors.Join(err, d.db.DropWorkspace(w.ID))
-		}
-		if err != nil {
-			return err
-		}
+	} else if err := d.engine().StartRelease(); err != nil {
+		wiped = errors.New("unlinked, but some files are not back under their names yet, and linking waits until then: " + err.Error())
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

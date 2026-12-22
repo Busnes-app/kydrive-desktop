@@ -573,6 +573,9 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := e.heldBelow(w, from); err != nil {
+		return false, err
+	}
 	// Another item's record holds the destination until its own change moves it.
 	if o, err := e.DB.ItemAt(w.ID, to); err != nil || o != nil && o.State != "skipped" {
 		return false, err
@@ -749,7 +752,7 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		case old != nil && old.State == "synced" && f.Digest != old.Digest && !mayDelete(replaced):
 			// The server went back to an earlier state: the copy here is not overwritten with
 			// its version, whatever the revisions say, but kept in Unsynced/ with a notice.
-			if err := e.evictFile(w, p, fs.FileInfoToDirEntry(fi), replaced, differsWhy); err != nil {
+			if err := e.evictFile(w, p, fs.FileInfoToDirEntry(fi), replaced, differsWhy, nil); err != nil {
 				return err
 			}
 			e.warn("%s on the server differs from the copy here since it went back to an earlier state; the copy here was kept in %s", rel, path.Join(Unsynced, w.Dir))

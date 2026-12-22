@@ -3,6 +3,11 @@ package engine
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
@@ -127,8 +132,59 @@ func (d *DB) Set(key, value string) error {
 	return err
 }
 
+// Workspaces lists the chosen workspaces.
 func (d *DB) Workspaces() ([]Workspace, error) {
-	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,allow_deletes FROM workspaces ORDER BY dir`)
+	return d.workspaces(`WHERE id NOT IN (SELECT substr(key,9) FROM config WHERE substr(key,1,8)='leaving:')`)
+}
+
+// Leaving lists unchosen workspaces whose binding stays until a copy a crash left aside is
+// back under its name or in Unsynced/.
+func (d *DB) Leaving() ([]Workspace, error) {
+	return d.workspaces(`WHERE id IN (SELECT substr(key,9) FROM config WHERE substr(key,1,8)='leaving:')`)
+}
+
+// Bindings lists every workspace binding, chosen or leaving.
+func (d *DB) Bindings() ([]Workspace, error) { return d.workspaces("") }
+
+// leavingKey marks an unchosen workspace that is still leaving (Leaving).
+func leavingKey(id string) string { return "leaving:" + id }
+
+// SetLeaving marks workspace as leaving because of cause, which every retry decides by: lost
+// access never becomes an unchoose, which needs fewer facts to delete (mayDelete). The lost
+// access is decided by now, so its count goes.
+func (d *DB) SetLeaving(workspace string, cause deleteCause) error {
+	name := leavingCauses[cause]
+	if name == "" {
+		return fmt.Errorf("no workspace leaves because of cause %d", cause)
+	}
+	if err := d.ClearLeaving(workspace); err != nil {
+		return err
+	}
+	return d.Set(leavingKey(workspace), name)
+}
+
+// ClearLeaving removes workspace's marks: it is chosen again, or gone.
+func (d *DB) ClearLeaving(workspace string) error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, leavingKey(workspace), lostKey(workspace))
+	return err
+}
+
+// leavingCause is why workspace is leaving; a record that names no known cause gives one for
+// which mayDelete always says no.
+func (d *DB) leavingCause(workspace string) deleteCause {
+	v := d.Get(leavingKey(workspace))
+	for cause, name := range leavingCauses {
+		if name == v {
+			return cause
+		}
+	}
+	return causeCount
+}
+
+var leavingCauses = map[deleteCause]string{causeUnchoose: "unchoose", causeLost: "lost"}
+
+func (d *DB) workspaces(where string) ([]Workspace, error) {
+	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,allow_deletes FROM workspaces ` + where + ` ORDER BY dir`)
 	if err != nil {
 		return nil, err
 	}
@@ -151,22 +207,76 @@ func (d *DB) PutWorkspace(w Workspace) error {
 	return err
 }
 
-// DropWorkspace forgets a workspace and every item in it.
+// DropWorkspace forgets a workspace and every item in it, but no aside: only Engine.forget
+// calls it, once none is left.
 func (d *DB) DropWorkspace(id string) error {
 	for _, q := range []string{`DELETE FROM items WHERE workspace=?`, `DELETE FROM retries WHERE workspace=?`} {
 		if _, err := d.db.Exec(q, id); err != nil {
 			return err
 		}
 	}
-	// A suspicion of lost access and an unfinished head-back snapshot go with the binding: a
-	// later choice starts afresh.
-	if _, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, lostKey(id), headBackKey(id)); err != nil {
+	// A mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
+	// the binding: a later choice starts afresh.
+	if err := errors.Join(d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
-	if _, err := d.SetWaiting(id, nil, ""); err != nil {
+	if _, err := d.SetWaiting(id, nil); err != nil {
 		return err
 	}
 	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
+	return err
+}
+
+// Asides lists workspace's recorded asides: the aside's path to the path it was moved from.
+func (d *DB) Asides(workspace string) (map[string]string, error) {
+	prefix := asideKey(workspace, "")
+	rows, err := d.db.Query(`SELECT key,value FROM config WHERE substr(key,1,length(?))=?`, prefix, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		_, r := cutAside(v)
+		out[k[len(prefix):]] = r
+	}
+	return out, rows.Err()
+}
+
+// PutAside records, before the move, that the file at r goes aside to rel in the sync root
+// with the ID root ("" if it has none).
+func (d *DB) PutAside(workspace, rel, r, root string) error {
+	return d.Set(asideKey(workspace, rel), root+"\n"+r)
+}
+
+// cutAside splits an aside's record in the ID of its sync root and its real path.
+func cutAside(v string) (root, r string) {
+	root, r, ok := strings.Cut(v, "\n")
+	if !ok {
+		return "", v
+	}
+	return root, r
+}
+
+// asideRoot is the ID of the sync root the aside at rel was left in, "" if it had none.
+func (d *DB) asideRoot(workspace, rel string) string {
+	root, _ := cutAside(d.Get(asideKey(workspace, rel)))
+	return root
+}
+
+// asideCount counts the asides recorded for all workspaces.
+func (d *DB) asideCount() (n int, err error) {
+	err = d.db.QueryRow(`SELECT count(*) FROM config WHERE substr(key,1,6)='aside:'`).Scan(&n)
+	return n, err
+}
+
+// DropAside forgets the aside recorded at rel.
+func (d *DB) DropAside(workspace, rel string) error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, asideKey(workspace, rel))
 	return err
 }
 
@@ -316,38 +426,40 @@ func (d *DB) AddIssueOnce(workspace, path, kind, detail string) error {
 	return err
 }
 
-// SetWaiting makes paths the workspace's issues of kind waiting and returns the new ones; what
-// no longer waits leaves the list.
-func (d *DB) SetWaiting(workspace string, paths []string, detail string) (added []string, err error) {
-	rows, err := d.db.Query(`SELECT path FROM issues WHERE workspace=? AND kind='waiting'`, workspace)
+// SetWaiting makes waiting, a detail by path, the workspace's issues of kind waiting and returns
+// the new ones; what no longer waits, or for another reason, leaves the list.
+func (d *DB) SetWaiting(workspace string, waiting map[string]string) (added []string, err error) {
+	rows, err := d.db.Query(`SELECT path,detail FROM issues WHERE workspace=? AND kind='waiting'`, workspace)
 	if err != nil {
 		return nil, err
 	}
-	listed := map[string]bool{}
+	listed := map[string]string{}
 	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
+		var p, detail string
+		if err := rows.Scan(&p, &detail); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		listed[p] = true
+		listed[p] = detail
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, p := range paths {
-		if !listed[p] {
-			if err := d.AddIssue(workspace, p, "waiting", detail); err != nil {
+	for p, detail := range listed {
+		if waiting[p] == detail {
+			continue
+		}
+		if _, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND kind='waiting' AND path=?`, workspace, p); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(waiting)) {
+		if listed[p] != waiting[p] {
+			if err := d.AddIssue(workspace, p, "waiting", waiting[p]); err != nil {
 				return added, err
 			}
 			added = append(added, p)
-		}
-		delete(listed, p)
-	}
-	for p := range listed {
-		if _, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND kind='waiting' AND path=?`, workspace, p); err != nil {
-			return added, err
 		}
 	}
 	return added, nil
