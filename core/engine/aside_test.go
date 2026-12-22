@@ -94,10 +94,25 @@ func TestEvictKeepsACrashedAsideUnderItsName(t *testing.T) {
 	}
 }
 
+// editAside makes every copy moved aside in folder dir read content right after the move, as a
+// program that had the file open does.
+func (v *env) editAside(dir, content string) {
+	v.t.Helper()
+	testAfterAside = func() {
+		as, _ := filepath.Glob(v.path(dir + "/" + asidePrefix + "*"))
+		for _, a := range as {
+			if err := os.WriteFile(a, []byte(content), 0o644); err != nil {
+				v.t.Error(err)
+			}
+		}
+	}
+	v.t.Cleanup(func() { testAfterAside = nil })
+}
+
 // A move to Unsynced/ that fails leaves the file under its own name, not aside.
 func TestFailedEvictLeavesNoAside(t *testing.T) {
 	v := setup(t, map[string]string{"a/b.txt": "server"})
-	v.write("a/b.txt", "local edit")
+	v.editAside("a", "local edit")
 	os.MkdirAll(filepath.Join(v.root, Unsynced), 0o755)
 	readOnly(t, filepath.Join(v.root, Unsynced))
 	if err := v.e.evict(Workspace{ID: v.ws, Dir: "Docs", Cursor: 0}, "a", deleteFacts{Cause: causeFeed}); err == nil {
@@ -290,7 +305,7 @@ func TestWipeTakesLeavingWorkspaces(t *testing.T) {
 // its name meanwhile; the aside, still recorded, is kept by a later pass.
 func TestEvictPutBackNeverReplaces(t *testing.T) {
 	v := setup(t, map[string]string{"a/b.txt": "server"})
-	v.write("a/b.txt", "local edit")
+	v.editAside("a", "local edit")
 	unsynced := filepath.Join(v.root, Unsynced)
 	os.MkdirAll(unsynced, 0o755)
 	readOnly(t, unsynced)

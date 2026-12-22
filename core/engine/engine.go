@@ -892,7 +892,9 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, 
 			why = headBackWhy
 		}
 	}
-	if mayDelete(f) && it != nil && it.State == "synced" && fi.Mode().IsRegular() {
+	// An edited copy is not deleted, so it does not go aside, where a disk without a safe move
+	// back (renameNew) would leave it.
+	if mayDelete(f) && it != nil && it.State == "synced" && fi.Mode().IsRegular() && !(e.changed(*it, p, fi) && !sameContent(p, it.Digest)) {
 		// Moved aside first, the copy deleted is the one checked: an editor's save landing at
 		// p after the check is never deleted.
 		// Not a .tmp name: one left by a crash is kept like any unsynced file, never discarded.
