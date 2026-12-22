@@ -380,7 +380,7 @@ func (e *Engine) edits(w Workspace, each func(rel string) error) error {
 		if err != nil {
 			return err
 		}
-		if it != nil && (it.State == "skipped" || it.Kind != "file" || !e.changed(*it, n.p, n.fi)) {
+		if it != nil && (it.State == "skipped" || it.Kind != "file" || !e.changed(*it, n.p, n.fi)) || it == nil && appleDouble(n.p) {
 			continue
 		}
 		if it != nil && it.State == "synced" && n.fi.Size() == it.Size && e.sameCopy(it, n) {
@@ -826,6 +826,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		}
 	}
 	var dirs []string
+	attrs := map[string][]fs.DirEntry{} // by folder: AppleDouble files without a record
 	var failed error
 	err = filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
 		if err := e.canceled(); err != nil {
@@ -843,6 +844,17 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 			dirs = append(dirs, p)
 			return nil
 		}
+		if p != top && appleDouble(p) {
+			r, _ := filepath.Rel(e.dir(w), p)
+			it, err := e.DB.ItemAt(w.ID, filepath.ToSlash(r))
+			if err != nil {
+				return err
+			}
+			if it == nil {
+				attrs[filepath.Dir(p)] = append(attrs[filepath.Dir(p)], d)
+				return nil
+			}
+		}
 		// One file that cannot go (open elsewhere, no permission) does not keep the rest.
 		failed = errors.Join(failed, e.evictFile(w, p, d, f, neverWhy, waiting))
 		return nil
@@ -857,9 +869,18 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		if err := e.canceled(); err != nil {
 			return err
 		}
+		// macOS removes an AppleDouble file with its file or folder on the disks that need one;
+		// one left alone (copied to another kind of disk) is kept like any file never sent.
+		for _, a := range attrs[d] {
+			p := filepath.Join(d, a.Name())
+			if missing(p) || !missing(filepath.Join(d, strings.TrimPrefix(a.Name(), "._"))) {
+				continue
+			}
+			failed = errors.Join(failed, e.evictFile(w, p, a, f, neverWhy, waiting))
+		}
 		os.Remove(d)
 	}
-	if err := e.canceled(); err != nil {
+	if err := errors.Join(e.canceled(), failed); err != nil {
 		return err
 	}
 	return e.DB.DropTree(w.ID, rel)

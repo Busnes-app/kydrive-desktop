@@ -162,6 +162,9 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 			(n.dir() || (n.fi.Size() == m.LocalSize && n.fi.ModTime().UnixNano() == m.LocalMtime)) {
 			from = &m
 		}
+		if it == nil && from == nil && appleDouble(n.p) {
+			continue
+		}
 		if ws.holds(e, n, it, from) {
 			continue
 		}
@@ -213,14 +216,23 @@ func (e *Engine) sameCopy(it *Item, n entry) bool {
 	return true
 }
 
-// aliases is whether Finder aliases exist here (macOS); a variable for tests.
+// aliases is whether Finder aliases and AppleDouble files exist here (macOS); a variable for
+// tests.
 var aliases = runtime.GOOS == "darwin"
 
 // finderAlias reports a Finder alias: a bookmark file, which starts "book\0\0\0\0mark".
-func finderAlias(p string) bool {
-	if !aliases {
-		return false
-	}
+func finderAlias(p string) bool { return aliases && startsWith(p, "book\x00\x00\x00\x00mark") }
+
+// appleDouble reports a "._name" file in which macOS keeps the tags and other attributes of
+// name on a disk that cannot hold them (exFAT, FAT): by its header (magic and version 2), as a
+// person may give any file such a name. Without a record it is not sent; one with a record,
+// sent by an earlier version or from elsewhere, syncs on, so skipping it never reads as a delete.
+func appleDouble(p string) bool {
+	return aliases && strings.HasPrefix(filepath.Base(p), "._") && startsWith(p, "\x00\x05\x16\x07\x00\x02\x00\x00")
+}
+
+// startsWith reports a regular file whose content starts with magic.
+func startsWith(p, magic string) bool {
 	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
 		return false // never opened: a FIFO would block
 	}
@@ -229,9 +241,9 @@ func finderAlias(p string) bool {
 		return false
 	}
 	defer f.Close()
-	b := make([]byte, 12)
+	b := make([]byte, len(magic))
 	_, err = io.ReadFull(f, b)
-	return err == nil && string(b) == "book\x00\x00\x00\x00mark"
+	return err == nil && string(b) == magic
 }
 
 // unsettled reports a file written within settle. A future mtime (an archive from another
