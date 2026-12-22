@@ -46,7 +46,9 @@ type Status struct {
 
 type WorkspaceStatus struct {
 	ID, Name, Dir string
-	HeldDeletes   int // local deletes waiting for ConfirmDeletes
+	HeldDeletes   int  // local deletes waiting for ConfirmDeletes
+	AccessCheck   bool // access is being checked: nothing syncs, every file is kept
+	Unuploaded    int  // while AccessCheck: files added or edited here that have not uploaded
 }
 
 func (c *Core) Status(_ struct{}, out *Status) error {
@@ -57,7 +59,8 @@ func (c *Core) Status(_ struct{}, out *Status) error {
 	d.mu.Unlock()
 	ws, err := d.db.Workspaces()
 	for _, w := range ws {
-		out.Workspaces = append(out.Workspaces, WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes})
+		checking, unuploaded := d.db.AccessCheck(w.ID)
+		out.Workspaces = append(out.Workspaces, WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded})
 	}
 	return err
 }

@@ -91,6 +91,13 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("server answered %d: %s", e.Status, e.Code) }
 
+// cursorExpired is the server's own answer to a change cursor older than it keeps.
+const cursorExpired = "Change cursor expired; take a new snapshot"
+
+// CursorExpired reports KyDrive's own JSON answer for an expired change cursor; a 410 from
+// anything else (a proxy's page, another error) is not one.
+func (e *Error) CursorExpired() bool { return e.Status == 410 && e.Code == cursorExpired }
+
 // Revoked reports that this device was revoked; Wipe then says whether to remove its files.
 func (e *Error) Revoked() bool { return e.Status == 401 && e.Code == "device_revoked" }
 

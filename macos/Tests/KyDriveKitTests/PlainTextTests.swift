@@ -32,6 +32,15 @@ final class PlainTextTests: XCTestCase {
         assertPlain { ConflictRow(issue: Issue(path: $0, detail: "kept")) }
         assertPlain { ConflictRow(issue: Issue(path: "a.txt", detail: $0)) }
         assertPlain { HeldDeletesBanner(workspace: WorkspaceStatus(id: "w", name: $0, heldDeletes: 30), model: model) }
+        assertPlain { AccessCheckBanner(workspace: WorkspaceStatus(id: "w", name: $0, accessCheck: true, unuploaded: 2)) }
+    }
+
+    // A paused workspace says so, and how much waits to upload.
+    func testAccessCheckBannerText() {
+        let w = WorkspaceStatus(id: "w", name: "Docs", accessCheck: true, unuploaded: 0)
+        XCTAssertEqual(AccessCheckBanner.text(w), "Access to Docs is being checked; syncing is paused and its files are kept.")
+        XCTAssertTrue(AccessCheckBanner.text(WorkspaceStatus(id: "w", name: "Docs", accessCheck: true, unuploaded: 3))
+            .hasSuffix(" 3 files added or edited here have not uploaded."))
         assertPlain { ErrorBanner(text: $0) }
     }
 

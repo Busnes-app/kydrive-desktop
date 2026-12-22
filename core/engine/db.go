@@ -3,6 +3,7 @@ package engine
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
@@ -138,14 +139,39 @@ func (d *DB) Bindings() ([]Workspace, error) { return d.workspaces("") }
 // leavingKey marks an unchosen workspace that is still leaving (Leaving).
 func leavingKey(id string) string { return "leaving:" + id }
 
-// SetLeaving marks workspace as leaving, or chosen again.
-func (d *DB) SetLeaving(workspace string, leaving bool) error {
-	if leaving {
-		return d.Set(leavingKey(workspace), "1")
+// SetLeaving marks workspace as leaving because of cause, which every retry decides by: lost
+// access never becomes an unchoose, which needs fewer facts to delete (mayDelete). The lost
+// access is decided by now, so its count goes.
+func (d *DB) SetLeaving(workspace string, cause deleteCause) error {
+	name := leavingCauses[cause]
+	if name == "" {
+		return fmt.Errorf("no workspace leaves because of cause %d", cause)
 	}
-	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, leavingKey(workspace))
+	if err := d.ClearLeaving(workspace); err != nil {
+		return err
+	}
+	return d.Set(leavingKey(workspace), name)
+}
+
+// ClearLeaving removes workspace's marks: it is chosen again, or gone.
+func (d *DB) ClearLeaving(workspace string) error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, leavingKey(workspace), lostKey(workspace))
 	return err
 }
+
+// leavingCause is why workspace is leaving; a record that names no known cause gives one for
+// which mayDelete always says no.
+func (d *DB) leavingCause(workspace string) deleteCause {
+	v := d.Get(leavingKey(workspace))
+	for cause, name := range leavingCauses {
+		if name == v {
+			return cause
+		}
+	}
+	return causeCount
+}
+
+var leavingCauses = map[deleteCause]string{causeUnchoose: "unchoose", causeLost: "lost"}
 
 func (d *DB) workspaces(where string) ([]Workspace, error) {
 	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,allow_deletes FROM workspaces ` + where + ` ORDER BY dir`)
@@ -179,7 +205,9 @@ func (d *DB) DropWorkspace(id string) error {
 			return err
 		}
 	}
-	if err := d.SetLeaving(id, false); err != nil {
+	// A mark of leaving or of suspected lost access goes with the binding: a later choice
+	// starts afresh.
+	if err := d.ClearLeaving(id); err != nil {
 		return err
 	}
 	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)

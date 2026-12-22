@@ -25,7 +25,12 @@ var errSnapshot = errors.New("unknown folder; snapshot needed")
 
 // pull applies the workspace's change feed from its cursor up to head.
 func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
-	if w.Cursor < 0 {
+	// A head below the cursor is a server restored from an earlier state: its feed cannot say
+	// what went, so a snapshot does. Not a restore (the cursor stays), so local edits are kept.
+	if w.Cursor < 0 || head < w.Cursor {
+		// Nothing this snapshot finds missing is deleted here (mayDelete): it is kept in Unsynced/.
+		e.headBack = w.Cursor >= 0
+		defer func() { e.headBack = false }()
 		return e.snapshot(ctx, w)
 	}
 	retries, err := e.DB.Retries(w.ID)
@@ -47,7 +52,7 @@ func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
 			if it == nil || it.Workspace != w.ID {
 				err = e.DB.DropRetry(w.ID, f.ID)
 			} else {
-				err = e.removeLater(w, *it, e.remove(w, *it))
+				err = e.removeLater(w, *it, e.remove(w, *it, causeFeed))
 			}
 		case f.Digest != "":
 			err = e.retryLater(ctx, w, f, e.upsertFile(ctx, w, f))
@@ -123,7 +128,7 @@ func (e *Engine) apply(ctx context.Context, w Workspace, c api.Change) error {
 		if err != nil || it == nil || it.Workspace != w.ID {
 			return err
 		}
-		return e.removeLater(w, *it, e.remove(w, *it))
+		return e.removeLater(w, *it, e.remove(w, *it, causeFeed))
 	case c.Kind == "folder" && c.Folder != nil:
 		it, err := e.DB.Item(c.ID)
 		if err != nil || it == nil {
@@ -331,7 +336,7 @@ func (e *Engine) snapshot(ctx context.Context, w Workspace) error {
 		if cur, err := e.DB.Item(it.ID); err != nil || cur == nil {
 			continue // already gone with its folder
 		}
-		if err := e.removeLater(w, it, e.remove(w, it)); err != nil {
+		if err := e.removeLater(w, it, e.remove(w, it, causeSnapshot)); err != nil {
 			return err
 		}
 	}
@@ -446,7 +451,7 @@ func (e *Engine) skipPlaced(w Workspace, it Item, why string, f api.File) error 
 			return e.DB.AddIssueOnce(w.ID, it.Path, "skipped", why)
 		}
 	} else if moved {
-		if err := e.remove(w, *old); err != nil {
+		if err := e.remove(w, *old, causeMoved); err != nil {
 			return e.removeLater(w, *old, err)
 		}
 	}
@@ -506,7 +511,7 @@ func (e *Engine) occupied(w Workspace, id, rel string) (bool, error) {
 	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() || e.changed(*o, p, fi) || !e.sameContent(p, o.Digest) {
 		return true, fmt.Errorf("%s has changes here and waits to move first", rel)
 	}
-	return false, e.evict(w, rel)
+	return false, e.evict(w, rel, deleteFacts{Cause: causeMoved, HeadBack: e.headBack})
 }
 
 // aside moves the folder recorded at rel to a placeholder name when that folder itself waits
@@ -660,7 +665,7 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		if source, err := e.workspace(old.Workspace); err != nil {
 			return err
 		} else if source.ID != "" {
-			if err := e.remove(source, *old); err != nil {
+			if err := e.remove(source, *old, causeMoved); err != nil {
 				return err
 			}
 		}
@@ -710,6 +715,14 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 			it := fileItem(w, f, rel)
 			it.LocalSize, it.LocalMtime, it.LocalInode, it.LocalCtime = old.LocalSize, old.LocalMtime, old.LocalInode, old.LocalCtime
 			return e.keep(it)
+		case old != nil && old.State == "synced" && f.Revision < old.Revision &&
+			!mayDelete(deleteFacts{Cause: causeOlder, HeadBack: e.headBack}):
+			// The server went back to an earlier state: the newer copy here is not overwritten
+			// with its older version, but kept in Unsynced/ with a notice.
+			e.warn("%s on the server is older than the copy here since it went back to an earlier state; the copy here was kept in %s", rel, path.Join(Unsynced, w.Dir))
+			if err := e.evictFile(w, p, fs.FileInfoToDirEntry(fi), false, olderWhy, nil); err != nil {
+				return err
+			}
 		case old != nil && old.State == "synced" && e.sameContent(p, old.Digest):
 			// The synced copy, by content: an edit written in place that kept the size and
 			// mtime is not replaced, and a copy back from another disk (new file IDs) is.
@@ -828,9 +841,12 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 }
 
 // remove applies a server-side removal: synced copies go, unuploaded edits move to Unsynced/.
-func (e *Engine) remove(w Workspace, it Item) error {
+func (e *Engine) remove(w Workspace, it Item, cause deleteCause) error {
 	if it.State == "skipped" {
 		return e.DB.DropTree(w.ID, it.Path)
 	}
-	return e.evict(w, it.Path)
+	if e.headBack {
+		e.warn("%s is not on the server since it went back to an earlier state; it was kept in %s", it.Path, Unsynced)
+	}
+	return e.evict(w, it.Path, deleteFacts{Cause: cause, HeadBack: e.headBack})
 }

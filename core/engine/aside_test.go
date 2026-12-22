@@ -100,7 +100,7 @@ func TestFailedEvictLeavesNoAside(t *testing.T) {
 	v.write("a/b.txt", "local edit")
 	os.MkdirAll(filepath.Join(v.root, Unsynced), 0o755)
 	readOnly(t, filepath.Join(v.root, Unsynced))
-	if err := v.e.evict(Workspace{ID: v.ws, Dir: "Docs", Cursor: 0}, "a"); err == nil {
+	if err := v.e.evict(Workspace{ID: v.ws, Dir: "Docs", Cursor: 0}, "a", deleteFacts{Cause: causeFeed}); err == nil {
 		t.Fatal("an evict whose move failed passed")
 	}
 	if v.read("a/b.txt") != "local edit" {
@@ -199,7 +199,7 @@ func TestCrashRightAfterTheMoveAside(t *testing.T) {
 	testAfterAside = func() { panic("crash") }
 	func() {
 		defer func() { recover() }()
-		v.e.evict(Workspace{ID: v.ws, Dir: "Docs", Cursor: 0}, "a")
+		v.e.evict(Workspace{ID: v.ws, Dir: "Docs", Cursor: 0}, "a", deleteFacts{Cause: causeFeed})
 	}()
 	testAfterAside = nil
 	if v.exists("a/b.txt") {
@@ -272,7 +272,7 @@ func TestReleasePutsAsidesBack(t *testing.T) {
 // A wipe reaches a leaving workspace too.
 func TestWipeTakesLeavingWorkspaces(t *testing.T) {
 	v := setup(t, map[string]string{"a/b.txt": "server"})
-	if err := v.e.DB.SetLeaving(v.ws, true); err != nil {
+	if err := v.e.DB.SetLeaving(v.ws, causeUnchoose); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.e.Wipe(); err != nil {
@@ -296,7 +296,7 @@ func TestEvictPutBackNeverReplaces(t *testing.T) {
 	readOnly(t, unsynced)
 	testBeforePutBack = func() { v.write("a/b.txt", "saved just now") }
 	defer func() { testBeforePutBack = nil }()
-	if err := v.e.evict(Workspace{ID: v.ws, Dir: "Docs", Cursor: 0}, "a"); err == nil {
+	if err := v.e.evict(Workspace{ID: v.ws, Dir: "Docs", Cursor: 0}, "a", deleteFacts{Cause: causeFeed}); err == nil {
 		t.Fatal("an evict whose move failed passed")
 	}
 	testBeforePutBack = nil
@@ -316,7 +316,7 @@ func TestEvictPutBackNeverReplaces(t *testing.T) {
 // A leaving workspace still owns its folder name, even with the folder gone from disk.
 func TestChooseAvoidsALeavingFolder(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "server"})
-	if err := v.e.DB.SetLeaving(v.ws, true); err != nil {
+	if err := v.e.DB.SetLeaving(v.ws, causeUnchoose); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(v.path("")); err != nil {

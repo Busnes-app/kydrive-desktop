@@ -24,7 +24,9 @@ var asideEnds = []struct {
 		return v.e.Sync(context.Background())
 	}, func(v *env) error { return v.e.Sync(context.Background()) }},
 	{"lost access", false, func(v *env) error {
+		v.counting()
 		v.r.DropAccess(v.t, v.ws)
+		v.passes(LostAfter + 2*lostSpread) // past the bound: decided with every fact
 		return v.e.Sync(context.Background())
 	}, func(v *env) error { return v.e.Sync(context.Background()) }},
 	{"unlink keeping files", true, func(v *env) error { return v.e.StartRelease() }, func(v *env) error { return v.e.ResumeRelease() }},
@@ -192,5 +194,95 @@ func TestRenameNewMovesALinkItself(t *testing.T) {
 	}
 	if to, err := os.Readlink(dst); err != nil || to != target || !missing(src) {
 		t.Fatalf("dst links to %q: %v", to, err)
+	}
+}
+
+// A workspace leaving after lost access stays that across a restart: a retry, which has no
+// facts but the cause, deletes no synced copy. Only an unchoose may, and only where it was one.
+func TestLeavingKeepsItsCauseAcrossARestart(t *testing.T) {
+	for _, c := range []struct {
+		end   int
+		cause deleteCause
+	}{{0, causeUnchoose}, {1, causeLost}} {
+		end := asideEnds[c.end]
+		t.Run(end.name, func(t *testing.T) {
+			v, away := linkedAside(t, "a")
+			top, err := v.e.DB.ItemAt(v.ws, "top.txt")
+			if err != nil || top == nil {
+				t.Fatal(top, err)
+			}
+			if err := end.begin(v); err == nil {
+				t.Fatal("passed with the aside unrecovered")
+			}
+			if v.exists("top.txt") {
+				t.Fatal("the first removal, with every fact, kept a synced copy")
+			}
+			for range 2 {
+				v.restart()
+				if got := v.e.DB.leavingCause(v.ws); got != c.cause {
+					t.Fatalf("cause %d after a restart, want %d", got, c.cause)
+				}
+				// A synced copy with its record, as a removal that stopped part way leaves one.
+				v.write("top.txt", "top")
+				if err := v.e.DB.PutItem(*top); err != nil {
+					t.Fatal(err)
+				}
+				if err := end.again(v); err == nil {
+					t.Fatal("a retry passed with the aside unrecovered")
+				}
+				if v.exists("top.txt") {
+					t.Fatal("the retry left the copy")
+				}
+				b, err := os.ReadFile(filepath.Join(v.root, Unsynced, "Docs", "top.txt"))
+				if kept := err == nil && string(b) == "top"; kept != (c.cause == causeLost) {
+					t.Fatalf("kept in Unsynced/: %v (%q %v)", kept, b, err)
+				}
+			}
+			moveBack(t, v, "a", away)
+			if err := end.again(v); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(filepath.Join(v.root, Unsynced, "Docs", "a", "b.txt")); err != nil || string(b) != "edited before the crash" || v.bound() {
+				t.Fatalf("not recovered: %q %v, bound %v", b, err, v.bound())
+			}
+		})
+	}
+}
+
+// A record naming no known cause (another version's) deletes nothing.
+func TestLeavingForAnUnknownCauseDeletesNothing(t *testing.T) {
+	v := setup(t, map[string]string{"top.txt": "top"})
+	if err := v.e.DB.Set(leavingKey(v.ws), "1"); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	if b, err := os.ReadFile(filepath.Join(v.root, Unsynced, "Docs", "top.txt")); err != nil || string(b) != "top" || v.bound() {
+		t.Fatalf("kept: %q %v, bound %v", b, err, v.bound())
+	}
+}
+
+// Chosen again once access is back, a workspace that was leaving after lost access syncs
+// afresh: the finished count does not follow it.
+func TestLostAndLeavingChosenAgain(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+	v.crashAside("a/b.txt")
+	away := linkAway(t, v, "a")
+	if err := asideEnds[1].begin(v); err == nil {
+		t.Fatal("passed with the aside unrecovered")
+	}
+	f.mu.Lock()
+	f.access[v.ws] = true
+	f.mu.Unlock()
+	if err := v.e.Choose(context.Background(), []string{v.ws}); err != nil {
+		t.Fatal(err)
+	}
+	if v.marked() || !v.chosen() {
+		t.Fatalf("marked %v, chosen %v", v.marked(), v.chosen())
+	}
+	moveBack(t, v, "a", away)
+	v.sync()
+	if v.read("top.txt") != "top" || v.read("a/b.txt") != "server" || v.unrecovered() != 0 {
+		t.Fatalf("tree %v", tree(t, v.path("")))
 	}
 }

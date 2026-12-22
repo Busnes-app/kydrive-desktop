@@ -262,7 +262,7 @@ func TestCarryoverLocalTraversalStopsOnCancellation(t *testing.T) {
 	if _, err := v.e.scan(ws[0]); !errors.Is(err, context.Canceled) {
 		t.Fatalf("scan %v", err)
 	}
-	if err := v.e.evict(ws[0], ""); !errors.Is(err, context.Canceled) {
+	if err := v.e.evict(ws[0], "", deleteFacts{Cause: causeUnchoose}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("evict %v", err)
 	}
 	if !v.exists("a.txt") || !v.exists("sub/b.txt") {
