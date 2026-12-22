@@ -23,6 +23,17 @@ import (
 
 var timeout = 10 * time.Minute
 
+// answerGrace bounds how long Link waits, after the token exchange, for the browser's answer
+// to finish.
+const answerGrace = 2 * time.Second
+
+// testServing and testAnswer, set only by tests, see the callback server once made, and run
+// in its handler after the code is handed over, before the answer is written.
+var (
+	testServing func(*http.Server)
+	testAnswer  func(*http.Request)
+)
+
 type Request struct {
 	Server   string // KyDrive origin
 	Name     string // device name shown on the approval page
@@ -71,13 +82,27 @@ func Link(ctx context.Context, r Request) (api.Token, error) {
 		}
 		select {
 		case codes <- req.URL.Query().Get("code"):
+			if testAnswer != nil {
+				testAnswer(req)
+			}
 			io.WriteString(w, brand.Name+" is linked. You can close this window.")
 		default:
 			http.Error(w, "This link request was already answered.", 400)
 		}
 	})}
+	if testServing != nil {
+		testServing(srv)
+	}
 	go srv.Serve(ln)
-	defer srv.Close()
+	// The browser's answer finishes before the listener goes, on every return: a shutdown
+	// waits for a handler still writing, briefly, then a close cuts whatever is left.
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), answerGrace)
+		defer cancel()
+		if srv.Shutdown(ctx) != nil {
+			srv.Close()
+		}
+	}()
 
 	q := url.Values{"redirect": {redirect}, "challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "state": {state}, "name": {r.Name}, "platform": {r.Platform}}
 	if err := r.Open(strings.TrimRight(r.Server, "/") + "/link?" + q.Encode()); err != nil {
