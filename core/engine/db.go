@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
@@ -240,9 +241,37 @@ func (d *DB) Asides(workspace string) (map[string]string, error) {
 		if err := rows.Scan(&k, &v); err != nil {
 			return nil, err
 		}
-		out[k[len(prefix):]] = v
+		_, r := cutAside(v)
+		out[k[len(prefix):]] = r
 	}
 	return out, rows.Err()
+}
+
+// PutAside records, before the move, that the file at r goes aside to rel in the sync root
+// with the ID root ("" if it has none).
+func (d *DB) PutAside(workspace, rel, r, root string) error {
+	return d.Set(asideKey(workspace, rel), root+"\n"+r)
+}
+
+// cutAside splits an aside's record in the ID of its sync root and its real path.
+func cutAside(v string) (root, r string) {
+	root, r, ok := strings.Cut(v, "\n")
+	if !ok {
+		return "", v
+	}
+	return root, r
+}
+
+// asideRoot is the ID of the sync root the aside at rel was left in, "" if it had none.
+func (d *DB) asideRoot(workspace, rel string) string {
+	root, _ := cutAside(d.Get(asideKey(workspace, rel)))
+	return root
+}
+
+// asideCount counts the asides recorded for all workspaces.
+func (d *DB) asideCount() (n int, err error) {
+	err = d.db.QueryRow(`SELECT count(*) FROM config WHERE substr(key,1,6)='aside:'`).Scan(&n)
+	return n, err
 }
 
 // DropAside forgets the aside recorded at rel.

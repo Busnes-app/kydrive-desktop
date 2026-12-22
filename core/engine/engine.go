@@ -6,6 +6,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -825,6 +826,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 			return err
 		}
 	}
+	defer e.unmarkRoot()
 	var dirs []string
 	attrs := map[string][]fs.DirEntry{} // by folder: AppleDouble files without a record
 	var failed error
@@ -933,7 +935,8 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, 
 		aside := filepath.Join(filepath.Dir(p), fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano()))
 		ar, _ := filepath.Rel(e.dir(w), aside)
 		ar = filepath.ToSlash(ar)
-		if err := e.DB.Set(asideKey(w.ID, ar), r); err != nil {
+		// Without a mark (a full disk) the removal goes on: it may be what frees the space.
+		if err := e.DB.PutAside(w.ID, ar, r, e.markRoot()); err != nil {
 			return err
 		}
 		if err := os.Rename(p, aside); err != nil {
@@ -1017,7 +1020,7 @@ func (e *Engine) held(w Workspace) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	hidden := map[string][]string{} // by real path: every aside of it, as names in its folder
 	for _, ar := range slices.Sorted(maps.Keys(asides)) {
 		p, err := e.asidePath(w, ar)
 		if err != nil {
@@ -1026,11 +1029,21 @@ func (e *Engine) held(w Workspace) (map[string]string, error) {
 		if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		dir, hidden, name := filepath.Dir(p), filepath.Base(p), path.Base(asides[ar])
-		if missing(filepath.Join(dir, name)) {
-			out[asides[ar]] = fmt.Sprintf("waiting: in the folder %s, the file %s is now called %s, because this disk cannot rename it back safely. That name is hidden: show hidden files, then rename it to %s. Nothing is sent for it until then", dir, name, hidden, name)
-		} else {
-			out[asides[ar]] = fmt.Sprintf("waiting: the folder %s holds a second copy of %s, called %s, because this disk cannot move it safely. That name is hidden: show hidden files and compare it with %s, then give it another name to keep both, or delete it", dir, name, hidden, name)
+		hidden[asides[ar]] = append(hidden[asides[ar]], path.Base(ar))
+	}
+	out := map[string]string{}
+	for r, names := range hidden {
+		// An aside is always beside its real path.
+		dir, name, all := filepath.Join(e.dir(w), filepath.FromSlash(path.Dir(r))), path.Base(r), strings.Join(names, " and ")
+		switch free := missing(filepath.Join(dir, name)); {
+		case free && len(names) == 1:
+			out[r] = fmt.Sprintf("waiting: in the folder %s, the file %s is now called %s, because this disk cannot rename it back safely. That name is hidden: show hidden files, then rename it to %s. Nothing is sent for it until then", dir, name, all, name)
+		case free:
+			out[r] = fmt.Sprintf("waiting: the folder %s holds %d copies of %s, now called %s, because this disk cannot rename them back safely. Those names are hidden: show hidden files and compare them, then rename the one you want to %s and give each other one another name to keep it, or delete it. Nothing is sent for it until then", dir, len(names), name, all, name)
+		case len(names) == 1:
+			out[r] = fmt.Sprintf("waiting: the folder %s holds a second copy of %s, called %s, because this disk cannot move it safely. That name is hidden: show hidden files and compare it with %s, then give it another name to keep both, or delete it", dir, name, all, name)
+		default:
+			out[r] = fmt.Sprintf("waiting: the folder %s holds %d more copies of %s, called %s, because this disk cannot move them safely. Those names are hidden: show hidden files and compare them with %s, then give each another name to keep it, or delete it", dir, len(names), name, all, name)
 		}
 	}
 	return out, nil
@@ -1193,20 +1206,29 @@ func asideKey(workspace, rel string) string { return "aside:" + workspace + ":" 
 // recoverAsides puts back what a crash left moved aside: at its own path if that is free (the
 // interrupted evict runs again if it is still due), else in Unsynced/ under its own name. One
 // it cannot reach (its folder linked away), that is no file now, or that this disk cannot move
-// safely (held) keeps its record and is no error here; forget reports it.
+// safely (held) keeps its record and is no error here; forget reports it. While the sync root
+// is not the one it was left in (rootHere), every record stays and that is an error.
 func (e *Engine) recoverAsides(w Workspace) error {
 	asides, err := e.DB.Asides(w.ID)
-	if err != nil {
+	if err != nil || len(asides) == 0 {
 		return err
 	}
+	defer e.unmarkRoot()
 	for ar, r := range asides {
 		aside, err := e.asidePath(w, ar)
 		if err != nil {
 			continue
 		}
+		if testBeforeRecover != nil {
+			testBeforeRecover()
+		}
 		fi, err := os.Lstat(aside)
 		switch {
 		case errors.Is(err, fs.ErrNotExist): // removed before the crash, or never moved
+			// Asked after it was not found, so a disk pulled just before counts too.
+			if !e.rootHere(w, ar) {
+				return fmt.Errorf("the sync folder %s is not the one that holds %s; is its disk connected? Nothing syncs for this workspace until it is back. If it is not coming back, create a folder named %s in %s", e.Root, path.Join(w.Dir, r), rootGone, e.Root)
+			}
 			if missing(filepath.Dir(aside)) {
 				// Its folder was deleted, or moved with no link left: say what the aside is.
 				if err := e.DB.AddIssue(w.ID, path.Join(w.Dir, r), "unsynced", "its folder is gone; if you moved it, this file is in it as "+path.Base(ar)); err != nil {
@@ -1235,6 +1257,74 @@ func (e *Engine) recoverAsides(w Workspace) error {
 	}
 	return nil
 }
+
+const (
+	// rootMark is a file in the sync root with a random ID, there while an aside is recorded.
+	// The record names the ID, so another folder at the root's path (an empty mount point, its
+	// disk pulled; one made again) is not taken for the root the aside is in.
+	rootMark = ".kydrive-root"
+	// rootGone is a folder a person makes in the sync root to say that the old one is not
+	// coming back.
+	rootGone = "kydrive-gone"
+)
+
+// testBeforeRecover, set only by tests, runs before each aside is looked for (a disk pulled).
+var testBeforeRecover func()
+
+// rootID reads the root's mark, "" without one.
+func (e *Engine) rootID() string {
+	p := filepath.Join(e.Root, rootMark)
+	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() || fi.Size() > 64 {
+		return ""
+	}
+	b, _ := os.ReadFile(p)
+	return string(b)
+}
+
+// markRoot returns the root's ID, marking it first if need be, or "" if it cannot be marked.
+func (e *Engine) markRoot() string {
+	if id := e.rootID(); id != "" {
+		return id
+	}
+	p, id := filepath.Join(e.Root, rootMark), crand.Text()
+	os.Remove(p) // one a crash left empty
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return ""
+	}
+	_, err = f.WriteString(id)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		os.Remove(p)
+		return ""
+	}
+	return id
+}
+
+// unmarkRoot removes the mark, and what a person said of the old root, once no aside is
+// recorded for any workspace.
+func (e *Engine) unmarkRoot() {
+	if n, err := e.DB.asideCount(); err != nil || n > 0 {
+		return
+	}
+	os.Remove(filepath.Join(e.Root, rootMark))
+	if p := filepath.Join(e.Root, rootGone); isDir(p) {
+		os.Remove(p) // only while empty
+	}
+}
+
+// rootHere reports that the sync root is the one the aside at ar was left in, or that a person
+// said that one is gone. Without an ID in the record the workspace folder has to do.
+func (e *Engine) rootHere(w Workspace, ar string) bool {
+	if isDir(filepath.Join(e.Root, rootGone)) {
+		return true
+	}
+	if id := e.DB.asideRoot(w.ID, ar); id != "" {
+		return e.rootID() == id
+	}
+	return isDir(e.dir(w))
+}
+
+func isDir(p string) bool { fi, err := os.Lstat(p); return err == nil && fi.IsDir() }
 
 // asidePath resolves an aside's path, or fails while a link or a file stands in place of a
 // folder above it, the sync root and the workspace folder included.
