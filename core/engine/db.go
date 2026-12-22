@@ -39,7 +39,7 @@ type Workspace struct {
 	ID, Name, Dir string
 	Cursor        int64 // change feed position; -1 means snapshot first
 	Deletes       int   // local deletes held back by the large-delete guard
-	AllowDeletes  bool  // the user confirmed the held deletes
+	AllowDeletes  int   // how many deletes the user confirmed; 0 is none
 }
 
 type Issue struct {
@@ -215,17 +215,22 @@ func (d *DB) DropWorkspace(id string) error {
 			return err
 		}
 	}
-	// A mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
+	// Which folder it was synced in, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
-	if err := errors.Join(d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, folderKey(id))
+	if err := errors.Join(err, d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
 	if _, err := d.SetWaiting(id, nil); err != nil {
 		return err
 	}
-	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
+	_, err = d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
 	return err
 }
+
+// folderKey holds, in config, the inode or file ID of the folder in which workspace's records
+// were last all found (sight).
+func folderKey(workspace string) string { return "folder:" + workspace }
 
 // Asides lists workspace's recorded asides: the aside's path to the path it was moved from.
 func (d *DB) Asides(workspace string) (map[string]string, error) {

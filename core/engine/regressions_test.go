@@ -167,11 +167,11 @@ func TestFailedDownloadWarnsOnce(t *testing.T) {
 func TestConfirmedDeletesResetWhenNothingIsDeleted(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})
 	ws, _ := v.e.DB.Workspaces()
-	ws[0].Deletes, ws[0].AllowDeletes = 25, true
+	ws[0].Deletes, ws[0].AllowDeletes = 25, 25
 	v.e.DB.PutWorkspace(ws[0])
 	v.sync()
 	ws, _ = v.e.DB.Workspaces()
-	if ws[0].Deletes != 0 || ws[0].AllowDeletes {
+	if ws[0].Deletes != 0 || ws[0].AllowDeletes != 0 {
 		t.Fatalf("guard left at %+v", ws[0])
 	}
 }

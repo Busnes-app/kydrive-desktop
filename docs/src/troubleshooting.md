@@ -16,6 +16,7 @@
 - **The app asks whether the disk of the sync folder is connected:** a file it had set aside was in that folder, and what is there now is not the same folder. Connect the disk; the next pass gives the file its name back. If the disk is not coming back, create a folder named `kydrive-gone` in the sync folder: the app then stops waiting for the file, lists it, and removes that folder.
 - **Files vanish after access changes:** check workspace grants and `~/KyDrive/Unsynced/` for edits that had not uploaded.
 - **Browser approval has no effect:** confirm that the intended core is running and linked to the same server origin.
+- **The app says the folder is not the one that was synced:** the workspace folder, or an empty folder in it, took the place of the one synced before, as when a disk is not connected. Connect the disk; the question goes away at the next pass. Confirm only if those files should be deleted from the server too. If you refuse, they are downloaded into the new folder.
 - **A large delete waits:** inspect the pending delete confirmation and the local cause before approving it.
 - **A computer link was revoked:** select that account and use its existing Link form. Approve the same identity on the saved server; its certificate must still match the saved pin or a signed successor. The core deletes the revoked token/signing key but keeps a pin-only keyring record. If the keyring is unavailable, unlock it and wait for recovery before retrying. Explicit Unlink removes the pin too and requires choosing workspaces afresh.
 

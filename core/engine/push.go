@@ -40,8 +40,11 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		if err := e.canceled(); err != nil {
 			return err
 		}
+		if testInScan != nil {
+			testInScan(p)
+		}
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return nil // what is below it is not listed: gone, or only out of sight (sight)
 		}
 		if err != nil {
 			return err
@@ -82,6 +85,9 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 	return out, err
 }
 
+// testInScan, set only by tests, runs before each path the scan takes in (a disk pulled).
+var testInScan func(p string)
+
 // waits collects what a push leaves alone: an item the server has not shown since its head
 // went back (Item.HeadBack), whose recorded revision may name other content there, and what
 // was moved or made under a folder that waits. A pull settles them.
@@ -90,6 +96,7 @@ type waits struct {
 	dirs  map[string]bool   // by local path: folders below which nothing is new on the server; true if listed
 	paths []string          // to show as waiting
 	held  map[string]string // by real path: an aside that cannot go back (Engine.held)
+	root  uint64            // the workspace folder's inode or file ID as the scan began
 }
 
 const waitingWhy = "waiting: the server went back to an earlier state and this item is not settled with it yet; nothing is sent for it until then"
@@ -138,9 +145,14 @@ func (e *Engine) push(ctx context.Context, w Workspace) error {
 }
 
 func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
-	if _, err := os.Lstat(e.dir(w)); errors.Is(err, fs.ErrNotExist) {
+	fi, err := os.Lstat(e.dir(w))
+	if errors.Is(err, fs.ErrNotExist) {
 		return e.deletes(ctx, w, nil, true, ws)
 	}
+	if err != nil {
+		return err
+	}
+	ws.root = inode(e.dir(w), fi)
 	entries, err := e.scan(w)
 	if err != nil {
 		return err
@@ -423,7 +435,9 @@ func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
 }
 
 // deletes trashes synced items that vanished locally. A pass that would remove more than half
-// of a workspace and more than 20 items, or the whole workspace folder, waits for the user.
+// of a workspace and more than 20 items, or the whole workspace folder, waits for the user, as
+// does any delete seen in another folder than the one that was synced. What is only not seen,
+// because its disk went or its folder cannot be read, is never a delete (sight).
 // An item that waits is not trashed, nor is a folder it is recorded in, which would take it
 // along; the rest of that folder goes one by one.
 func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, folderGone bool, ws *waits) error {
@@ -452,6 +466,8 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	var top []Item
 	var aliased, moved, listed []string
 	count, total := 0, 0
+	missing, elsewhere := false, false
+	see := e.sight(w, ws.root, items)
 	for _, it := range items {
 		if err := e.canceled(); err != nil {
 			return err
@@ -464,6 +480,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		if it.State != "synced" || (ok && dir == (it.Kind == "folder")) {
 			continue
 		}
+		missing = true
 		if under(aliased, it.Path) {
 			continue
 		}
@@ -505,30 +522,59 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			}
 			continue
 		}
-		count++
 		if len(top) == 0 || !strings.HasPrefix(it.Path, top[len(top)-1].Path+"/") {
+			if !ok && !folderGone {
+				gone, other, err := see.gone(it.Path)
+				if err != nil {
+					return err
+				}
+				if !gone { // back since the scan, as while an app saves it: the next scan decides
+					e.Unsettled = true
+					continue
+				}
+				elsewhere = elsewhere || other
+			}
 			top = append(top, it)
 		}
+		count++
+	}
+	if count > 0 && !folderGone {
+		// Asked last: everything above was found missing while the folder scanned was still there.
+		if err := see.still(); err != nil {
+			return err
+		}
+		// Synced before folders were recorded: an empty one may be another.
+		elsewhere = elsewhere || see.id == "" && count == total
 	}
 	ws.paths = append(ws.paths, listed...)
 	if err := e.canceled(); err != nil {
 		return err
 	}
 	if count == 0 {
-		if w.Deletes == 0 && !w.AllowDeletes {
+		if !missing && !folderGone {
+			if err := see.record(entries); err != nil {
+				return err
+			}
+		}
+		if w.Deletes == 0 && w.AllowDeletes == 0 {
 			return nil
 		}
 		// What was held came back: the guard applies afresh to the next deletes.
-		w.Deletes, w.AllowDeletes = 0, false
+		w.Deletes, w.AllowDeletes = 0, 0
 		return e.DB.PutWorkspace(w)
 	}
 	// Once held, deletes stay held until confirmed or gone: files added on the server since
-	// must not dilute them below the threshold.
-	if !w.AllowDeletes && (folderGone || w.Deletes > 0 || (count > 20 && count*2 > total)) {
-		if w.Deletes != count {
+	// must not dilute them below the threshold. A confirmation covers as many as the user was
+	// told: with more missing since, they are asked again.
+	if count > w.AllowDeletes && (folderGone || elsewhere || w.Deletes > 0 || (count > 20 && count*2 > total)) {
+		switch {
+		case w.Deletes == count:
+		case elsewhere:
+			e.warn("%d items of %s are missing on this computer, and its folder is not the one that was synced. If it is on a disk that is not connected, connect it. Confirm only to delete them from %s too", count, w.Name, brand.Name)
+		default:
 			e.warn("%d items were deleted from %s on this computer. Confirm to delete them from %s too", count, w.Name, brand.Name)
 		}
-		w.Deletes = count
+		w.Deletes, w.AllowDeletes = count, 0
 		return e.DB.PutWorkspace(w)
 	}
 	busy, err := e.changedUnder(ctx, w, items, top)
@@ -570,7 +616,10 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		}
 	}
 	// A confirmed delete that waits stays confirmed.
-	w.Deletes, w.AllowDeletes = 0, w.AllowDeletes && len(busy) > 0
+	w.Deletes = 0
+	if len(busy) == 0 {
+		w.AllowDeletes = 0
+	}
 	return e.DB.PutWorkspace(w)
 }
 

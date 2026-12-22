@@ -213,9 +213,9 @@ func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
 		}
 		if w.ID == workspace {
 			if allow {
-				w.AllowDeletes = true
+				w.AllowDeletes = w.Deletes // no more than the user was told
 			} else {
-				w.Deletes, w.Cursor = 0, -1
+				w.Deletes, w.AllowDeletes, w.Cursor = 0, 0, -1
 			}
 			return e.DB.PutWorkspace(w)
 		}
@@ -312,7 +312,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			failed = errors.Join(failed, fmt.Errorf("%s: %s is a link; %s does not sync through links. Move the folder back to sync it", w.Name, e.dir(w), brand.Name))
 			continue
 		}
-		if w.Cursor >= 0 && !w.AllowDeletes && list[i].Role != "reader" && missing(e.dir(w)) {
+		if w.Cursor >= 0 && w.AllowDeletes == 0 && list[i].Role != "reader" && missing(e.dir(w)) {
 			// A pull would recreate the folder and the push then trash what is missing from it,
 			// so the guard is armed first. Confirmed deletes still pull first: the server may
 			// have new files in the folders about to be trashed.

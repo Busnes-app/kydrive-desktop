@@ -56,7 +56,8 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
 
 - **Fail-safe defaults.** A name the server rule would refuse is skipped and listed, not
   written. A plain 401 stops syncing without deleting anything. A large delete waits for
-  confirmation.
+  confirmation, and what only cannot be seen (a disk pulled out, an unreadable folder) is not a
+  delete.
 - **Least privilege.** The Flatpak gets `~/KyDrive` and the Secret Service, not the home
   directory. CI workflows default to `contents: read`; only the `release` job can write.
 - **Economy of mechanism.** One core does all syncing; shells only render what it reports. Three
@@ -84,7 +85,7 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
 | Reused or renamed account name during Sign in again | Compare immutable `user_id` once recorded; refuse missing/different IDs and revoke the refused credential. Learn existing links through the authenticated device-account route. Username fallback exists only where no ID was recorded | `rpc.go` (`sameAccount`), `engine.go` (`sync`), `TestSignInUsesImmutableAccountID`, `TestLegacyLinkLearnsItsAccountBeforeSignedOut` |
 | Concurrent server changes beneath a locally deleted folder | Send the observed workspace `head`; a 409 preserves state and pulls again next pass. Never retry a conflict without the condition; legacy fallback requires a missing account route and retains the feed check | `api.go` (`TrashFolder`), `push.go` (`deletes`), `TestFolderTrashRefusesAChangeAfterItsFeedCheck`, `TestFolderTrashOnlyFallsBackOnOlderServer` |
 | Local privilege boundary (CWE-276) | Unix socket `0600` in a `0700` directory; a second core refuses to replace a live socket; on Windows CI proves another local user cannot call the core | `core/cmd/kydrive-sync/daemon.go` (`listen`), `TestSocketIsOwnerOnly`, `TestSecondDaemonRefused`, `windows-shell` step "Socket ACL and another user" |
-| Data loss from server-driven deletes | Unuploaded edits move to `Unsynced/`; a push deleting more than half a workspace and over 20 items, or whose folder is gone, waits for `ConfirmDeletes` | `core/engine/pull.go` (`remove`), `core/engine/push.go`, `TestLostAccessKeepsUnsynced`, `TestWipeKeepsUnsynced`, `TestLargeDeletePauses` |
+| Data loss from server-driven deletes | Unuploaded edits move to `Unsynced/`; a push deleting more than half a workspace and over 20 items, or whose folder is gone or another than was synced, waits for `ConfirmDeletes`; a missing item counts as deleted only when a readable folder says so after the scan | `core/engine/pull.go` (`remove`), `core/engine/push.go`, `core/engine/sight.go`, `TestDiskPulledDuringTheScan`, `TestLostAccessKeepsUnsynced`, `TestWipeKeepsUnsynced`, `TestLargeDeletePauses` |
 | Markup or URL injection in the shells (CWE-79-like) | macOS shows core strings with `Text(verbatim:)` and opens only `http`/`https` URLs; Windows uses plain string properties, builds toasts as XML trees and launches only `http`/`https` | `macos/Tests/KyDriveKitTests/PlainTextTests.swift`, `macos/Sources/KyDriveKit/AppModel.swift` (`webURL`), `windows/KyDrive.Client/Safe.cs`, `windows/KyDrive.Tests/SafetyTests.cs` |
 | Unbounded error bodies | Error responses read through a 4 KiB limit; downloads read at most the listed size plus one byte | `core/api/api.go` |
 | Vulnerable dependencies | `go mod verify` in CI; three direct Go modules, each listed with its licence | `.github/workflows/ci.yml` (`core`), `docs/DEPENDENCIES.md` |
@@ -111,7 +112,7 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
   certificate (503), therefore makes every renewal an Unlink and Link again, which drops the
   workspace bindings (files stay). An older core cannot read a keyring item that holds a pin:
   downgrading needs a sign-in.
-- **The large-delete guard is a threshold**, not a guarantee: smaller deletes go through.
+- **The large-delete guard is a threshold**, not a guarantee: smaller deletes go through, unless the folder is not the one that was synced.
 - **Older-server compatibility is weaker.** Without a recorded immutable ID, Sign in again compares the saved username; a pre-0.7 link with neither identity remains refused. On a server missing the account route, a folder delete uses the existing feed check, which cannot close the last request window. Upgrade the server and let a valid linked client sync before relying on the new identity and atomic-delete protections.
 - **CodeQL scans the Swift, C# and C++ shells only after merge** (push to `main`, weekly), so a
   finding there can land before it is reported. There are no fuzz targets.
