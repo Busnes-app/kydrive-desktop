@@ -234,6 +234,7 @@ func (m *accountManager) addAccount(in LinkArgs, out *AccountStatus) error {
 			return errors.New("account is already linked")
 		}
 		// Its unlink may still hold a binding, which this link would otherwise sync again.
+		// An unfinished file removal was refused above, in prepareAccount; none can start while the add lock is held.
 		if err := retained.engine().Release(); err != nil {
 			return releaseUnfinished(err)
 		}

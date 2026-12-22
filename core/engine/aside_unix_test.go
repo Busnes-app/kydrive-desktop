@@ -5,7 +5,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -185,41 +184,36 @@ func TestAsideNameTakenByALink(t *testing.T) {
 	}
 }
 
-// A file that can be linked but not removed where it is (a read-only folder) stays there alone:
-// tries that fail leave no copies behind, and the one that works makes one. An unconfirmed lost
-// access deletes nothing, so it moves straight to Unsynced/.
+// A file that cannot leave where it is (a read-only folder) stays there alone: tries that fail
+// leave no copies behind, and the one that works makes one. An unconfirmed lost access deletes
+// nothing, so it moves straight to Unsynced/.
 func TestFailedMoveLeavesNoCopy(t *testing.T) {
-	for _, excl := range []bool{true, false} {
-		t.Run(fmt.Sprintf("exclusive rename=%v", excl), func(t *testing.T) {
-			lacking(t, excl, true, func(string) {})
-			v := setup(t, map[string]string{"d/x.txt": "x"})
-			readOnly(t, v.path("d"))
-			w, err := v.e.workspace(v.ws)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for range 3 {
-				if err := v.e.evict(w, "d", deleteFacts{Cause: causeLost}); err == nil {
-					t.Fatal("the file moved out of a read-only folder")
-				}
-			}
-			if left, _ := os.ReadDir(filepath.Join(v.root, Unsynced, "Docs", "d")); len(left) != 0 || v.read("d/x.txt") != "x" {
-				t.Fatalf("failed moves left %v", left)
-			}
-			if err := os.Chmod(v.path("d"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := v.e.evict(w, "d", deleteFacts{Cause: causeLost}); err != nil {
-				t.Fatal(err)
-			}
-			if left, _ := os.ReadDir(filepath.Join(v.root, Unsynced, "Docs", "d")); len(left) != 1 || v.kept("d/x.txt") != "x" || v.exists("d/x.txt") {
-				t.Fatalf("after the move: %v", left)
-			}
-		})
+	v := setup(t, map[string]string{"d/x.txt": "x"})
+	readOnly(t, v.path("d"))
+	w, err := v.e.workspace(v.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := v.e.evict(w, "d", deleteFacts{Cause: causeLost}); err == nil {
+			t.Fatal("the file moved out of a read-only folder")
+		}
+	}
+	if left, _ := os.ReadDir(filepath.Join(v.root, Unsynced, "Docs", "d")); len(left) != 0 || v.read("d/x.txt") != "x" {
+		t.Fatalf("failed moves left %v", left)
+	}
+	if err := os.Chmod(v.path("d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.evict(w, "d", deleteFacts{Cause: causeLost}); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(v.root, Unsynced, "Docs", "d")); len(left) != 1 || v.kept("d/x.txt") != "x" || v.exists("d/x.txt") {
+		t.Fatalf("after the move: %v", left)
 	}
 }
 
-// A link moves as a link: a hard link would make its target the thing kept.
+// A link moves as a link; its target stays.
 func TestRenameNewMovesALinkItself(t *testing.T) {
 	dir := t.TempDir()
 	target, src, dst := filepath.Join(dir, "target"), filepath.Join(dir, "src"), filepath.Join(dir, "dst")
@@ -235,92 +229,116 @@ func TestRenameNewMovesALinkItself(t *testing.T) {
 	}
 }
 
-// lacking makes the file system one without the exclusive rename and, unless links work, without
-// hard links. race runs right before each call that could move something to dst.
-func lacking(t *testing.T, excl, links bool, race func(dst string)) {
+// moving replaces the exclusive rename: before and after run around it, and without excl the
+// file system lacks it.
+func moving(t *testing.T, excl bool, before, after func(src, dst string)) {
 	t.Helper()
-	oldExcl, oldLink := renameExcl, hardLink
-	t.Cleanup(func() { renameExcl, hardLink = oldExcl, oldLink })
+	old := renameExcl
+	t.Cleanup(func() { renameExcl = old })
 	renameExcl = func(src, dst string) error {
-		race(dst)
+		if before != nil {
+			before(src, dst)
+		}
 		if !excl {
 			return syscall.EINVAL
 		}
-		return oldExcl(src, dst)
-	}
-	hardLink = func(src, dst string) error {
-		race(dst)
-		if !links {
-			return &os.LinkError{Op: "link", Old: src, New: dst, Err: syscall.EPERM}
+		err := old(src, dst)
+		if after != nil {
+			after(src, dst)
 		}
-		return oldLink(src, dst)
+		return err
 	}
 }
 
-// A file saved at the destination at the last moment survives beside the one being moved,
-// whatever the file system lacks and whatever is moved; with nothing in the way, what cannot be
-// moved safely stays.
+// A file saved during a move, at the destination or again at the source, survives, whatever is
+// moved. Without the exclusive rename nothing moves, and nothing is lost either.
 func TestRenameNewRacingASave(t *testing.T) {
-	for _, fsys := range []struct {
-		name        string
-		excl, links bool
-	}{{"exclusive rename", true, false}, {"links only", false, true}, {"neither", false, false}} {
+	const saved = "saved just now"
+	save := func(p string) {
+		os.Remove(p) // as an editor's atomic save: another file under the name
+		os.WriteFile(p, []byte(saved), 0o644)
+	}
+	atDst := func(_, dst string) { save(dst) }
+	atSrc := func(src, _ string) { save(src) }
+	for name, c := range map[string]struct {
+		excl          bool
+		before, after func(src, dst string)
+		moves         bool
+		saved         string // where the saved file must be afterwards, "" for none
+	}{
+		"nothing saved":               {excl: true, moves: true},
+		"saved at the destination":    {excl: true, before: atDst, saved: "dst"},
+		"saved at the source after":   {excl: true, after: atSrc, moves: true, saved: "src"},
+		"unsupported":                 {},
+		"unsupported, destination":    {before: atDst, saved: "dst"},
+		"unsupported, source":         {before: atSrc, saved: "src"},
+		"source replaced just before": {excl: true, before: atSrc, moves: true, saved: "dst"},
+	} {
 		for _, kind := range []string{"file", "symlink", "fifo"} {
-			for _, race := range []bool{true, false} {
-				t.Run(fmt.Sprintf("%s/%s/race=%v", fsys.name, kind, race), func(t *testing.T) {
-					dir := t.TempDir()
-					src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
-					var err error
-					switch kind {
-					case "file":
-						err = os.WriteFile(src, []byte("src"), 0o644)
-					case "symlink":
-						err = os.Symlink("elsewhere", src)
-					case "fifo":
-						err = syscall.Mkfifo(src, 0o644)
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					before, err := os.Lstat(src)
-					if err != nil {
-						t.Fatal(err)
-					}
-					lacking(t, fsys.excl, fsys.links, func(dst string) {
-						if race {
-							os.WriteFile(dst, []byte("saved just now"), 0o644)
-						}
-					})
-					err = renameNew(src, dst)
-					at := src
-					switch moves := fsys.excl || fsys.links && kind == "file"; {
-					case moves && !race:
-						if at = dst; err != nil || !missing(src) {
-							t.Fatalf("not moved: %v", err)
-						}
-					case moves:
-						if !errors.Is(err, fs.ErrExist) {
-							t.Fatalf("error %v, want ErrExist", err)
-						}
-					case err == nil || !race && !missing(dst) || !errors.Is(err, fs.ErrExist) && !strings.Contains(err.Error(), src):
-						t.Fatalf("moved, or an error that does not name the file: %v", err)
-					}
-					if after, err := os.Lstat(at); err != nil || !os.SameFile(before, after) {
-						t.Fatalf("the moved thing is gone: %v", err)
-					}
-					if race {
-						if b, err := os.ReadFile(dst); err != nil || string(b) != "saved just now" {
-							t.Fatalf("the saved file: %q %v", b, err)
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				dir := t.TempDir()
+				src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+				var err error
+				switch kind {
+				case "file":
+					err = os.WriteFile(src, []byte("src"), 0o644)
+				case "symlink":
+					err = os.Symlink("elsewhere", src)
+				case "fifo":
+					err = syscall.Mkfifo(src, 0o644)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				moved, err := os.Lstat(src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				moving(t, c.excl, func(src, dst string) {
+					if c.before != nil {
+						c.before(src, dst)
+						if fi, err := os.Lstat(src); err == nil {
+							moved = fi // what src names when the rename runs
 						}
 					}
-				})
-			}
+				}, c.after)
+				err = renameNew(src, dst)
+				at := src
+				switch {
+				case c.moves:
+					if at = dst; err != nil {
+						t.Fatalf("not moved: %v", err)
+					}
+				case c.excl:
+					if !errors.Is(err, fs.ErrExist) {
+						t.Fatalf("error %v, want ErrExist", err)
+					}
+				case err == nil || errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), src+" stays where it is"):
+					t.Fatalf("an error that does not say the file stays: %v", err)
+				}
+				if fi, err := os.Lstat(at); err != nil || !os.SameFile(moved, fi) {
+					t.Fatalf("what was moved is not at %s: %v", at, err)
+				}
+				if c.saved != "" {
+					if b, err := os.ReadFile(filepath.Join(dir, c.saved)); err != nil || string(b) != saved {
+						t.Fatalf("the saved file: %q %v", b, err)
+					}
+				}
+				want := 1
+				if c.saved != "" && filepath.Join(dir, c.saved) != at {
+					want = 2
+				}
+				if all, _ := os.ReadDir(dir); len(all) != want {
+					t.Fatalf("%d names, want %d", len(all), want)
+				}
+			})
 		}
 	}
 }
 
-// Without a safe move an evict keeps what it cannot move where it is, with an error naming it,
-// and one that comes later takes it to Unsynced/.
+// Without a safe move an evict keeps what it cannot move where it is, with an error naming it: an
+// edited file under its own name, a copy edited after it moved aside under its aside name. One
+// that comes later takes both to Unsynced/.
 func TestEvictWithoutASafeMoveWaits(t *testing.T) {
 	v := setup(t, map[string]string{"d/x.txt": "x", "d/y.txt": "y"})
 	w, err := v.e.workspace(v.ws)
@@ -329,16 +347,16 @@ func TestEvictWithoutASafeMoveWaits(t *testing.T) {
 	}
 	v.write("d/x.txt", "edited")
 	t.Run("lacking", func(t *testing.T) {
-		lacking(t, false, false, func(string) {})
-		// y is edited after it moved aside, so it is neither deleted nor put back.
+		moving(t, false, nil, nil)
 		v.editAside("d", "edited meanwhile")
 		if err := v.e.evict(w, "d", deleteFacts{Cause: causeUnchoose}); err == nil || !strings.Contains(err.Error(), "d/x.txt") || !strings.Contains(err.Error(), "y.txt") {
 			t.Fatalf("error %v, want both files named", err)
 		}
-		if v.read("d/x.txt") != "edited" || v.unrecovered() != 1 {
+		if v.read("d/x.txt") != "edited" || v.exists("d/y.txt") || v.unrecovered() != 1 {
 			t.Fatalf("tree %v", tree(t, v.path("")))
 		}
 	})
+	testAfterAside = nil
 	if err := v.e.evict(w, "d", deleteFacts{Cause: causeUnchoose}); err != nil {
 		t.Fatal(err)
 	}

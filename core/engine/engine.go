@@ -407,7 +407,11 @@ func (e *Engine) readerEdits(w Workspace) error {
 	if err != nil {
 		return err
 	}
-	if _, err := e.DB.SetWaiting(w.ID, nil, ""); err != nil { // a reader has nothing to send
+	held, err := e.held(w)
+	if err != nil {
+		return err
+	}
+	if _, err := e.DB.SetWaiting(w.ID, held); err != nil { // nothing else: a reader has nothing to send
 		return err
 	}
 	// A synced copy deleted here comes back with a restore snapshot: kept as a pending
@@ -846,6 +850,9 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	if err = errors.Join(err, failed); err != nil {
 		return err
 	}
+	if err := e.heldBelow(w, rel); err != nil {
+		return err // the folder stays recorded, or the push would add it to the server again
+	}
 	for _, d := range slices.Backward(dirs) {
 		if err := e.canceled(); err != nil {
 			return err
@@ -977,6 +984,49 @@ func putBack(aside, p string) error {
 	return renameNew(aside, p)
 }
 
+// errNoSafeMove: the file system has no rename that refuses an existing destination (renameNew).
+var errNoSafeMove = errors.New("no safe move on this file system")
+
+// held says, by real path, what the person can do about each recorded aside that is still there
+// after recoverAsides: on a disk without a safe move it keeps its hidden name and every byte.
+// Its real path is not a local delete, and nothing else in the workspace waits for it. A file
+// at the real path meanwhile (the server's newer version, a new save) is an ordinary one.
+func (e *Engine) held(w Workspace) (map[string]string, error) {
+	asides, err := e.DB.Asides(w.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, ar := range slices.Sorted(maps.Keys(asides)) {
+		p, err := e.asidePath(w, ar)
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		dir, hidden, name := filepath.Dir(p), filepath.Base(p), path.Base(asides[ar])
+		if missing(filepath.Join(dir, name)) {
+			out[asides[ar]] = fmt.Sprintf("waiting: in the folder %s, the file %s is now called %s, because this disk cannot rename it back safely. That name is hidden: show hidden files, then rename it to %s. Nothing is sent for it until then", dir, name, hidden, name)
+		} else {
+			out[asides[ar]] = fmt.Sprintf("waiting: the folder %s holds a second copy of %s, called %s, because this disk cannot move it safely. That name is hidden: show hidden files and compare it with %s, then give it another name to keep both, or delete it", dir, name, hidden, name)
+		}
+	}
+	return out, nil
+}
+
+// heldBelow is an error while a held aside is in a folder below rel: moved or removed with its
+// folder, the aside would lose its record.
+func (e *Engine) heldBelow(w Workspace, rel string) error {
+	held, err := e.held(w)
+	for _, r := range slices.Sorted(maps.Keys(held)) {
+		if strings.HasPrefix(r, rel+"/") {
+			return fmt.Errorf("%s is %s", r, held[r])
+		}
+	}
+	return err
+}
+
 // testBeforePutBack, set only by tests, runs between the check that a real path is free and
 // the put back (a file saved there meanwhile).
 var testBeforePutBack func()
@@ -1032,8 +1082,15 @@ func (e *Engine) forget(w Workspace) error {
 	if err != nil {
 		return err
 	}
+	held, err := e.held(w)
+	if err != nil {
+		return err
+	}
 	for _, ar := range slices.Sorted(maps.Keys(waiting)) {
 		file, aside := path.Join(w.Dir, waiting[ar]), path.Join(w.Dir, ar)
+		if held[waiting[ar]] != "" {
+			return fmt.Errorf("%s is %s", file, held[waiting[ar]])
+		}
 		if _, err := e.asidePath(w, ar); err != nil {
 			return fmt.Errorf("%s was interrupted while being removed, and a link or file now stands in place of a folder above it: put the folder back there, or delete that link or file if the folder is not coming back", file)
 		}
@@ -1114,8 +1171,8 @@ func asideKey(workspace, rel string) string { return "aside:" + workspace + ":" 
 
 // recoverAsides puts back what a crash left moved aside: at its own path if that is free (the
 // interrupted evict runs again if it is still due), else in Unsynced/ under its own name. One
-// it cannot reach (its folder linked away) or that is no file now keeps its record and is no
-// error here; forget reports it.
+// it cannot reach (its folder linked away), that is no file now, or that this disk cannot move
+// safely (held) keeps its record and is no error here; forget reports it.
 func (e *Engine) recoverAsides(w Workspace) error {
 	asides, err := e.DB.Asides(w.ID)
 	if err != nil {
@@ -1141,18 +1198,11 @@ func (e *Engine) recoverAsides(w Workspace) error {
 			continue
 		default:
 			p, perr := e.abs(w, r)
-			var pfi fs.FileInfo
-			if perr == nil {
-				pfi, _ = os.Lstat(p)
-			}
-			if pfi != nil && os.SameFile(fi, pfi) {
-				// Linked back before a crash: only the aside name is left to go.
-				if err := os.Remove(aside); err != nil {
-					return err
-				}
-			} else if perr == nil && putBack(aside, p) == nil {
+			if perr == nil && putBack(aside, p) == nil {
 				e.warn("%s was put back after an interrupted removal", r)
-			} else if err := e.unsynced(w, aside, r, neverWhy); err != nil {
+			} else if err := e.unsynced(w, aside, r, neverWhy); errors.Is(err, errNoSafeMove) {
+				continue
+			} else if err != nil {
 				return err
 			} else {
 				e.warn("%s, interrupted while being removed, was kept in %s", r, Unsynced)

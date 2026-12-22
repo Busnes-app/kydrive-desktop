@@ -573,6 +573,9 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := e.heldBelow(w, from); err != nil {
+		return false, err
+	}
 	// Another item's record holds the destination until its own change moves it.
 	if o, err := e.DB.ItemAt(w.ID, to); err != nil || o != nil && o.State != "skipped" {
 		return false, err

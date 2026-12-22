@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
@@ -217,7 +219,7 @@ func (d *DB) DropWorkspace(id string) error {
 	if err := errors.Join(d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
-	if _, err := d.SetWaiting(id, nil, ""); err != nil {
+	if _, err := d.SetWaiting(id, nil); err != nil {
 		return err
 	}
 	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
@@ -395,38 +397,40 @@ func (d *DB) AddIssueOnce(workspace, path, kind, detail string) error {
 	return err
 }
 
-// SetWaiting makes paths the workspace's issues of kind waiting and returns the new ones; what
-// no longer waits leaves the list.
-func (d *DB) SetWaiting(workspace string, paths []string, detail string) (added []string, err error) {
-	rows, err := d.db.Query(`SELECT path FROM issues WHERE workspace=? AND kind='waiting'`, workspace)
+// SetWaiting makes waiting, a detail by path, the workspace's issues of kind waiting and returns
+// the new ones; what no longer waits, or for another reason, leaves the list.
+func (d *DB) SetWaiting(workspace string, waiting map[string]string) (added []string, err error) {
+	rows, err := d.db.Query(`SELECT path,detail FROM issues WHERE workspace=? AND kind='waiting'`, workspace)
 	if err != nil {
 		return nil, err
 	}
-	listed := map[string]bool{}
+	listed := map[string]string{}
 	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
+		var p, detail string
+		if err := rows.Scan(&p, &detail); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		listed[p] = true
+		listed[p] = detail
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, p := range paths {
-		if !listed[p] {
-			if err := d.AddIssue(workspace, p, "waiting", detail); err != nil {
+	for p, detail := range listed {
+		if waiting[p] == detail {
+			continue
+		}
+		if _, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND kind='waiting' AND path=?`, workspace, p); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(waiting)) {
+		if listed[p] != waiting[p] {
+			if err := d.AddIssue(workspace, p, "waiting", waiting[p]); err != nil {
 				return added, err
 			}
 			added = append(added, p)
-		}
-		delete(listed, p)
-	}
-	for p := range listed {
-		if _, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND kind='waiting' AND path=?`, workspace, p); err != nil {
-			return added, err
 		}
 	}
 	return added, nil

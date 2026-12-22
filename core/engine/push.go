@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -85,9 +86,10 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 // went back (Item.HeadBack), whose recorded revision may name other content there, and what
 // was moved or made under a folder that waits. A pull settles them.
 type waits struct {
-	moved map[string]bool // by item ID: moved here, the move not sent
-	dirs  map[string]bool // by local path: folders below which nothing is new on the server; true if listed
-	paths []string        // to show as waiting
+	moved map[string]bool   // by item ID: moved here, the move not sent
+	dirs  map[string]bool   // by local path: folders below which nothing is new on the server; true if listed
+	paths []string          // to show as waiting
+	held  map[string]string // by real path: an aside that cannot go back (Engine.held)
 }
 
 const waitingWhy = "waiting: the server went back to an earlier state and this item is not settled with it yet; nothing is sent for it until then"
@@ -115,13 +117,22 @@ func (ws *waits) holds(e *Engine, n entry, it, m *Item) bool {
 // push sends local changes, parents first: moves, new folders, new files and versions, then
 // deletes. What waits (waits) is neither sent nor deleted, and listed.
 func (e *Engine) push(ctx context.Context, w Workspace) error {
-	ws := &waits{moved: map[string]bool{}, dirs: map[string]bool{}}
+	held, err := e.held(w)
+	if err != nil {
+		return err
+	}
+	ws := &waits{moved: map[string]bool{}, dirs: map[string]bool{}, held: held}
 	if err := e.pushAll(ctx, w, ws); err != nil {
 		return err
 	}
-	added, err := e.DB.SetWaiting(w.ID, ws.paths, waitingWhy)
+	waiting := map[string]string{}
+	for _, rel := range ws.paths {
+		waiting[rel] = waitingWhy
+	}
+	maps.Copy(waiting, held)
+	added, err := e.DB.SetWaiting(w.ID, waiting)
 	for _, rel := range added {
-		e.warn("%s in %s waits: the server went back to an earlier state and has not settled it yet", rel, w.Name)
+		e.warn("%s in %s is %s", rel, w.Name, waiting[rel])
 	}
 	return err
 }
@@ -429,7 +440,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	}
 	stays := map[string]bool{} // by recorded path: what waits and every folder above it
 	for _, it := range items {
-		if it.HeadBack || ws.moved[it.ID] {
+		if it.HeadBack || ws.moved[it.ID] || ws.held[it.Path] != "" {
 			for p := it.Path; p != "." && !stays[p]; p = path.Dir(p) {
 				stays[p] = true
 			}

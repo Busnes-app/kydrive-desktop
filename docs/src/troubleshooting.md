@@ -6,6 +6,12 @@
 - **Conflict copy appears:** compare it with the server version before deleting either one.
 - **A workspace says "Access … is being checked; syncing is paused":** the server no longer lists it. Its files stay, and its local edits wait to upload. If the workspace still refuses access after about 15 minutes of the app running, its synced copies are removed and unuploaded edits go to `~/KyDrive/Unsynced/`. Check the workspace's grants. A server error, an unreachable server, or a server that cannot confirm which account this computer is signed in as never removes anything.
 - **Files appear in `~/KyDrive/Unsynced/` after the server was restored from a backup:** the restored server no longer had them, or had a different version. They are not deleted and not uploaded again; compare them with the workspace and put back what is still needed. A file listed as "waiting" could not be settled yet, often because it or `Unsynced/` cannot be written: nothing is sent for it until then.
+- **A file is listed as "waiting" and is now called `.kydrive-aside-…`:** the app was interrupted while removing the file, or another program changed it at that moment, and the disk cannot rename it back safely (a network folder over NFS, or an exFAT or FAT disk on a Mac). Nothing is lost: the file keeps its content, and the rest of the workspace syncs. The list names the folder, the real name and the `.kydrive-aside-…` name. To get the file back:
+  1. Open that folder and show hidden files: press Command-Shift-. (period) in Finder on a Mac, or Ctrl-H in most Linux file managers.
+  2. If there is no file with the real name, rename the `.kydrive-aside-…` file to the real name. It then uploads as your edit. Do not delete it: that counts as deleting the file.
+  3. If there is already a file with the real name, usually a newer version from the server, compare the two. To keep both, give the `.kydrive-aside-…` file a new name. If you do not need it, delete it.
+
+  Do this before you move or rename the folder yourself. If you already moved it, the app names the file in its new place and sends nothing for that workspace until you rename the file.
 - **Files vanish after access changes:** check workspace grants and `~/KyDrive/Unsynced/` for edits that had not uploaded.
 - **Browser approval has no effect:** confirm that the intended core is running and linked to the same server origin.
 - **A large delete waits:** inspect the pending delete confirmation and the local cause before approving it.
