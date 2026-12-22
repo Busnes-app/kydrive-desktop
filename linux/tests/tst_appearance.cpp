@@ -75,17 +75,18 @@ private slots:
         QTest::addColumn<QString>("saved");
         QTest::addColumn<QString>("pair");
         QTest::addColumn<QString>("mode");
-        QTest::newRow("busnes light id") << "busnes-light" << "busnes-pair" << "light";
-        QTest::newRow("busnes dark id") << "busnes-dark" << "busnes-pair" << "dark";
-        QTest::newRow("busnes light name") << "Busnes Light" << "busnes-pair" << "light";
-        QTest::newRow("busnes dark name") << "Busnes Dark" << "busnes-pair" << "dark";
+        QTest::newRow("busnes light id") << "busnes-light" << "heather-pair" << "light";
+        QTest::newRow("busnes dark id") << "busnes-dark" << "heather-pair" << "dark";
+        QTest::newRow("busnes light name") << "Busnes Light" << "heather-pair" << "light";
+        QTest::newRow("busnes dark name") << "Busnes Dark" << "heather-pair" << "dark";
         QTest::newRow("kept half") << "dark-matter" << "matter-pair" << "dark";
-        QTest::newRow("kept alias") << "White Cliffs" << "ocean-pair" << "light";
+        QTest::newRow("kept alias") << "Paper Clean" << "nord-pair" << "light";
         QTest::newRow("pair id") << "nord-pair" << "nord-pair" << "system";
-        QTest::newRow("system") << "system" << "busnes-pair" << "system";
-        for (const char* removed : {"tropics", "tropic-night", "coffee", "cyber-punk", "neon-purple", "space", "sky", "sun", "cyber", "oled"})
-            QTest::newRow(removed) << removed << "busnes-pair" << "system";
-        QTest::newRow("empty") << "" << "busnes-pair" << "system";
+        QTest::newRow("system") << "system" << "heather-pair" << "system";
+        for (const char* removed : {"tropics", "tropic-night", "coffee", "cyber-punk", "neon-purple", "space", "sky", "sun", "cyber", "oled",
+                                    "Ocean", "White Cliffs", "Patina Ky", "ocean-pair", "ky-pair", "busnes-pair"})
+            QTest::newRow(removed) << removed << "heather-pair" << "system";
+        QTest::newRow("empty") << "" << "heather-pair" << "system";
     }
 
     void migrate()
@@ -103,16 +104,16 @@ private slots:
         QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
         s.setValue(QStringLiteral("theme"), QStringLiteral("busnes-dark"));
         Appearance a(&s);
-        QCOMPARE(a.pair(), QStringLiteral("busnes-pair"));
+        QCOMPARE(a.pair(), QStringLiteral("heather-pair"));
         QCOMPARE(a.mode(), QStringLiteral("dark"));
         QVERIFY(a.dark());
         QVERIFY(!s.contains(QStringLiteral("theme")));
         QCOMPARE(s.value(QStringLiteral("appearance/mode")).toString(), QStringLiteral("dark"));
 
         s.setValue(QStringLiteral("theme"), QStringLiteral("coffee"));
-        a.setPair(QStringLiteral("ocean-pair"));
+        a.setPair(QStringLiteral("keystone-pair"));
         Appearance b(&s);
-        QCOMPARE(b.pair(), QStringLiteral("ocean-pair"));
+        QCOMPARE(b.pair(), QStringLiteral("keystone-pair"));
         QCOMPARE(b.mode(), QStringLiteral("dark"));
     }
 
@@ -122,29 +123,41 @@ private slots:
         QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
         s.setValue(QStringLiteral("theme"), QStringLiteral("neon-purple"));
         Appearance a(&s);
-        QCOMPARE(a.pair(), QStringLiteral("busnes-pair"));
+        QCOMPARE(a.pair(), QStringLiteral("heather-pair"));
         QCOMPARE(a.mode(), QStringLiteral("system"));
 
         QSettings t(dir.filePath(QStringLiteral("b.ini")), QSettings::IniFormat);
         t.setValue(QStringLiteral("appearance/pair"), QStringLiteral("coffee-pair"));
         t.setValue(QStringLiteral("appearance/mode"), QStringLiteral("sepia"));
         Appearance b(&t);
-        QCOMPARE(b.pair(), QStringLiteral("busnes-pair"));
+        QCOMPARE(b.pair(), QStringLiteral("heather-pair"));
         QCOMPARE(b.mode(), QStringLiteral("system"));
     }
 
-    void defaultsToBusnes()
+    // Heather took the place of Busnes: a saved Busnes keeps its light or dark choice.
+    void savedBusnesBecomesHeather()
+    {
+        QTemporaryDir dir;
+        QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
+        s.setValue(QStringLiteral("appearance/pair"), QStringLiteral("busnes-pair"));
+        s.setValue(QStringLiteral("appearance/mode"), QStringLiteral("dark"));
+        Appearance a(&s);
+        QCOMPARE(a.pair(), QStringLiteral("heather-pair"));
+        QCOMPARE(a.mode(), QStringLiteral("dark"));
+    }
+
+    void defaultsToHeather()
     {
         QTemporaryDir dir;
         QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
         Appearance a(&s);
-        QCOMPARE(a.pair(), QStringLiteral("busnes-pair"));
+        QCOMPARE(a.pair(), QStringLiteral("heather-pair"));
         QCOMPARE(a.mode(), QStringLiteral("system"));
         a.setMode(QStringLiteral("light"));
-        QCOMPARE(a.colors().value(QStringLiteral("accent")).value<QColor>(), QColor(0xbf3f18));
+        QCOMPARE(a.colors().value(QStringLiteral("accent")).value<QColor>(), QColor(0x5b4482));
         QCOMPARE(a.colors().value(QStringLiteral("danger")).value<QColor>(), QColor(0xa8174e));
         a.setMode(QStringLiteral("dark"));
-        QCOMPARE(a.colors().value(QStringLiteral("bg")).value<QColor>(), QColor(0x182326));
+        QCOMPARE(a.colors().value(QStringLiteral("bg")).value<QColor>(), QColor(0x1e212b));
         QCOMPARE(a.colors().value(QStringLiteral("danger")).value<QColor>(), QColor(0xff8fb1));
     }
 

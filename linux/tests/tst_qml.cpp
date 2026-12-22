@@ -262,11 +262,11 @@ private slots:
         QTest::addColumn<QString>("pair");
         QTest::addColumn<QString>("mode");
         QTest::addColumn<QString>("shot");
-        QTest::newRow("busnes light") << "busnes-pair" << "light" << "busnes-light";
-        QTest::newRow("busnes dark") << "busnes-pair" << "dark" << "busnes-dark";
+        QTest::newRow("heather light") << "heather-pair" << "light" << "heather-light";
+        QTest::newRow("heather dark") << "heather-pair" << "dark" << "heather-dark";
         for (const ThemePair& p : themePairs())
             for (const char* mode : {"light", "dark"})
-                if (p.id != QLatin1String("busnes-pair"))
+                if (p.id != QLatin1String("heather-pair"))
                     QTest::newRow(qPrintable(p.id + QLatin1Char(' ') + QLatin1String(mode)))
                         << p.id << QString::fromLatin1(mode) << QString(p.id.chopped(5) + QLatin1Char('-') + QLatin1String(mode));
     }
@@ -301,7 +301,7 @@ private slots:
         CoreClient unlinkedClient(unlinkedSocket, QString());
         QQmlApplicationEngine unlinkedEngine;
         QVERIFY(render(unlinkedEngine, unlinkedClient, QStringLiteral("unlinked-") + shot));
-        m_appearance.setPair(QStringLiteral("busnes-pair"));
+        m_appearance.setPair(QStringLiteral("heather-pair"));
         m_appearance.setMode(QStringLiteral("system"));
     }
 

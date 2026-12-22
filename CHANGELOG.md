@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New icon and the Krotri Heather theme (macOS and Linux). Heather replaces Busnes as the default, Keystone replaces Ocean and Damson replaces Ky. Your light or dark choice is kept.
 - Linking: the browser page that confirms the link always loads completely; before, it could show a connection error although the link had worked.
 
 ## 0.7.3 — 2026-12-21

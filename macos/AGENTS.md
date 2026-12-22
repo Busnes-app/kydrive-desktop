@@ -5,7 +5,7 @@ The macOS shell: a SwiftUI `MenuBarExtra` app (`KyDrive.app`, bundle id `com.kys
 - `Sources/KyDriveKit/CoreClient.swift` — socket path, JSON-RPC 1.0 client (`Core.<Method>`, one JSON object per line, one connection per call), the core's reply types; the only link to the core.
 - `Sources/KyDriveKit/AppModel.swift` — what the menu shows, actions, warning announcements, `webURL`, `notice`.
 - `Sources/KyDriveKit/Views.swift` — the menu window: brand row, link form with Cancel, sign-in-again card when `signed_out`, Start at login, workspaces, held deletes, conflicts, unlink; the shared `Banner`, `Card` and `KyButtonStyle` (primary, secondary, danger), matching the Linux shell; `ScrollingMenu`, which scrolls the menu once it is taller than the screen.
-- `Sources/KyDriveKit/Appearance.swift` — the suite's six theme pairs (ky-ui `THEME_PAIRS` and `tokens.css`), the saved pair and System/Light/Dark mode (`appearancePair`, `appearanceMode`; a legacy `theme` migrates once), `kyThemed()` and the Settings window's `AppearanceSettings`.
+- `Sources/KyDriveKit/Appearance.swift` — a Krotri build's six theme pairs (ky-ui 0.22.0 `pairsForBrand('krotri')`, Heather by default), the saved pair and System/Light/Dark mode (`appearancePair`, `appearanceMode`; a legacy `theme` migrates once), `kyThemed()` and the Settings window's `AppearanceSettings`.
 - `Sources/KyDrive/KyDriveApp.swift` — `@main`, the launch agent behind Start at login, notifications, starting the core without the agent.
 - `packaging/` — `Info.plist` (`LSUIElement`) and the launch agent `com.kysecurity.drive.sync.plist`.
 - `scripts/bundle.sh` — `build/KyDrive.app`: universal shell and core (`Contents/MacOS/`), agent plist (`Contents/Library/LaunchAgents/`), ad-hoc signed.

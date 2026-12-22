@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The suite's six light/dark theme pairs (ky-ui 0.11.0 src/themes.js THEME_PAIRS and
+// The suite's six light/dark theme pairs (ky-ui 0.22.0 src/themes.js THEME_PAIRS and
 // src/tokens.css). Copy palette values from ky-ui, never approximate them. Status colours never
 // reuse the accent; show each with a word and an icon or dot.
 
@@ -37,9 +37,9 @@ private let dangerLight = RGB(0xa8174e), successLight = RGB(0x267442), warningLi
 private let dangerDark = RGB(0xff8fb1), successDark = RGB(0x86efac), warningDark = RGB(0xffd25e)
 
 private func light(_ id: String, _ bg: UInt32, _ panel: UInt32, _ ink: UInt32, _ inkStrong: UInt32, _ accent: UInt32,
-                   _ accentSoft: UInt32, _ line: RGB, _ buttonText: UInt32, success: RGB = successLight) -> ThemeHalf {
+                   _ accentSoft: UInt32, _ line: RGB, _ buttonText: UInt32, success: RGB = successLight, danger: RGB = dangerLight) -> ThemeHalf {
     ThemeHalf(id: id, dark: false, bg: RGB(bg), panel: RGB(panel), ink: RGB(ink), inkStrong: RGB(inkStrong), accent: RGB(accent),
-              accentSoft: RGB(accentSoft), line: line, buttonText: RGB(buttonText), danger: dangerLight, warning: warningLight, success: success)
+              accentSoft: RGB(accentSoft), line: line, buttonText: RGB(buttonText), danger: danger, warning: warningLight, success: success)
 }
 
 private func dark(_ id: String, _ bg: UInt32, _ panel: UInt32, _ ink: UInt32, _ inkStrong: UInt32, _ accent: UInt32,
@@ -48,23 +48,24 @@ private func dark(_ id: String, _ bg: UInt32, _ panel: UInt32, _ ink: UInt32, _ 
               accentSoft: accentSoft, line: line, buttonText: RGB(buttonText), danger: danger, warning: warningDark, success: success)
 }
 
-/// Busnes from tokens.css (line is ink-strong at 0.22 / 0.24); the rest from THEME_PALETTES.
+/// THEME_PALETTES, for the pairs a Krotri build offers (`pairsForBrand('krotri')`).
 public let themePairs: [ThemePair] = [
-    ThemePair(id: "busnes-pair", name: "Busnes",
-              light: light("busnes-light", 0xf8f6f0, 0xffffff, 0x566461, 0x182326, 0xbf3f18, 0xfbf0ec, RGB(0x182326, alpha: 0.22), 0xffffff),
-              dark: dark("busnes-dark", 0x182326, 0x1f2b2e, 0xb3bcb8, 0xf2efe8, 0xf5865f, RGB(0x2b2622), RGB(0xf2efe8, alpha: 0.24), 0x182326)),
+    ThemePair(id: "heather-pair", name: "Heather",
+              light: light("heather-light", 0xf3f4f7, 0xffffff, 0x4c5061, 0x1b1e2b, 0x5b4482, 0xece8f5, RGB(0xc8cbd6), 0xffffff),
+              dark: dark("heather-dark", 0x1e212b, 0x282c38, 0xbcc1d4, 0xeff1f7, 0xbaa6e3, RGB(0x35314a), RGB(0x43485c), 0x1e212b)),
     ThemePair(id: "matter-pair", name: "Matter",
               light: light("light-matter", 0xf5efe5, 0xfff8ee, 0x4c3d32, 0x2d1f15, 0x805a39, 0xe2d0b8, RGB(0xd4c7b5), 0xffffff),
               dark: dark("dark-matter", 0x1d1b19, 0x292725, 0xcfc6bb, 0xf0e9df, 0xc29a72, RGB(0x49392c), RGB(0x45403a), 0x24170f)),
-    ThemePair(id: "ocean-pair", name: "Ocean",
-              light: light("white-cliffs", 0xf7f9fb, 0xffffff, 0x2e4c63, 0x163246, 0x1d5fa6, 0xdde9f7, RGB(0xc7d6df), 0xffffff),
-              dark: dark("ocean", 0x0f1b24, 0x152a36, 0xb8d8e8, 0xe0f2fb, 0x6aa8e8, RGB(0x1f3a55), RGB(0x2f5567), 0x0a1b22)),
+    ThemePair(id: "keystone-pair", name: "Keystone",
+              light: light("keystone-light", 0xf4f4f9, 0xffffff, 0x4b4d63, 0x181926, 0x4c42b3, 0xeae8fa, RGB(0xcacad9), 0xffffff),
+              dark: dark("keystone-dark", 0x13141f, 0x1c1e2e, 0xb5b8cf, 0xeff0fa, 0xa59eff, RGB(0x28284a), RGB(0x383a54), 0x13141f)),
     ThemePair(id: "forest-pair", name: "Forest",
               light: light("forest-light", 0xf3f6ef, 0xfcfdf9, 0x435342, 0x203322, 0x4b6b37, 0xe2ebda, RGB(0xc5d0bc), 0xffffff, success: RGB(0x00737a)),
               dark: dark("forest", 0x142018, 0x1f2f24, 0xc7dbc7, 0xe3f0df, 0x8faa74, RGB(0x3a5837), RGB(0x4f694f), 0x12200f, success: RGB(0x6ee0d0))),
-    ThemePair(id: "ky-pair", name: "Ky",
-              light: light("polished-ky", 0xeef2f6, 0xffffff, 0x475569, 0x0f172a, 0x08758b, 0xdaf2f4, RGB(0xc2cdd8), 0xffffff),
-              dark: dark("patina-ky", 0x10161e, 0x1b2530, 0xafbdca, 0xe2e8f0, 0x6fc9cc, RGB(0x203d41), RGB(0x34414d), 0x10161e)),
+    // Damson's danger is vermilion: the shared crimson sits too close to its berry accent.
+    ThemePair(id: "damson-pair", name: "Damson",
+              light: light("damson-light", 0xf5f4f6, 0xffffff, 0x504b57, 0x1f1b24, 0x882c5b, 0xf6e5ee, RGB(0xcfc9d4), 0xffffff, danger: RGB(0xbd2315)),
+              dark: dark("damson-dark", 0x1d1d26, 0x272733, 0xc2bfd0, 0xf2f0f7, 0xe391c2, RGB(0x412a3b), RGB(0x454457), 0x1d1d26, danger: RGB(0xff9173))),
     ThemePair(id: "nord-pair", name: "Nord",
               light: light("paper", 0xeceff4, 0xffffff, 0x4c566a, 0x2e3440, 0x4a6a94, 0xdbe4ef, RGB(0xc5cdd9), 0xffffff),
               dark: dark("nord", 0x2e3440, 0x3b4252, 0xd8dee9, 0xeceff4, 0x88c0d0, RGB(0x88c0d0, alpha: 0.2), RGB(0x4c566a), 0x0d0f14,
@@ -88,23 +89,23 @@ public struct ThemeChoice: Equatable {
     public var mode: ThemeMode
 }
 
-// Old names and aliases from THEME_CATALOG, so a saved name finds its half.
+// Old names and aliases from THEME_CATALOG, so a saved name finds its half. Heather, Krotri's own
+// pair, took the place of Busnes.
 private let themeAliases: [String: String] = [
-    "Busnes Light": "busnes-light", "Busnes Dark": "busnes-dark",
+    "Heather Light": "heather-light", "Heather Dark": "heather-dark",
+    "Busnes Light": "heather-light", "Busnes Dark": "heather-dark", "busnes-light": "heather-light", "busnes-dark": "heather-dark",
     "Matter Light": "light-matter", "Light Matter": "light-matter",
     "Matter Dark": "dark-matter", "Dark Matter": "dark-matter", "Current": "dark-matter",
-    "Ocean Light": "white-cliffs", "White Cliffs": "white-cliffs", "Cliffs": "white-cliffs",
-    "Ocean Dark": "ocean", "Ocean": "ocean",
+    "Keystone Light": "keystone-light", "Keystone Dark": "keystone-dark",
     "Forest Light": "forest-light", "Forest Dark": "forest", "Forest": "forest",
-    "Ky Light": "polished-ky", "Polished Ky": "polished-ky",
-    "Ky Dark": "patina-ky", "Patina Ky": "patina-ky", "patina": "patina-ky", "Patina Ky (base)": "patina-ky",
+    "Damson Light": "damson-light", "Damson Dark": "damson-dark",
     "Nord Light": "paper", "Paper Clean": "paper",
     "Nord Dark": "nord", "Nord": "nord", "Nord Slate": "nord",
 ]
 
 /// Maps a saved suite theme (an ID, name or alias from ky-ui's THEME_CATALOG, or a pair ID) to a
 /// pair and mode. A half keeps its pair with that half forced; anything removed or unknown is
-/// Busnes following the system.
+/// Heather following the system.
 public func migrateTheme(_ saved: String) -> ThemeChoice {
     if themePairs.contains(where: { $0.id == saved }) { return ThemeChoice(pair: saved, mode: .system) }
     let id = themeAliases[saved] ?? saved
@@ -112,11 +113,11 @@ public func migrateTheme(_ saved: String) -> ThemeChoice {
         if p.light.id == id { return ThemeChoice(pair: p.id, mode: .light) }
         if p.dark.id == id { return ThemeChoice(pair: p.id, mode: .dark) }
     }
-    return ThemeChoice(pair: "busnes-pair", mode: .system)
+    return ThemeChoice(pair: "heather-pair", mode: .system)
 }
 
 /// The saved pair and mode in UserDefaults (appearancePair, appearanceMode). A legacy "theme"
-/// value is migrated once and removed; unknown values fall back to Busnes following the system.
+/// value is migrated once and removed; unknown values fall back to Heather following the system.
 public enum AppearanceStore {
     public static let pairKey = "appearancePair", modeKey = "appearanceMode", legacyKey = "theme"
 
@@ -127,7 +128,7 @@ public enum AppearanceStore {
             defaults.set(choice.pair, forKey: pairKey)
             defaults.set(choice.mode.rawValue, forKey: modeKey)
         }
-        let pair = defaults.string(forKey: pairKey).flatMap { id in themePairs.first { $0.id == id }?.id } ?? "busnes-pair"
+        let pair = defaults.string(forKey: pairKey).flatMap { id in themePairs.first { $0.id == id }?.id } ?? "heather-pair"
         return ThemeChoice(pair: pair, mode: defaults.string(forKey: modeKey).flatMap(ThemeMode.init) ?? .system)
     }
 }
@@ -156,7 +157,7 @@ extension EnvironmentValues {
 /// Paints content with the saved theme: forces the half's scheme, fills its background and
 /// passes the half down for status colours.
 struct Themed: ViewModifier {
-    @AppStorage(AppearanceStore.pairKey) private var pair = "busnes-pair"
+    @AppStorage(AppearanceStore.pairKey) private var pair = "heather-pair"
     @AppStorage(AppearanceStore.modeKey) private var mode = ThemeMode.system.rawValue
     @Environment(\.colorScheme) private var scheme
 
@@ -179,7 +180,7 @@ public extension View {
 
 /// The Settings window: theme pair and light/dark choice.
 public struct AppearanceSettings: View {
-    @AppStorage(AppearanceStore.pairKey) private var pair = "busnes-pair"
+    @AppStorage(AppearanceStore.pairKey) private var pair = "heather-pair"
     @AppStorage(AppearanceStore.modeKey) private var mode = ThemeMode.system.rawValue
 
     public init() {}

@@ -34,7 +34,7 @@ struct ThemeChoice {
 
 // Maps a saved suite theme (an ID, name or alias from ky-ui's THEME_CATALOG, or a pair ID)
 // to a pair and mode. A half keeps its pair with that half forced; anything removed or
-// unknown is Busnes following the system.
+// unknown is Heather following the system.
 ThemeChoice migrateTheme(const QString& saved);
 
 // The suite face, Space Grotesk (ky-ui --ky-font-sans), compiled into qml.qrc under the OFL as

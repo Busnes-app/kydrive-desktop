@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the product name from assets/brand-build.json into each shell and the packaging.
 
-assets/brand-build.json is ky-ui's generated build input (`node <ky-ui>/scripts/brand.mjs
+assets/brand-build.json is ky-ui's generated build input (`KY_BRAND=krotri node <ky-ui>/scripts/brand.mjs
 [brand.json] > assets/brand-build.json`, Node 26). Run this from anywhere and commit what it
 writes; `--check` fails if anything is stale. IDs, binaries, ~/KyDrive and the keyring
 service are not names and stay as they are."""
