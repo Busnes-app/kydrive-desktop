@@ -386,21 +386,22 @@ func TestLostAccessNeedsASecondList(t *testing.T) {
 	}
 }
 
-// KyDrive's own refusal of a workspace's feed counts only while a second list leaves it out
-// too. Refused but still listed, it pauses with an error and nothing is recorded.
+// KyDrive's own refusal of a workspace's feed counts only while the lists leave it out. Refused
+// but still listed, it pauses with an error and nothing is recorded; at the bound, a list that
+// names it keeps its files, and only once both lists leave it out does it go.
 func TestRefusedFeedNeedsTheListToAgree(t *testing.T) {
 	f := newFake(t)
 	v := setupOn(t, f, map[string]string{"a.txt": "server"})
 	v.counting()
-	var unlisted atomic.Bool
+	var unlisted, gone atomic.Bool
 	var n atomic.Int32
 	v.front(func(w http.ResponseWriter, r *http.Request) bool {
 		if feed(r) {
 			reply(w, 403, map[string]string{"error": "Document access denied", "code": "denied"})
 			return true
 		}
-		if lists(r) && unlisted.Load() && n.Add(1)%2 == 0 {
-			reply(w, 200, []any{}) // every other list leaves it out
+		if lists(r) && unlisted.Load() && (gone.Load() || n.Add(1)%2 == 0) {
+			reply(w, 200, []any{}) // every other list leaves it out, then every list
 			return true
 		}
 		return false
@@ -420,8 +421,13 @@ func TestRefusedFeedNeedsTheListToAgree(t *testing.T) {
 		t.Fatal("a refusal the list confirms was not suspected, or removed files at once")
 	}
 	v.passes(LostAfter + lostSpread + 4*poll)
+	if !v.exists("a.txt") || !v.chosen() || !v.marked() {
+		t.Fatal("a list that still names the workspace at the bound let its files go")
+	}
+	gone.Store(true)
+	v.passes(2*lostSpread + 4*poll)
 	if v.exists("a.txt") || v.chosen() {
-		t.Fatal("a confirmed refusal did not end LostAfter later")
+		t.Fatal("a refusal both lists confirm did not end at the bound")
 	}
 }
 

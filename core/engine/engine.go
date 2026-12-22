@@ -51,6 +51,9 @@ type Engine struct {
 	// Clock is monotonic time, for the lost-access count; nil counts from the process start.
 	Clock func() time.Duration
 
+	// headBack is set while a pull found the head below the cursor (mayDelete).
+	headBack bool
+
 	// Unsettled is set by a pass that skipped a file still being written.
 	Unsettled bool
 }
@@ -116,7 +119,7 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 	taken := []string{Unsynced}
 	for _, w := range current {
 		if !slices.Contains(ids, w.ID) {
-			if err := e.evict(w, ""); err != nil {
+			if err := e.evict(w, "", deleteFacts{Cause: causeUnchoose}); err != nil {
 				if e.canceled() != nil {
 					return e.canceled()
 				}
@@ -466,7 +469,7 @@ func (e *Engine) Wipe() error {
 		if err := e.canceled(); err != nil {
 			return err
 		}
-		if err := e.evict(w, ""); err != nil {
+		if err := e.evict(w, "", deleteFacts{Cause: causeWipe, Wipe: e.DB.Get(wipeKey) != ""}); err != nil {
 			failed = errors.Join(failed, err) // the other workspaces still go
 			continue
 		}
@@ -595,20 +598,23 @@ func (e *Engine) suspect(w Workspace, again func() ([]api.Workspace, error), ref
 }
 
 // checkAccess decides about a workspace the pass's list left out or that is suspected lost; ok
-// means it is not suspected (any longer) and syncs this pass.
+// means it is not suspected (any longer) and syncs this pass. Whether its copies go is
+// mayDelete's alone.
 func (e *Engine) checkAccess(ctx context.Context, w Workspace, listed bool, again func() ([]api.Workspace, error), local bool) (ok bool, err error) {
 	m, marked := e.DB.lostMark(w.ID)
 	if !marked {
 		return false, e.suspect(w, again, false)
 	}
-	var answer error
+	f := deleteFacts{Cause: causeLost, First: listAbsent}
 	if listed {
+		f.First = listListed
 		// Only a successful request to the workspace itself ends a suspicion, never a list.
-		if answer = e.probe(ctx, w); answer == nil {
+		answer, err := e.probe(ctx, w)
+		if answer == probeOK {
 			return true, e.regained(w)
 		}
-		if !refused(answer) {
-			return false, answer
+		if answer != probeRefused {
+			return false, err
 		}
 	}
 	if d, ok := e.Memory.since(w.ID, e.clock()); ok {
@@ -617,7 +623,14 @@ func (e *Engine) checkAccess(ctx context.Context, w Workspace, listed bool, agai
 	if local {
 		m.Unuploaded = e.unuploaded(w)
 	}
-	if m.Counted < LostAfter+m.Spread {
+	f.Counted = m.Counted >= LostAfter+m.Spread
+	// later keeps mark and files, and asks again after a random spread, not every pass.
+	later := func(err error) (bool, error) {
+		m.Spread += rand.N(lostSpread)
+		return false, errors.Join(err, e.DB.putMark(w.ID, m))
+	}
+	switch {
+	case !f.Counted:
 		if err := e.DB.putMark(w.ID, m); err != nil {
 			return false, err
 		}
@@ -625,65 +638,99 @@ func (e *Engine) checkAccess(ctx context.Context, w Workspace, listed bool, agai
 			return false, errStillListed
 		}
 		return false, nil
+	case listed:
+		return later(errStillListed) // a list that names it removes nothing
 	}
-	// The bound: a second list must leave it out, and the workspace itself refuse.
+	// The bound: the second list, then the workspace itself, then the account.
 	list, err := again()
-	if err == nil && slices.ContainsFunc(list, func(s api.Workspace) bool { return s.ID == w.ID }) {
-		m.Spread += rand.N(lostSpread) // asked again after a while, not every pass
-		err = errStillListed
-		if !listed {
-			err = nil
-		}
-	}
 	if err != nil {
-		return false, errors.Join(err, e.DB.putMark(w.ID, m))
+		return later(err)
 	}
+	if slices.ContainsFunc(list, func(s api.Workspace) bool { return s.ID == w.ID }) {
+		return later(nil)
+	}
+	f.Second = listAbsent
+	f.Probe, err = e.probe(ctx, w)
+	switch f.Probe {
+	case probeOK:
+		// The workspace answers: its files stay, and the list is asked afresh next pass.
+		return false, errors.Join(e.DB.putMark(w.ID, m), e.regained(w))
+	case probeOther:
+		return later(err)
+	}
+	f.Identity, err = e.identity(ctx)
+	if !mayDelete(f) {
+		return later(err)
+	}
+	// The count is kept, so that a removal that fails part way is tried again next pass.
 	if err := e.DB.putMark(w.ID, m); err != nil {
 		return false, err
 	}
-	if !listed {
-		answer = e.probe(ctx, w)
-	}
-	if answer == nil {
-		// The workspace answers: its files stay, and the list is asked afresh next pass.
-		return false, e.regained(w)
-	}
-	if !refused(answer) {
-		return false, answer
-	}
-	if err := e.sameAccount(ctx); err != nil {
-		return false, err
-	}
-	return false, e.lose(w)
+	return false, e.lose(w, f)
 }
 
 // probe asks the workspace itself, signed in: its feed from the cursor, or the first page of
-// its snapshot before it has one. A 410 answers too: the feed is there, the cursor too old.
-func (e *Engine) probe(ctx context.Context, w Workspace) error {
-	var err error
-	if w.Cursor < 0 {
-		_, err = e.API.Snapshot(ctx, w.ID, "")
-	} else if _, err = e.API.Changes(ctx, w.ID, w.Cursor); api.Status(err) == 410 {
-		err = nil
+// its snapshot. Only KyDrive's own 410 (the cursor too old) leads to the snapshot; a 410 is
+// never itself an answer.
+func (e *Engine) probe(ctx context.Context, w Workspace) (probeAnswer, error) {
+	if w.Cursor >= 0 {
+		_, err := e.API.Changes(ctx, w.ID, w.Cursor)
+		if ae := (*api.Error)(nil); !errors.As(err, &ae) || !ae.CursorExpired() {
+			return answerOf(err), err
+		}
 	}
-	return err
+	_, err := e.API.Snapshot(ctx, w.ID, "")
+	return answerOf(err), err
 }
 
-// sameAccount checks that the server refusing a workspace is still the one this computer
-// signed in to, as the same account; a lookup that fails decides nothing.
-func (e *Engine) sameAccount(ctx context.Context) error {
+func answerOf(err error) probeAnswer {
+	switch {
+	case err == nil:
+		return probeOK
+	case refused(err):
+		return probeRefused
+	}
+	return probeOther
+}
+
+var errOtherAccount = errors.New(brand.Name + " named a different account than this computer's; its files are kept")
+
+// identity asks the server which account this computer is signed in as and compares it with
+// the recorded one: the hosted issuer, sub and org, or (none recorded) the local user ID.
+// What is not recorded yet is learned from a successful answer, and matches from the next ask.
+func (e *Engine) identity(ctx context.Context) (identity, error) {
 	a, err := e.API.DeviceAccount(ctx)
-	if api.Status(err) == 404 && e.DB.Get("issuer") == "" {
-		return nil // an older server, which has no account route
-	}
 	if err != nil {
-		return err
+		return identityUnknown, fmt.Errorf("%s could not confirm this computer's account, so its files are kept: %w", brand.Name, err)
 	}
-	if held := e.DB.Get("issuer"); held != "" && (held != a.Issuer || e.DB.Get("sub") != a.Sub || e.DB.Get("org_id") != a.OrgID) ||
-		held == "" && e.DB.Get("user_id") != "" && e.DB.Get("user_id") != a.UserID {
-		return errors.New(brand.Name + " returned a different account identity; files are kept")
+	issuer, uid := e.DB.Get("issuer"), e.DB.Get("user_id")
+	switch {
+	case issuer != "":
+		if a.Issuer == issuer && a.Sub == e.DB.Get("sub") && a.OrgID == e.DB.Get("org_id") {
+			return identitySame, nil
+		}
+		return identityDifferent, errOtherAccount
+	case uid != "" && a.UserID != "" && a.UserID != uid:
+		return identityDifferent, errOtherAccount
+	case uid != "" && a.UserID == uid:
+		if a.Issuer != "" && a.Sub != "" {
+			if err := e.DB.SetConfig(map[string]string{"issuer": a.Issuer, "sub": a.Sub, "org_id": a.OrgID}); err != nil {
+				return identityUnknown, err
+			}
+		}
+		return identitySame, nil
 	}
-	return nil
+	learn := map[string]string{}
+	if a.Issuer != "" && a.Sub != "" {
+		learn["issuer"], learn["sub"], learn["org_id"] = a.Issuer, a.Sub, a.OrgID
+	}
+	if uid == "" && a.UserID != "" {
+		learn["user_id"] = a.UserID
+	}
+	if err := e.DB.SetConfig(learn); err != nil {
+		return identityUnknown, err
+	}
+	return identityUnknown, errors.New(brand.Name + " has not confirmed this computer's account before; its files are kept until it does")
 }
 
 // unuploaded counts files added or edited here since the last sync, for the status.
@@ -703,18 +750,27 @@ func (e *Engine) regained(w Workspace) error {
 	return nil
 }
 
-func (e *Engine) lose(w Workspace) error {
-	e.Memory.uncount(w.ID)
-	if err := e.evict(w, ""); err != nil {
+func (e *Engine) lose(w Workspace, f deleteFacts) error {
+	if !mayDelete(f) {
+		return errors.New("lost access is not confirmed; its files are kept")
+	}
+	if err := e.evict(w, "", f); err != nil {
 		return err
 	}
+	e.Memory.uncount(w.ID)
 	e.warn("Lost access to %s. Its synced files were removed; unuploaded edits are in %s", w.Name, path.Join(Unsynced, w.Dir))
 	return e.DB.DropWorkspace(w.ID)
 }
 
 // evict removes rel and everything below it from disk, moving each file that is not a
-// synced, unchanged copy to Unsynced/<workspace folder>/rel.
-func (e *Engine) evict(w Workspace, rel string) error {
+// synced, unchanged copy to Unsynced/<workspace folder>/rel. Synced copies are deleted only
+// when mayDelete(f) says so; otherwise they move to Unsynced/ too.
+func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
+	del := mayDelete(f)
+	why := "never uploaded; kept here"
+	if f.HeadBack {
+		why = headBackWhy
+	}
 	top, err := e.abs(w, rel)
 	if err != nil {
 		e.warn("Kept %s on disk: %v", rel, err)
@@ -746,7 +802,7 @@ func (e *Engine) evict(w Workspace, rel string) error {
 			return nil
 		}
 		// One file that cannot go (open elsewhere, no permission) does not keep the rest.
-		failed = errors.Join(failed, e.evictFile(w, p, d))
+		failed = errors.Join(failed, e.evictFile(w, p, d, del, why))
 		return nil
 	})
 	if err = errors.Join(err, failed); err != nil {
@@ -764,7 +820,12 @@ func (e *Engine) evict(w Workspace, rel string) error {
 	return e.DB.DropTree(w.ID, rel)
 }
 
-func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry) error {
+const (
+	headBackWhy = "not on the server since it went back to an earlier state; kept here"
+	olderWhy    = "newer than the server's copy since it went back to an earlier state; kept here"
+)
+
+func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, del bool, why string) error {
 	r, _ := filepath.Rel(e.dir(w), p)
 	r = filepath.ToSlash(r)
 	fi, err := os.Lstat(p)
@@ -779,7 +840,7 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry) error {
 	}
 	// Each file's record goes with it, so a partial evict leaves no record of a file that is
 	// gone, which the next push would read as a local delete.
-	if it, _ := e.DB.ItemAt(w.ID, r); it != nil && it.State == "synced" && fi.Mode().IsRegular() {
+	if it, _ := e.DB.ItemAt(w.ID, r); del && it != nil && it.State == "synced" && fi.Mode().IsRegular() {
 		// Moved aside first, the copy deleted is the one checked: an editor's save landing at
 		// p after the check is never deleted.
 		// Not a .tmp name: one left by a crash is kept like any unsynced file, never discarded.
@@ -811,7 +872,7 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry) error {
 		return err
 	}
 	rd, _ := filepath.Rel(e.Root, dst)
-	return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", "never uploaded; kept here")
+	return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", why)
 }
 
 // changed reports whether the local file differs from what the last sync left.

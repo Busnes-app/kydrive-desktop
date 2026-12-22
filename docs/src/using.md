@@ -18,7 +18,7 @@ A stale edit becomes a conflict copy alongside the server version. Inspect both 
 
 ## Pause and workspace choices
 
-Pause suspends synchronization; it does not upload outstanding edits. Changing workspace selection or losing access can remove synced copies. When the server stops listing a workspace, syncing for it pauses, its files stay, and the app says that access is being checked and how many local edits have not uploaded. Its synced copies are removed only after about 15 minutes of the core running and finding it still missing, and only if the workspace itself refuses access; if it answers again first, syncing simply resumes. Time the computer is asleep or the app is not running does not count. A revoke from the server acts at once. Edits that never uploaded are preserved under `~/KyDrive/Unsynced/`; inspect that folder after such a change.
+Pause suspends synchronization; it does not upload outstanding edits. Changing workspace selection or losing access can remove synced copies. When the server stops listing a workspace, syncing for it pauses, its files stay, and the app says that access is being checked and how many local edits have not uploaded. Its synced copies are removed only after about 15 minutes of the core running and finding it still missing, and only if the workspace itself refuses access and the server confirms this computer's account; if it answers again first, syncing simply resumes. Time the computer is asleep or the app is not running does not count. A revoke from the server acts at once. Edits that never uploaded are preserved under `~/KyDrive/Unsynced/`; inspect that folder after such a change.
 
 ## Unlink or revoke
 
