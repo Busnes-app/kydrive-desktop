@@ -1,0 +1,196 @@
+//go:build !windows
+
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// asideEnds are the four ways a binding ends. begin starts one and returns its error (or the
+// next pass's), again is what a later pass or call does.
+var asideEnds = []struct {
+	name         string
+	keepsFiles   bool
+	begin, again func(v *env) error
+}{
+	{"unchoose", false, func(v *env) error {
+		if err := v.e.Choose(context.Background(), nil); err != nil {
+			v.t.Fatal(err)
+		}
+		return v.e.Sync(context.Background())
+	}, func(v *env) error { return v.e.Sync(context.Background()) }},
+	{"lost access", false, func(v *env) error {
+		v.r.DropAccess(v.t, v.ws)
+		return v.e.Sync(context.Background())
+	}, func(v *env) error { return v.e.Sync(context.Background()) }},
+	{"unlink keeping files", true, func(v *env) error { return v.e.StartRelease() }, func(v *env) error { return v.e.ResumeRelease() }},
+	{"wipe", false, func(v *env) error { return v.e.StartWipe() }, func(v *env) error { return v.e.ResumeWipe() }},
+}
+
+// linkedAside is a workspace whose folder a, or the whole workspace folder (rel ""), holds a
+// crashed aside with an edit and was moved elsewhere, a link left in its place.
+func linkedAside(t *testing.T, rel string) (v *env, away string) {
+	v = setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+	ar := v.crashAside("a/b.txt")
+	if err := os.WriteFile(v.path(ar), []byte("edited before the crash"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	away = filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(v.path(rel), away); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(away, v.path(rel)); err != nil {
+		t.Fatal(err)
+	}
+	return v, away
+}
+
+func (v *env) unrecovered() int {
+	v.t.Helper()
+	as, err := v.e.DB.Asides(v.ws)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return len(as)
+}
+
+func (v *env) bound() bool {
+	v.t.Helper()
+	all, err := v.e.DB.Bindings()
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return len(all) != 0
+}
+
+// A binding never goes while an aside's folder is linked away: record, link and binding stay
+// through every retry, the error says what to do, and the file is recovered once it is back.
+func TestAsideUnderALinkKeepsItsBinding(t *testing.T) {
+	for _, rel := range []string{"a", ""} {
+		for _, end := range asideEnds {
+			t.Run(end.name+" "+rel, func(t *testing.T) {
+				v, away := linkedAside(t, rel)
+				err := end.begin(v)
+				for range 2 {
+					if err == nil || !strings.Contains(err.Error(), "link") {
+						t.Fatalf("error %v, want what to do about the link", err)
+					}
+					if v.unrecovered() != 1 || !v.bound() {
+						t.Fatalf("%d records, bound %v", v.unrecovered(), v.bound())
+					}
+					if fi, err := os.Lstat(v.path(rel)); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+						t.Fatalf("the link went: %v %v", fi, err)
+					}
+					err = end.again(v)
+				}
+				if rel == "a" && v.exists("top.txt") != end.keepsFiles {
+					t.Fatalf("top.txt there: %v", v.exists("top.txt"))
+				}
+				moveBack(t, v, rel, away)
+				if err := end.again(v); err != nil {
+					t.Fatal(err)
+				}
+				at := filepath.Join(v.root, Unsynced, "Docs", "a", "b.txt")
+				if end.keepsFiles {
+					at = v.path("a/b.txt")
+				}
+				if b, err := os.ReadFile(at); err != nil || string(b) != "edited before the crash" {
+					t.Fatalf("not recovered: %q %v; tree %v", b, err, tree(t, v.root))
+				}
+				if v.unrecovered() != 0 || v.bound() {
+					t.Fatalf("%d records, bound %v", v.unrecovered(), v.bound())
+				}
+			})
+		}
+	}
+}
+
+// A folder that never comes back: deleting the link gives it up. The binding goes, and an
+// issue still says which file the aside in the moved folder is.
+func TestAsideGivenUpByDeletingTheLink(t *testing.T) {
+	for _, end := range asideEnds {
+		t.Run(end.name, func(t *testing.T) {
+			v, away := linkedAside(t, "a")
+			if err := end.begin(v); err == nil {
+				t.Fatal("passed with the aside unrecovered")
+			}
+			if err := os.Remove(v.path("a")); err != nil {
+				t.Fatal(err)
+			}
+			if err := end.again(v); err != nil {
+				t.Fatal(err)
+			}
+			if v.unrecovered() != 0 || v.bound() {
+				t.Fatalf("%d records, bound %v", v.unrecovered(), v.bound())
+			}
+			if b, err := os.ReadFile(filepath.Join(away, asidePrefix+"1")); err != nil || string(b) != "edited before the crash" {
+				t.Fatalf("the moved folder changed: %q %v", b, err)
+			}
+			issues, err := v.e.DB.Issues()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var told int
+			for _, i := range issues {
+				if i.Path == "Docs/a/b.txt" && strings.Contains(i.Detail, asidePrefix+"1") {
+					told++
+				}
+			}
+			if told != 1 {
+				t.Fatalf("told %d times: %+v", told, issues)
+			}
+		})
+	}
+}
+
+// Something else standing at the aside's name is not the copy: it holds the binding until it
+// is moved away.
+func TestAsideNameTakenByALink(t *testing.T) {
+	v := setup(t, map[string]string{"a/b.txt": "server"})
+	ar := v.crashAside("a/b.txt")
+	elsewhere := filepath.Join(t.TempDir(), "b.txt")
+	if err := os.Rename(v.path(ar), elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, v.path(ar)); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.StartRelease(); err == nil || !strings.Contains(err.Error(), ar) {
+		t.Fatalf("error %v, want %s named", err, ar)
+	}
+	if v.unrecovered() != 1 || !v.bound() {
+		t.Fatal("the record or binding went")
+	}
+	if err := os.Remove(v.path(ar)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(elsewhere, v.path(ar)); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.ResumeRelease(); err != nil {
+		t.Fatal(err)
+	}
+	if v.read("a/b.txt") != "server" || v.bound() {
+		t.Fatalf("tree %v", tree(t, v.path("")))
+	}
+}
+
+// A link moves as a link: a hard link would make its target the thing kept.
+func TestRenameNewMovesALinkItself(t *testing.T) {
+	dir := t.TempDir()
+	target, src, dst := filepath.Join(dir, "target"), filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+	os.WriteFile(target, []byte("x"), 0o644)
+	if err := os.Symlink(target, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameNew(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if to, err := os.Readlink(dst); err != nil || to != target || !missing(src) {
+		t.Fatalf("dst links to %q: %v", to, err)
+	}
+}

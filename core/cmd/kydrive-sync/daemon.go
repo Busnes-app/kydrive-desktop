@@ -276,6 +276,10 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 	if err := e.ResumeWipe(); err != nil {
 		log.Print("wipe unfinished; see account status")
 	}
+	// So does an unlink that keeps files, until every file is back under its name.
+	if err := e.ResumeRelease(); err != nil {
+		log.Print("unlink unfinished: ", err)
+	}
 	retried := d.retry()
 	d.mu.Lock()
 	if d.token == "" || d.db.Get("paused") != "" || d.state == "revoked" || d.state == "signed_out" {

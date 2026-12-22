@@ -285,3 +285,48 @@ func TestWipeTakesLeavingWorkspaces(t *testing.T) {
 		t.Fatalf("bindings %v", all)
 	}
 }
+
+// An evict whose move to Unsynced/ fails puts the copy back without replacing a file saved at
+// its name meanwhile; the aside, still recorded, is kept by a later pass.
+func TestEvictPutBackNeverReplaces(t *testing.T) {
+	v := setup(t, map[string]string{"a/b.txt": "server"})
+	v.write("a/b.txt", "local edit")
+	unsynced := filepath.Join(v.root, Unsynced)
+	os.MkdirAll(unsynced, 0o755)
+	readOnly(t, unsynced)
+	testBeforePutBack = func() { v.write("a/b.txt", "saved just now") }
+	defer func() { testBeforePutBack = nil }()
+	if err := v.e.evict(Workspace{ID: v.ws, Dir: "Docs", Cursor: 0}, "a"); err == nil {
+		t.Fatal("an evict whose move failed passed")
+	}
+	testBeforePutBack = nil
+	if v.read("a/b.txt") != "saved just now" {
+		t.Fatalf("the saved file was replaced: %q", v.read("a/b.txt"))
+	}
+	if as, _ := v.e.DB.Asides(v.ws); len(as) != 1 {
+		t.Fatalf("records %v", as)
+	}
+	os.Chmod(unsynced, 0o755)
+	v.sync()
+	if b, err := os.ReadFile(filepath.Join(unsynced, "Docs", "a", "b.txt")); err != nil || string(b) != "local edit" {
+		t.Fatalf("Unsynced: %q %v", b, err)
+	}
+}
+
+// A leaving workspace still owns its folder name, even with the folder gone from disk.
+func TestChooseAvoidsALeavingFolder(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "server"})
+	if err := v.e.DB.SetLeaving(v.ws, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(v.path("")); err != nil {
+		t.Fatal(err)
+	}
+	next := v.r.NewWorkspace(t, "Docs.") // another name, the same folder name
+	if err := v.e.Choose(context.Background(), []string{next}); err != nil {
+		t.Fatal(err)
+	}
+	if ws, _ := v.e.DB.Workspaces(); len(ws) != 1 || ws[0].ID != next || ws[0].Dir != "Docs (2)" {
+		t.Fatalf("chosen %+v", ws)
+	}
+}

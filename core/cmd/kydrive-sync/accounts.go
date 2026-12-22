@@ -233,6 +233,10 @@ func (m *accountManager) addAccount(in LinkArgs, out *AccountStatus) error {
 		if retained.db.Get("server") != "" {
 			return errors.New("account is already linked")
 		}
+		// Its unlink may still hold a binding, which this link would otherwise sync again.
+		if err := retained.engine().Release(); err != nil {
+			return releaseUnfinished(err)
+		}
 		if err := retained.activate(d.db.Get("server"), d.db.Get("device"), api.Token{Token: d.token, Key: d.key, Pin: d.pin, User: d.db.Get("user"), UserID: d.db.Get("user_id"), Issuer: d.db.Get("issuer"), Sub: d.db.Get("sub"), OrgID: d.db.Get("org_id"), DevicesURL: d.db.Get("devices_url")}); err != nil {
 			return err
 		}

@@ -171,16 +171,15 @@ func (d *DB) PutWorkspace(w Workspace) error {
 	return err
 }
 
-// DropWorkspace forgets a workspace and every item in it.
+// DropWorkspace forgets a workspace and every item in it, but no aside: only Engine.forget
+// calls it, once none is left.
 func (d *DB) DropWorkspace(id string) error {
 	for _, q := range []string{`DELETE FROM items WHERE workspace=?`, `DELETE FROM retries WHERE workspace=?`} {
 		if _, err := d.db.Exec(q, id); err != nil {
 			return err
 		}
 	}
-	// What a crash left moved aside goes with the binding, as its files do; callers drop a
-	// binding only once its asides are recovered (Engine.leave), or the files stay in place.
-	if _, err := d.db.Exec(`DELETE FROM config WHERE substr(key,1,length(?))=? OR key=?`, asideKey(id, ""), asideKey(id, ""), leavingKey(id)); err != nil {
+	if err := d.SetLeaving(id, false); err != nil {
 		return err
 	}
 	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
