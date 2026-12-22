@@ -285,3 +285,50 @@ func TestHeldAsideInAFolderMovedByHand(t *testing.T) {
 		t.Fatalf("server %v", v.r.Paths(t, v.ws))
 	}
 }
+
+// Two copies of one name are both named, without and with a file at the real path; settled one
+// by one, the list follows.
+func TestTwoHeldAsidesOfOneName(t *testing.T) {
+	v, one := heldAside(t)
+	v.write("a/b.txt", "edited again")
+	two := v.crashAsideAs("a/b.txt", asidePrefix+"2")
+	both := []string{filepath.Base(one), filepath.Base(two)}
+	says := func(want ...string) {
+		t.Helper()
+		v.sync()
+		issues, err := v.e.DB.Issues()
+		if err != nil {
+			t.Fatal(err)
+		}
+		issues = slices.DeleteFunc(issues, func(i Issue) bool { return i.Kind != "waiting" })
+		if len(issues) != 1 || issues[0].Path != "a/b.txt" {
+			t.Fatalf("waiting: %+v", issues)
+		}
+		for _, s := range append(want, filepath.Dir(v.path(one))) {
+			if !strings.Contains(issues[0].Detail, s) {
+				t.Fatalf("%q does not say %q", issues[0].Detail, s)
+			}
+		}
+	}
+	says(append(both, "holds 2 copies of b.txt")...)
+	if v.remote("a/b.txt") != "server" || v.serverHasAside() || v.read(one) != "edited" || v.read(two) != "edited again" {
+		t.Fatalf("tree %v, server %v", tree(t, v.path("")), v.r.Paths(t, v.ws))
+	}
+	v.r.Put(t, v.ws, "a/b.txt", []byte("newer"))
+	v.sync()
+	says(append(both, "2 more copies of b.txt")...)
+	v.rename(one, "a/mine.txt")
+	says(filepath.Base(two), "a second copy of b.txt")
+	if v.e.rootID() == "" {
+		t.Fatal("the root lost its mark while an aside is recorded")
+	}
+	v.rename(two, "a/mine too.txt")
+	v.sync()
+	v.settled()
+	if v.e.rootID() != "" {
+		t.Fatal("the mark stayed after the last aside")
+	}
+	if v.remote("a/mine.txt") != "edited" || v.remote("a/mine too.txt") != "edited again" || v.remote("a/b.txt") != "newer" {
+		t.Fatalf("server %v", v.r.Paths(t, v.ws))
+	}
+}

@@ -9,9 +9,11 @@
 - **A file is listed as "waiting" and is now called `.kydrive-aside-…`:** the app was interrupted while removing the file, or another program changed it at that moment, and the disk cannot rename it back safely (a network folder over NFS, or an exFAT or FAT disk on a Mac). Nothing is lost: the file keeps its content, and the rest of the workspace syncs. The list names the folder, the real name and the `.kydrive-aside-…` name. To get the file back:
   1. Open that folder and show hidden files: press Command-Shift-. (period) in Finder on a Mac, or Ctrl-H in most Linux file managers.
   2. If there is no file with the real name, rename the `.kydrive-aside-…` file to the real name. It then uploads as your edit. Do not delete it: that counts as deleting the file.
+     If the list names several `.kydrive-aside-…` files for one real name, compare them, rename the one you want, and give each other one a new name to keep it.
   3. If there is already a file with the real name, usually a newer version from the server, compare the two. To keep both, give the `.kydrive-aside-…` file a new name. If you do not need it, delete it.
 
   Do this before you move or rename the folder yourself. If you already moved it, the app names the file in its new place and sends nothing for that workspace until you rename the file.
+- **The app asks whether the disk of the sync folder is connected:** a file it had set aside was in that folder, and what is there now is not the same folder. Connect the disk; the next pass gives the file its name back. If the disk is not coming back, create a folder named `kydrive-gone` in the sync folder: the app then stops waiting for the file, lists it, and removes that folder.
 - **Files vanish after access changes:** check workspace grants and `~/KyDrive/Unsynced/` for edits that had not uploaded.
 - **Browser approval has no effect:** confirm that the intended core is running and linked to the same server origin.
 - **A large delete waits:** inspect the pending delete confirmation and the local cause before approving it.

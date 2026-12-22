@@ -14,10 +14,12 @@ import (
 
 // crashAside leaves rel as a crash between an evict's move aside and its removal does: renamed
 // aside, its real path recorded.
-func (v *env) crashAside(rel string) string {
+func (v *env) crashAside(rel string) string { return v.crashAsideAs(rel, asidePrefix+"1") }
+
+func (v *env) crashAsideAs(rel, name string) string {
 	v.t.Helper()
-	ar := path.Join(path.Dir(rel), asidePrefix+"1")
-	if err := v.e.DB.Set(asideKey(v.ws, ar), rel); err != nil {
+	ar := path.Join(path.Dir(rel), name)
+	if err := v.e.DB.PutAside(v.ws, ar, rel, v.e.markRoot()); err != nil {
 		v.t.Fatal(err)
 	}
 	if err := os.Rename(v.path(rel), v.path(ar)); err != nil {
@@ -343,5 +345,183 @@ func TestChooseAvoidsALeavingFolder(t *testing.T) {
 	}
 	if ws, _ := v.e.DB.Workspaces(); len(ws) != 1 || ws[0].ID != next || ws[0].Dir != "Docs (2)" {
 		t.Fatalf("chosen %+v", ws)
+	}
+}
+
+// pull takes the disk of the sync root away, leaving nothing at its path or an empty mount
+// point; the returned function connects it again.
+func (v *env) pull(mountPoint bool) (back func()) {
+	v.t.Helper()
+	away := v.root + "-away"
+	v.t.Cleanup(func() { os.RemoveAll(away) })
+	if err := os.Rename(v.root, away); err != nil {
+		v.t.Fatal(err)
+	}
+	if mountPoint {
+		if err := os.Mkdir(v.root, 0o755); err != nil {
+			v.t.Fatal(err)
+		}
+	}
+	return func() {
+		v.t.Helper()
+		if err := os.RemoveAll(v.root); err != nil {
+			v.t.Fatal(err)
+		}
+		if err := os.Rename(away, v.root); err != nil {
+			v.t.Fatal(err)
+		}
+	}
+}
+
+// The disk of the sync root is pulled before a pass, or while it recovers an aside: every record
+// stays, nothing is sent or made at the root's path, and with the disk back the edit has its
+// real name. Another folder of the same name at that path is not the root either.
+func TestAsideOnADiskPulled(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		during, mount bool
+		folder        bool // the workspace's folder exists at the mount point (made by another pass)
+	}{
+		{"before, nothing left", false, false, false},
+		{"before, empty mount point", false, true, false},
+		{"before, workspace folder at the mount point", false, true, true},
+		{"during, nothing left", true, false, false},
+		{"during, empty mount point", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+			v.write("a/b.txt", "edited")
+			ar := v.crashAside("a/b.txt")
+			var back func()
+			if tc.during {
+				testBeforeRecover = func() { testBeforeRecover = nil; back = v.pull(tc.mount) }
+				t.Cleanup(func() { testBeforeRecover = nil })
+			} else {
+				back = v.pull(tc.mount)
+			}
+			if tc.folder {
+				if err := os.MkdirAll(v.path("a"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				err := v.e.Sync(context.Background())
+				if err == nil || !strings.Contains(err.Error(), "disk connected") || !strings.Contains(err.Error(), "Docs/a/b.txt") {
+					t.Fatalf("pass without the disk: %v", err)
+				}
+				if as, err := v.e.DB.Asides(v.ws); err != nil || as[ar] != "a/b.txt" {
+					t.Fatalf("records %v, %v", as, err)
+				}
+				if got := tree(t, v.root); len(got) != 0 {
+					t.Fatalf("made without the disk: %v", got)
+				}
+				v.reopen()
+			}
+			if v.remote("a/b.txt") != "server" || v.remote("top.txt") != "top" {
+				t.Fatal("something was sent without the disk")
+			}
+			back()
+			v.sync()
+			if v.read("a/b.txt") != "edited" || v.exists(ar) || v.remote("a/b.txt") != "edited" {
+				t.Fatalf("not recovered: %v", tree(t, v.root))
+			}
+			if _, err := os.Lstat(filepath.Join(v.root, rootMark)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the mark stayed: %v", err)
+			}
+		})
+	}
+}
+
+// Every way a workspace ends keeps the record too while the disk is away. A person who knows
+// that it is not coming back says so with a folder, which ends the wait and goes.
+func TestAsideOnADiskThatIsGone(t *testing.T) {
+	v := setup(t, map[string]string{"a/b.txt": "server"})
+	ar := v.crashAside("a/b.txt")
+	v.pull(true)
+	if err := v.e.Choose(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.StartRelease(); err == nil {
+		t.Fatal("released without the disk")
+	}
+	if as, err := v.e.DB.Asides(v.ws); err != nil || len(as) != 1 {
+		t.Fatalf("records %v, %v", as, err)
+	}
+	gone := filepath.Join(v.root, rootGone)
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.ResumeRelease(); err != nil {
+		t.Fatal(err)
+	}
+	if ws, err := v.e.DB.Bindings(); err != nil || len(ws) != 0 {
+		t.Fatalf("bindings %v, %v", ws, err)
+	}
+	issues, err := v.e.DB.Issues()
+	if err != nil || !slices.ContainsFunc(issues, func(i Issue) bool {
+		return i.Path == "Docs/a/b.txt" && strings.Contains(i.Detail, path.Base(ar))
+	}) {
+		t.Fatalf("the copy is not named: %+v, %v", issues, err)
+	}
+	if isDir(gone) {
+		t.Fatal("the folder stayed and would speak for the next disk")
+	}
+}
+
+// The mark is there while a copy is aside, and gone when the evict ends.
+func TestEvictMarksTheRoot(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "a"})
+	mark := filepath.Join(v.root, rootMark)
+	var id string
+	testAfterAside = func() {
+		as, _ := v.e.DB.Asides(v.ws)
+		for ar := range as {
+			id = v.e.DB.asideRoot(v.ws, ar)
+		}
+		if id == "" || id != v.e.rootID() {
+			t.Errorf("record names %q, root %q", id, v.e.rootID())
+		}
+	}
+	t.Cleanup(func() { testAfterAside = nil })
+	if err := v.e.Choose(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if id == "" || !missing(mark) {
+		t.Fatalf("id %q; the mark stayed: %v", id, !missing(mark))
+	}
+}
+
+// A root that cannot be marked does not keep an evict from removing copies.
+func TestEvictWithoutAMark(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "a"})
+	if err := os.MkdirAll(filepath.Join(v.root, rootMark, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.Choose(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if v.exists("") {
+		t.Fatalf("not removed: %v", tree(t, v.root))
+	}
+}
+
+// A record without an ID (its root could not be marked) goes by the workspace folder: with it
+// the aside is known to be gone, without it every record stays.
+func TestAsideWithoutARootID(t *testing.T) {
+	v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+	if err := v.e.DB.PutAside(v.ws, "a/"+asidePrefix+"1", "a/b.txt", ""); err != nil {
+		t.Fatal(err)
+	}
+	back := v.pull(true)
+	if err := v.e.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "disk connected") {
+		t.Fatalf("pass without the disk: %v", err)
+	}
+	if n, err := v.e.DB.asideCount(); err != nil || n != 1 {
+		t.Fatalf("%d records, %v", n, err)
+	}
+	back()
+	v.sync()
+	if n, err := v.e.DB.asideCount(); err != nil || n != 0 || v.read("a/b.txt") != "server" {
+		t.Fatalf("%d records, %v; tree %v", n, err, tree(t, v.root))
 	}
 }
