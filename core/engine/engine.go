@@ -828,7 +828,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	}
 	defer e.unmarkRoot()
 	var dirs []string
-	attrs := map[string][]fs.DirEntry{} // by folder: AppleDouble files without a record
+	attrs := map[string][]fs.DirEntry{} // by folder: AppleDouble files, after the rest
 	var failed error
 	err = filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
 		if err := e.canceled(); err != nil {
@@ -847,15 +847,8 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 			return nil
 		}
 		if p != top && appleDouble(p) {
-			r, _ := filepath.Rel(e.dir(w), p)
-			it, err := e.DB.ItemAt(w.ID, filepath.ToSlash(r))
-			if err != nil {
-				return err
-			}
-			if it == nil {
-				attrs[filepath.Dir(p)] = append(attrs[filepath.Dir(p)], d)
-				return nil
-			}
+			attrs[filepath.Dir(p)] = append(attrs[filepath.Dir(p)], d)
+			return nil
 		}
 		// One file that cannot go (open elsewhere, no permission) does not keep the rest.
 		failed = errors.Join(failed, e.evictFile(w, p, d, f, neverWhy, waiting))
@@ -871,8 +864,9 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		if err := e.canceled(); err != nil {
 			return err
 		}
-		// macOS removes an AppleDouble file with its file or folder on the disks that need one;
-		// one left alone (copied to another kind of disk) is kept like any file never sent.
+		// macOS removes an AppleDouble file with its file or folder on the disks that need one.
+		// One left alone (copied to another kind of disk) goes as any file: deleted when synced,
+		// kept when never sent.
 		for _, a := range attrs[d] {
 			p := filepath.Join(d, a.Name())
 			if missing(p) || !missing(filepath.Join(d, strings.TrimPrefix(a.Name(), "._"))) {

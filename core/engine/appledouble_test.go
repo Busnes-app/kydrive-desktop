@@ -131,10 +131,10 @@ func TestAppleDoubleOnServerStays(t *testing.T) {
 }
 
 // An unchoose leaves an AppleDouble file to macOS, which removes it with its file; one left
-// alone is kept in Unsynced/, never deleted.
+// alone is kept in Unsynced/, never deleted. A synced one goes like any synced copy.
 func TestAppleDoubleUnchoose(t *testing.T) {
 	onMac(t, true)
-	v := setup(t, map[string]string{"foo": "foo", "Sub/bar": "bar"})
+	v := setup(t, map[string]string{"foo": "foo", "Sub/bar": "bar", "Sub/._bar": double, "._old": double})
 	v.write("._foo", double)
 	v.write("._Sub", double)
 	v.write("Sub/._gone", double+"alone")
