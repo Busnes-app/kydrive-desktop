@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A synced copy that an interrupted removal (a crash or a forced quit while a workspace was being removed) left with a `.kydrive-aside-…` name gets its real name back at the next pass, or is kept in `Unsynced/` under its real path if that name is taken; before, it could upload under the aside name while the real file read as deleted. Such names are never uploaded.
+
 ## 0.7.3 — 2026-12-21
 
 - First release since 0.6.0; it also ships every change listed under 0.6.1 to 0.7.2, which were not released on their own. Upgrading from 0.6.0 keeps `~/KyDrive`, the link and Start at login: the app now shows as Krotri Drive, and the existing link migrates to the new account storage once the server confirms its identity, so leave it connected for one successful sync. The updated shell replaces a running 0.6.0 core; if it says an older KyDrive is still running, log out and back in once. Flatpak bundles do not update themselves: install the new `KyDrive-linux.flatpak` the same way as before.

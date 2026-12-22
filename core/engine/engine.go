@@ -249,6 +249,11 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		if err := e.canceled(); err != nil {
 			return err
 		}
+		// What a crash left moved aside is back before anything reads the folder.
+		if err := e.recoverAsides(w); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+			continue
+		}
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
 		if i < 0 {
 			// A file that cannot go yet keeps the binding for the next pass, not the others.
@@ -494,6 +499,9 @@ func (e *Engine) evict(w Workspace, rel string) error {
 		e.warn("Kept %s on disk: %v", rel, err)
 		return e.DB.DropTree(w.ID, rel)
 	}
+	if err := e.recoverAsides(w); err != nil {
+		return err
+	}
 	if rel == "" {
 		// Until it ends, a fresh snapshot restores what this evict removed, even after a crash.
 		w.Cursor = -1
@@ -557,35 +565,109 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry) error {
 		// Moved aside first, the copy deleted is the one checked: an editor's save landing at
 		// p after the check is never deleted.
 		// Not a .tmp name: one left by a crash is kept like any unsynced file, never discarded.
-		aside := filepath.Join(filepath.Dir(p), fmt.Sprintf(".kydrive-aside-%d", time.Now().UnixNano()))
-		if err := os.Rename(p, aside); err != nil {
+		// Its real path is recorded first, so one a crash leaves aside gets its name back.
+		aside := filepath.Join(filepath.Dir(p), fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano()))
+		ar, _ := filepath.Rel(e.dir(w), aside)
+		ar = filepath.ToSlash(ar)
+		if err := e.DB.Set(asideKey(w.ID, ar), r); err != nil {
 			return err
 		}
+		if err := os.Rename(p, aside); err != nil {
+			return errors.Join(err, e.DB.DropAside(w.ID, ar))
+		}
+		orig := p
 		p = aside
+		if testAfterAside != nil {
+			testAfterAside()
+		}
 		// Finish this one staged-file operation even if canceled; the next walk entry stops.
 		// Hashed too: an edit written in place that kept the size and mtime is kept.
 		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() && sameContent(p, it.Digest) {
 			if err := os.Remove(p); err != nil {
 				return err
 			}
-			return e.DB.DropTree(w.ID, r)
+			if err := e.DB.DropTree(w.ID, r); err != nil {
+				return err
+			}
+			return e.DB.DropAside(w.ID, ar)
 		}
+		if err := e.unsynced(w, p, r); err != nil {
+			// Not kept: back under its own name, where the user left it.
+			if missing(orig) && os.Rename(p, orig) == nil {
+				err = errors.Join(err, e.DB.DropAside(w.ID, ar))
+			}
+			return err
+		}
+		if err := e.DB.DropTree(w.ID, r); err != nil {
+			return err
+		}
+		return e.DB.DropAside(w.ID, ar)
 	}
+	if err := e.unsynced(w, p, r); err != nil {
+		return err
+	}
+	return e.DB.DropTree(w.ID, r)
+}
+
+// unsynced moves the file at p to Unsynced/<workspace folder>/r and lists it.
+func (e *Engine) unsynced(w Workspace, p, r string) error {
 	dst := filepath.Join(e.Root, Unsynced, w.Dir, filepath.FromSlash(r))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	if dst, err = freePath(dst); err != nil {
+	dst, err := freePath(dst)
+	if err != nil {
 		return err
 	}
 	if err := os.Rename(p, dst); err != nil {
 		return err
 	}
-	if err := e.DB.DropTree(w.ID, r); err != nil {
-		return err
-	}
 	rd, _ := filepath.Rel(e.Root, dst)
 	return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", "never uploaded; kept here")
+}
+
+// testAfterAside, set only by tests, runs right after a copy is moved aside (a crash there).
+var testAfterAside func()
+
+// asidePrefix names a synced copy an evict moved aside to check it before deleting it.
+const asidePrefix = ".kydrive-aside-"
+
+// asideKey records, in config, the path an aside at rel was moved from, before the move.
+func asideKey(workspace, rel string) string { return "aside:" + workspace + ":" + rel }
+
+// recoverAsides puts back what a crash left moved aside: at its own path if that is free (the
+// interrupted evict runs again if it is still due), else in Unsynced/ under its own name.
+func (e *Engine) recoverAsides(w Workspace) error {
+	asides, err := e.DB.Asides(w.ID)
+	if err != nil {
+		return err
+	}
+	for ar, r := range asides {
+		aside, err := e.abs(w, ar)
+		if err != nil {
+			continue // under a link now: kept, with its record, until the folder is back
+		}
+		fi, err := os.Lstat(aside)
+		switch {
+		case errors.Is(err, fs.ErrNotExist): // removed before the crash, or never moved
+		case err != nil:
+			return err
+		case !fi.Mode().IsRegular():
+			continue
+		default:
+			if p, perr := e.abs(w, r); perr == nil && missing(p) && os.Rename(aside, p) == nil {
+				e.warn("%s was put back after an interrupted removal", r)
+			} else if err := e.unsynced(w, aside, r); err != nil {
+				return err
+			} else {
+				e.warn("%s, interrupted while being removed, was kept in %s", r, Unsynced)
+			}
+		}
+		if err := e.DB.DropAside(w.ID, ar); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // changed reports whether the local file differs from what the last sync left.
@@ -711,7 +793,7 @@ func osJunk(name string) bool {
 
 func ignored(name string) bool {
 	l := strings.ToLower(name)
-	return l == ".ds_store" || l == "thumbs.db" || l == "desktop.ini" ||
+	return l == ".ds_store" || l == "thumbs.db" || l == "desktop.ini" || strings.HasPrefix(name, asidePrefix) ||
 		strings.HasPrefix(name, "~$") || strings.HasPrefix(name, ".~lock.") || strings.HasSuffix(l, ".tmp")
 }
 

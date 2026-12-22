@@ -152,7 +152,36 @@ func (d *DB) DropWorkspace(id string) error {
 			return err
 		}
 	}
+	// What a crash left moved aside goes with the binding, as its files do.
+	if _, err := d.db.Exec(`DELETE FROM config WHERE substr(key,1,length(?))=?`, asideKey(id, ""), asideKey(id, "")); err != nil {
+		return err
+	}
 	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
+	return err
+}
+
+// Asides lists workspace's recorded asides: the aside's path to the path it was moved from.
+func (d *DB) Asides(workspace string) (map[string]string, error) {
+	prefix := asideKey(workspace, "")
+	rows, err := d.db.Query(`SELECT key,value FROM config WHERE substr(key,1,length(?))=?`, prefix, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k[len(prefix):]] = v
+	}
+	return out, rows.Err()
+}
+
+// DropAside forgets the aside recorded at rel.
+func (d *DB) DropAside(workspace, rel string) error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, asideKey(workspace, rel))
 	return err
 }
 
