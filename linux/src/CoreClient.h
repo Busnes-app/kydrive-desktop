@@ -24,6 +24,7 @@ class CoreClient : public QObject
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(bool linking READ linking NOTIFY linkingChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(QString hostedServer READ hostedServer CONSTANT)
 
 public:
     using Reply = std::function<void(const QJsonValue& result, const QString& error)>;
@@ -33,6 +34,11 @@ public:
     ~CoreClient() override;
 
     static QString defaultSocketPath();
+
+    // The Krotri build's Drive server; empty in the Ky build, which asks for an address.
+    // KROTRI_DOMAIN moves it within krotri.app for tests (staging.krotri.app); anything else
+    // is ignored, so it cannot send a sign-in elsewhere.
+    static QString hostedServer();
 
     QVariantList accounts() const { return m_accounts; }
     QString accountID() const { return m_accountID; }

@@ -1,3 +1,4 @@
+# The Krotri build. scripts/flatpak.sh builds this file, and the Ky (self-hosted) build from it.
 app-id: com.kysecurity.drive
 runtime: org.kde.Platform
 runtime-version: "6.11"
@@ -17,6 +18,8 @@ finish-args:
   # Secret portal (which only hands out an app key for a local store).
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.kde.StatusNotifierWatcher
+  # Warnings (lost access, held deletes) as notifications; KStatusNotifierItem uses this directly.
+  - --talk-name=org.freedesktop.Notifications
   - --own-name=com.kysecurity.drive
 modules:
   - name: kydrive-sync
@@ -42,6 +45,7 @@ modules:
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_INSTALL_LIBDIR=lib
       - -DBUILD_TESTING=OFF
+      - -DKY_BRAND=krotri
     sources:
       - type: dir
         path: ../../..

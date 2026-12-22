@@ -1,0 +1,17 @@
+// Filled in by CMake for KY_BRAND from assets/brand-build[-ky].json (linux/CMakeLists.txt).
+#pragma once
+
+#include <QString>
+#include <QVariantMap>
+
+#define KY_BRAND_NAME "@KY_NAME@"
+#cmakedefine01 KY_KROTRI
+
+// The legal footer: the operator line, and the hosted service's EULA and Privacy Policy
+// (empty in the Ky build, whose operator is whoever runs the server).
+inline QVariantMap legalFooter()
+{
+    return {{QStringLiteral("line"), QStringLiteral("@KY_OPERATOR_LINE@")},
+            {QStringLiteral("eula"), QStringLiteral("@KY_EULA@")},
+            {QStringLiteral("privacy"), QStringLiteral("@KY_PRIVACY@")}};
+}

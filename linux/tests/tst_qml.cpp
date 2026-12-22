@@ -7,6 +7,10 @@
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
 
+#ifdef HAVE_BREEZE_ICONS
+#include <BreezeIcons>
+#endif
+
 #include <QIcon>
 #include <QNetworkAccessManager>
 #include <QQmlNetworkAccessManagerFactory>
@@ -45,7 +49,7 @@ public:
 };
 
 // Loads the real Main.qml against a fake core and fails on any QML warning. With
-// KYDRIVE_SHOT_DIR set it also saves each state as a 1440x900 PNG.
+// KYDRIVE_SHOT_DIR set it also saves each state as a PNG: 1280x800, and the phone sizes.
 class TestQml : public QObject
 {
     Q_OBJECT
@@ -55,6 +59,7 @@ private:
     Appearance m_appearance{&m_settings};
     Autostart m_autostart{m_settingsDir.filePath(QStringLiteral("autostart/com.kysecurity.drive.desktop")), QStringLiteral("kydrive-desktop"), false};
     QStringList m_warnings;
+    QSize m_size; // the window's, when a test sets one
 
     void save(QQuickWindow* window, const QString& shot)
     {
@@ -75,6 +80,7 @@ private:
         KLocalization::setupLocalizedContext(&engine);
         engine.rootContext()->setContextProperty(QStringLiteral("Core"), &client);
         engine.rootContext()->setContextProperty(QStringLiteral("brandName"), QStringLiteral(KY_BRAND_NAME));
+        engine.rootContext()->setContextProperty(QStringLiteral("legal"), legalFooter());
         engine.rootContext()->setContextProperty(QStringLiteral("Appearance"), &m_appearance);
         engine.rootContext()->setContextProperty(QStringLiteral("Autostart"), &m_autostart);
         engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
@@ -85,8 +91,10 @@ private:
         client.refresh();
         if (!status.wait())
             return nullptr;
-        if (!qEnvironmentVariable("KYDRIVE_SHOT_DIR").isEmpty())
-            window->resize(1440, 900);
+        if (!m_size.isEmpty())
+            window->resize(m_size);
+        else if (!qEnvironmentVariable("KYDRIVE_SHOT_DIR").isEmpty())
+            window->resize(1280, 800);
         window->show();
         if (!QTest::qWaitForWindowExposed(window))
             return nullptr;
@@ -105,7 +113,19 @@ private:
     }
 
 private slots:
-    void initTestCase() { KLocalizedString::setApplicationDomain("kydrive-desktop"); }
+    void initTestCase()
+    {
+        KLocalizedString::setApplicationDomain("kydrive-desktop");
+#ifdef HAVE_BREEZE_ICONS
+        BreezeIcons::initIcons();
+#endif
+    }
+    void cleanup()
+    {
+        m_size = QSize();
+        m_appearance.setPair(defaultPair());
+        m_appearance.setMode(QStringLiteral("system"));
+    }
 
     void revokedLinkRouting_data()
     {
@@ -262,13 +282,10 @@ private slots:
         QTest::addColumn<QString>("pair");
         QTest::addColumn<QString>("mode");
         QTest::addColumn<QString>("shot");
-        QTest::newRow("heather light") << "heather-pair" << "light" << "heather-light";
-        QTest::newRow("heather dark") << "heather-pair" << "dark" << "heather-dark";
         for (const ThemePair& p : themePairs())
             for (const char* mode : {"light", "dark"})
-                if (p.id != QLatin1String("heather-pair"))
-                    QTest::newRow(qPrintable(p.id + QLatin1Char(' ') + QLatin1String(mode)))
-                        << p.id << QString::fromLatin1(mode) << QString(p.id.chopped(5) + QLatin1Char('-') + QLatin1String(mode));
+                QTest::newRow(qPrintable(p.id + QLatin1Char(' ') + QLatin1String(mode)))
+                    << p.id << QString::fromLatin1(mode) << QString(p.id.chopped(5) + QLatin1Char('-') + QLatin1String(mode));
     }
 
     void themes()
@@ -301,11 +318,227 @@ private slots:
         CoreClient unlinkedClient(unlinkedSocket, QString());
         QQmlApplicationEngine unlinkedEngine;
         QVERIFY(render(unlinkedEngine, unlinkedClient, QStringLiteral("unlinked-") + shot));
-        m_appearance.setPair(QStringLiteral("heather-pair"));
-        m_appearance.setMode(QStringLiteral("system"));
+    }
+
+    void phone_data()
+    {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<QString>("mode");
+        for (const char* state : {"unlinked", "linked", "signed_out", "revoked"})
+            for (const char* mode : {"light", "dark"}) {
+                QTest::addRow("portrait %s %s", state, mode) << QSize(360, 720) << QString::fromLatin1(state) << QString::fromLatin1(mode);
+                QTest::addRow("landscape %s %s", state, mode) << QSize(720, 360) << QString::fromLatin1(state) << QString::fromLatin1(mode);
+            }
+    }
+
+    // Phosh and Plasma Mobile: without a tray, a menu or a mouse, every function is a control on
+    // the page, at least 44px high, and nothing is cut off or wider than the screen.
+    void phone()
+    {
+        QFETCH(QSize, size);
+        QFETCH(QString, state);
+        QFETCH(QString, mode);
+        m_size = size;
+        m_appearance.setMode(mode);
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("s")));
+        const bool linked = state == QLatin1String("linked");
+        if (linked) {
+            fillLinked(core);
+            core.accounts = {QJsonObject{{QStringLiteral("ID"), QStringLiteral("one")}, {QStringLiteral("User"), QStringLiteral("alexandra.long-name@example.com")},
+                                         {QStringLiteral("Server"), QStringLiteral("https://drive.example.com")}, {QStringLiteral("OrgID"), QStringLiteral("example-organisation")}}};
+            core.workspaces.append(QJsonObject{{QStringLiteral("ID"), QStringLiteral("w3")}, {QStringLiteral("Name"), QStringLiteral("Quarterly planning and board papers 2026, shared")}, {QStringLiteral("Chosen"), true}});
+            core.status[QStringLiteral("Error")] = QStringLiteral("Could not reach drive.example.com");
+        } else {
+            core.conflicts = {};
+            core.status = {{QStringLiteral("Linked"), false}, {QStringLiteral("State"), state},
+                           {QStringLiteral("Server"), state == QLatin1String("unlinked") ? QString() : QStringLiteral("https://drive.example.com")}};
+        }
+        CoreClient client(dir.filePath(QStringLiteral("s")), QString());
+        QQmlApplicationEngine engine;
+        const QString shot = QStringLiteral("phone-%1x%2-%3-%4").arg(size.width()).arg(size.height()).arg(state, mode);
+        QVERIFY(render(engine, client, shot));
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        QTRY_COMPARE(window->size(), size); // a compositor may take a moment
+        checkFits(window, shot);
+
+        QStringList expected{QStringLiteral("Start at login"), QStringLiteral("Appearance"), QStringLiteral("Quit")};
+        if (linked)
+            expected << QStringLiteral("Open folder") << QStringLiteral("Open in browser") << QStringLiteral("Pause") << QStringLiteral("Unlink…")
+                     << QStringLiteral("Apply") << QStringLiteral("Add account") << QStringLiteral("Restore them");
+        else
+            expected << (state == QLatin1String("signed_out") ? QStringLiteral("Sign in again") : QStringLiteral("Link"));
+        for (const QString& text : expected)
+            QVERIFY2(control(window, text), qPrintable(QStringLiteral("not on the page: ") + text));
+
+        // The end of the page, then each dialog.
+        QQuickItem* flick = flickable(window);
+        QVERIFY(flick);
+        flick->setProperty("contentY", flick->property("originY").toReal() + qMax(0.0, flick->property("contentHeight").toReal() + flick->property("bottomMargin").toReal() - flick->height()));
+        QTest::qWait(100);
+        save(window, shot + QStringLiteral("-end"));
+        // Clicked as a finger would: a row's click must reach the action.
+        QVERIFY(QMetaObject::invokeMethod(control(window, QStringLiteral("Appearance")), "click"));
+        QTest::qWait(400);
+        checkFits(window, shot + QStringLiteral(" appearance"));
+        QVERIFY(control(window, QStringLiteral("Match system")));
+        save(window, shot + QStringLiteral("-appearance"));
+        // Every theme can be tapped, and only this brand's are offered.
+        for (const ThemePair& p : themePairs()) {
+            QQuickItem* radio = control(window, p.name);
+            QVERIFY2(radio, qPrintable(p.name));
+            QCOMPARE(radio->property("checked").toBool(), p.id == defaultPair());
+        }
+        QVERIFY(QMetaObject::invokeMethod(control(window, themePairs().at(1).name), "click"));
+        QCOMPARE(m_appearance.pair(), themePairs().at(1).id);
+        m_appearance.setPair(defaultPair());
+        if (linked) {
+            QVERIFY(QMetaObject::invokeMethod(control(window, QStringLiteral("Close")), "clicked"));
+            QTest::qWait(400);
+            QVERIFY(QMetaObject::invokeMethod(control(window, QStringLiteral("Unlink…")), "click"));
+            QTest::qWait(400);
+            checkFits(window, shot + QStringLiteral(" unlink"));
+            save(window, shot + QStringLiteral("-unlink"));
+            QVERIFY(QMetaObject::invokeMethod(control(window, QStringLiteral("Unlink")), "clicked"));
+            QTRY_VERIFY(core.methods.contains(QStringLiteral("Core.RemoveAccount")));
+        }
+        QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
+    }
+
+    // The on-screen keyboard takes the lower half of the window: the field stays in view.
+    void keyboardKeepsFieldInView()
+    {
+        m_size = QSize(360, 720);
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("s")));
+        fillLinked(core); // a page long enough to push the form down
+        CoreClient client(dir.filePath(QStringLiteral("s")), QString());
+        QQmlApplicationEngine engine;
+        QVERIFY(render(engine, client, QStringLiteral("phone-keyboard-before")));
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        window->setProperty("addingAccount", true);
+        QTest::qWait(100);
+        QQuickItem* field = nullptr;
+        for (QQuickItem* item : visibleItems(window))
+            if (item->property("placeholderText").toString() == QStringLiteral("This computer's name"))
+                field = item;
+        QVERIFY(field);
+        window->requestActivate();
+        field->forceActiveFocus();
+        window->resize(360, 330);
+        const auto inView = [&] {
+            const QRectF r = field->mapRectToScene(QRectF(0, 0, field->width(), field->height()));
+            return r.top() >= 44 && r.bottom() <= window->height();
+        };
+        QTRY_COMPARE(window->contentItem()->height(), 330.0);
+        QTRY_VERIFY(inView());
+        QVERIFY(field->hasActiveFocus());
+        save(window, QStringLiteral("phone-keyboard"));
+    }
+
+    // Krotri links to its own server without asking and shows the legal links; Ky asks for the
+    // address and has no hosted service's links to show.
+    void brandSignIn()
+    {
+        m_size = QSize(360, 720);
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("s")));
+        core.status = {{QStringLiteral("Linked"), false}, {QStringLiteral("State"), QStringLiteral("unlinked")}};
+        core.conflicts = {};
+        CoreClient client(dir.filePath(QStringLiteral("s")), QString());
+        QQmlApplicationEngine engine;
+        QVERIFY(render(engine, client, QStringLiteral("phone-sign-in")));
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        QQuickItem* address = nullptr;
+        QQuickItem* line = nullptr;
+        for (QQuickItem* item : visibleItems(window)) {
+            if (item->property("placeholderText").toString() == QStringLiteral("https://drive.example.com"))
+                address = item;
+            if (item->property("text").toString() == legalFooter().value(QStringLiteral("line")).toString())
+                line = item;
+        }
+        QVERIFY(line);
+        QCOMPARE(line->property("lineCount").toInt(), 1);
+        QQuickItem* link = control(window, QStringLiteral("Link"));
+        QVERIFY(link);
+#if KY_KROTRI
+        QCOMPARE(line->property("text").toString(), QStringLiteral("Krotri, built on Ky\u00a0Technologies."));
+        QVERIFY(!address);
+        QQuickItem* eula = control(window, QStringLiteral("EULA"));
+        QQuickItem* privacy = control(window, QStringLiteral("Privacy Policy"));
+        QVERIFY(eula && privacy);
+        QCOMPARE(eula->property("url").toString(), QStringLiteral("https://krotri.com/eula.html"));
+        QCOMPARE(privacy->property("url").toString(), QStringLiteral("https://krotri.com/privacy.html"));
+        // Directly above the line.
+        QCOMPARE(eula->mapToScene(QPointF(0, eula->height())).y(), line->mapToScene(QPointF(0, 0)).y());
+        QVERIFY(link->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(link, "clicked"));
+        QTRY_VERIFY(core.methods.contains(QStringLiteral("Core.Link")));
+        for (const QJsonObject& req : std::as_const(core.requests))
+            if (req.value(QStringLiteral("method")) == QStringLiteral("Core.Link"))
+                QCOMPARE(req.value(QStringLiteral("params")).toArray().first().toObject().value(QStringLiteral("Server")).toString(), QStringLiteral("https://drive.krotri.app"));
+#else
+        QVERIFY(address);
+        QVERIFY(!control(window, QStringLiteral("EULA")));
+        QVERIFY(!link->isEnabled()); // no address yet
+#endif
     }
 
 private:
+    // Every item shown, popups included.
+    static QList<QQuickItem*> visibleItems(QQuickWindow* window)
+    {
+        QList<QQuickItem*> all, todo{window->contentItem()};
+        while (!todo.isEmpty()) {
+            QQuickItem* item = todo.takeFirst();
+            if (!item->isVisible() || item->opacity() == 0)
+                continue;
+            todo << item->childItems();
+            all << item;
+        }
+        return all;
+    }
+
+    static bool isControl(const QQuickItem* item) { return item->inherits("QQuickAbstractButton") || item->inherits("QQuickTextField"); }
+
+    static QQuickItem* control(QQuickWindow* window, const QString& text)
+    {
+        for (QQuickItem* item : visibleItems(window))
+            if (isControl(item) && item->property("text").toString() == text)
+                return item;
+        return nullptr;
+    }
+
+    static QQuickItem* flickable(QQuickWindow* window)
+    {
+        QQuickItem* tallest = nullptr;
+        for (QQuickItem* item : visibleItems(window))
+            if (item->inherits("QQuickFlickable") && (!tallest || item->property("contentHeight").toReal() > tallest->property("contentHeight").toReal()))
+                tallest = item;
+        return tallest;
+    }
+
+    static void checkFits(QQuickWindow* window, const QString& where)
+    {
+        QStringList wrong;
+        for (QQuickItem* item : visibleItems(window)) {
+            const bool label = item->inherits("QQuickText") && !item->property("text").toString().isEmpty();
+            if (!label && !isControl(item))
+                continue;
+            const QRectF r = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+            const QString what = QStringLiteral("%1 \"%2\" at %3,%4 %5x%6").arg(QLatin1String(item->metaObject()->className()), item->property("text").toString())
+                                     .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+            if (r.left() < 0 || r.right() > window->width())
+                wrong << QStringLiteral("outside the window: ") + what;
+            if (label && (item->property("truncated").toBool() || item->property("contentWidth").toReal() > item->width() + 1))
+                wrong << QStringLiteral("cut off: ") + what;
+            if (!label && r.height() < 44)
+                wrong << QStringLiteral("too small to touch: ") + what;
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(where + QLatin1Char('\n') + wrong.join(QLatin1Char('\n'))));
+    }
+
     static void fillLinked(FakeCore& core)
     {
         core.status = {{QStringLiteral("Linked"), true}, {QStringLiteral("State"), QStringLiteral("idle")},

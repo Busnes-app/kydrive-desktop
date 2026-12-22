@@ -1,5 +1,9 @@
 #include "Appearance.h"
+#include "Brand.h"
 
+#include <QGuiApplication>
+#include <QPalette>
+#include <QStyleHints>
 #include <QTemporaryDir>
 #include <QTest>
 #include <cmath>
@@ -75,18 +79,32 @@ private slots:
         QTest::addColumn<QString>("saved");
         QTest::addColumn<QString>("pair");
         QTest::addColumn<QString>("mode");
-        QTest::newRow("busnes light id") << "busnes-light" << "heather-pair" << "light";
-        QTest::newRow("busnes dark id") << "busnes-dark" << "heather-pair" << "dark";
-        QTest::newRow("busnes light name") << "Busnes Light" << "heather-pair" << "light";
-        QTest::newRow("busnes dark name") << "Busnes Dark" << "heather-pair" << "dark";
+        // This build's own pair by half ID and name; the other build's becomes it.
+        const QString own = defaultPair(), half = own.chopped(5);
+#if KY_KROTRI
+        const QString other = QStringLiteral("busnes");
+        QCOMPARE(own, QStringLiteral("heather-pair"));
+        QTest::newRow("own name") << "Heather Dark" << own << "dark";
+#else
+        const QString other = QStringLiteral("heather");
+        QCOMPARE(own, QStringLiteral("busnes-pair"));
+        QTest::newRow("own name") << "Busnes Dark" << own << "dark";
+#endif
+        QTest::newRow("own light half") << QString(half + QStringLiteral("-light")) << own << "light";
+        QTest::newRow("own dark half") << QString(half + QStringLiteral("-dark")) << own << "dark";
+        QTest::newRow("other brand's dark half") << QString(other + QStringLiteral("-dark")) << own << "dark";
+        QTest::newRow("other brand's light half") << QString(other + QStringLiteral("-light")) << own << "light";
+        QTest::newRow("other brand's name") << (KY_KROTRI ? "Busnes Light" : "Heather Light") << own << "light";
+        QTest::newRow("other brand's pair") << QString(other + QStringLiteral("-pair")) << own << "system";
         QTest::newRow("kept half") << "dark-matter" << "matter-pair" << "dark";
         QTest::newRow("kept alias") << "Paper Clean" << "nord-pair" << "light";
-        QTest::newRow("pair id") << "nord-pair" << "nord-pair" << "system";
-        QTest::newRow("system") << "system" << "heather-pair" << "system";
+        QTest::newRow("new half") << "Damson Light" << "damson-pair" << "light";
+        QTest::newRow("pair id") << "keystone-pair" << "keystone-pair" << "system";
+        QTest::newRow("system") << "system" << own << "system";
         for (const char* removed : {"tropics", "tropic-night", "coffee", "cyber-punk", "neon-purple", "space", "sky", "sun", "cyber", "oled",
-                                    "Ocean", "White Cliffs", "Patina Ky", "ocean-pair", "ky-pair", "busnes-pair"})
-            QTest::newRow(removed) << removed << "heather-pair" << "system";
-        QTest::newRow("empty") << "" << "heather-pair" << "system";
+                                    "white-cliffs", "ocean", "ocean-pair", "polished-ky", "patina-ky", "ky-pair"})
+            QTest::newRow(removed) << removed << own << "system";
+        QTest::newRow("empty") << "" << own << "system";
     }
 
     void migrate()
@@ -102,9 +120,9 @@ private slots:
     {
         QTemporaryDir dir;
         QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
-        s.setValue(QStringLiteral("theme"), QStringLiteral("busnes-dark"));
+        s.setValue(QStringLiteral("theme"), QString(defaultPair().chopped(5) + QStringLiteral("-dark")));
         Appearance a(&s);
-        QCOMPARE(a.pair(), QStringLiteral("heather-pair"));
+        QCOMPARE(a.pair(), defaultPair());
         QCOMPARE(a.mode(), QStringLiteral("dark"));
         QVERIFY(a.dark());
         QVERIFY(!s.contains(QStringLiteral("theme")));
@@ -123,42 +141,59 @@ private slots:
         QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
         s.setValue(QStringLiteral("theme"), QStringLiteral("neon-purple"));
         Appearance a(&s);
-        QCOMPARE(a.pair(), QStringLiteral("heather-pair"));
+        QCOMPARE(a.pair(), defaultPair());
         QCOMPARE(a.mode(), QStringLiteral("system"));
 
         QSettings t(dir.filePath(QStringLiteral("b.ini")), QSettings::IniFormat);
-        t.setValue(QStringLiteral("appearance/pair"), QStringLiteral("coffee-pair"));
+        t.setValue(QStringLiteral("appearance/pair"), QStringLiteral("ocean-pair"));
         t.setValue(QStringLiteral("appearance/mode"), QStringLiteral("sepia"));
         Appearance b(&t);
-        QCOMPARE(b.pair(), QStringLiteral("heather-pair"));
+        QCOMPARE(b.pair(), defaultPair());
         QCOMPARE(b.mode(), QStringLiteral("system"));
     }
 
-    // Heather took the place of Busnes: a saved Busnes keeps its light or dark choice.
-    void savedBusnesBecomesHeather()
+    void defaultsToTheBrandPair()
     {
         QTemporaryDir dir;
         QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
-        s.setValue(QStringLiteral("appearance/pair"), QStringLiteral("busnes-pair"));
-        s.setValue(QStringLiteral("appearance/mode"), QStringLiteral("dark"));
         Appearance a(&s);
-        QCOMPARE(a.pair(), QStringLiteral("heather-pair"));
-        QCOMPARE(a.mode(), QStringLiteral("dark"));
+        QCOMPARE(a.pair(), defaultPair());
+        QCOMPARE(a.mode(), QStringLiteral("system"));
+        QStringList names;
+        for (const QVariant& p : a.pairs())
+            names << p.toMap().value(QStringLiteral("name")).toString();
+        const auto colour = [&](const char* key) { return a.colors().value(QLatin1String(key)).value<QColor>(); };
+        a.setMode(QStringLiteral("light"));
+        QCOMPARE(colour("danger"), QColor(0xa8174e));
+#if KY_KROTRI
+        QCOMPARE(names.join(QLatin1Char(' ')), QStringLiteral("Heather Matter Keystone Forest Damson Nord"));
+        QCOMPARE(colour("accent"), QColor(0x5b4482));
+        a.setMode(QStringLiteral("dark"));
+        QCOMPARE(colour("bg"), QColor(0x1e212b));
+#else
+        QCOMPARE(names.join(QLatin1Char(' ')), QStringLiteral("Busnes Matter Keystone Forest Damson Nord"));
+        QCOMPARE(colour("accent"), QColor(0xbf3f18));
+        a.setMode(QStringLiteral("dark"));
+        QCOMPARE(colour("bg"), QColor(0x182326));
+#endif
+        QCOMPARE(colour("danger"), QColor(0xff8fb1));
     }
 
-    void defaultsToHeather()
+    // A desktop that reports no preference (GNOME's and Phosh's light style) follows its window colour.
+    void noPreferenceFollowsThePalette()
     {
+        if (QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Unknown)
+            QSKIP("this platform reports a colour scheme");
         QTemporaryDir dir;
         QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
         Appearance a(&s);
-        QCOMPARE(a.pair(), QStringLiteral("heather-pair"));
-        QCOMPARE(a.mode(), QStringLiteral("system"));
-        a.setMode(QStringLiteral("light"));
-        QCOMPARE(a.colors().value(QStringLiteral("accent")).value<QColor>(), QColor(0x5b4482));
-        QCOMPARE(a.colors().value(QStringLiteral("danger")).value<QColor>(), QColor(0xa8174e));
-        a.setMode(QStringLiteral("dark"));
-        QCOMPARE(a.colors().value(QStringLiteral("bg")).value<QColor>(), QColor(0x1e212b));
-        QCOMPARE(a.colors().value(QStringLiteral("danger")).value<QColor>(), QColor(0xff8fb1));
+        const QPalette before = QGuiApplication::palette();
+        QGuiApplication::setPalette(QPalette(Qt::white));
+        const bool light = !a.dark();
+        QGuiApplication::setPalette(QPalette(Qt::black));
+        const bool dark = a.dark();
+        QGuiApplication::setPalette(before);
+        QVERIFY(light && dark);
     }
 
     // The status colour gate: every half, every check, as ky-ui's script.

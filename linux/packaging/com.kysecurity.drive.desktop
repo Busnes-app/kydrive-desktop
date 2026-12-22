@@ -6,3 +6,4 @@ Exec=kydrive-desktop
 Icon=com.kysecurity.drive
 Categories=Network;FileTransfer;Qt;KDE;
 X-GNOME-Autostart-enabled=true
+X-Purism-FormFactor=Workstation;Mobile;

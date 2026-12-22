@@ -6,8 +6,8 @@
 #include <QSettings>
 #include <QVariantMap>
 
-// The suite's six light/dark theme pairs (ky-ui 0.11.0 src/themes.js THEME_PAIRS and
-// src/tokens.css), the saved choice of pair and light/dark mode, and the colours they give.
+// The brand build's six light/dark theme pairs (ky-ui 0.22.0 src/themes.js pairsForBrand and
+// src/tokens.css: Heather for Krotri or Busnes for Ky, then the shared five), the saved choice of pair and light/dark mode, and the colours they give.
 // Copy palette values from ky-ui, never approximate them.
 
 struct ThemeHalf {
@@ -22,6 +22,7 @@ struct ThemePair {
 };
 
 const QList<ThemePair>& themePairs();
+const QString& defaultPair(); // Heather in the Krotri build, Busnes in the Ky build
 
 // Status pill fill: the status mixed 12% over the panel, as ky-ui's --ky-*-soft.
 QColor softTint(const QColor& status, const QColor& panel);
@@ -33,8 +34,9 @@ struct ThemeChoice {
 };
 
 // Maps a saved suite theme (an ID, name or alias from ky-ui's THEME_CATALOG, or a pair ID)
-// to a pair and mode. A half keeps its pair with that half forced; anything removed or
-// unknown is Heather following the system.
+// to a pair and mode. A half keeps its pair with that half forced, and the other brand's
+// own half becomes this one's; anything removed or
+// unknown is the default pair following the system.
 ThemeChoice migrateTheme(const QString& saved);
 
 // The suite face, Space Grotesk (ky-ui --ky-font-sans), compiled into qml.qrc under the OFL as

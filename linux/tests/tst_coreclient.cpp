@@ -1,3 +1,4 @@
+#include "Brand.h"
 #include "CoreClient.h"
 #include "FakeCore.h"
 
@@ -20,6 +21,24 @@ class TestCoreClient : public QObject
 {
     Q_OBJECT
 private slots:
+    // KROTRI_DOMAIN reaches staging, and nothing outside krotri.app; Ky has no hosted server.
+    void hostedServer()
+    {
+        const auto cleanup = qScopeGuard([] { qunsetenv("KROTRI_DOMAIN"); });
+#if KY_KROTRI
+        QCOMPARE(CoreClient::hostedServer(), QStringLiteral("https://drive.krotri.app"));
+        qputenv("KROTRI_DOMAIN", "staging.krotri.app");
+        QCOMPARE(CoreClient::hostedServer(), QStringLiteral("https://drive.staging.krotri.app"));
+        for (const char* refused : {"example.com", "krotri.app.example.com", "evilkrotri.app", "x/krotri.app", "krotri.app:8443", "krotri.app\n", ""}) {
+            qputenv("KROTRI_DOMAIN", refused);
+            QCOMPARE(CoreClient::hostedServer(), QStringLiteral("https://drive.krotri.app"));
+        }
+#else
+        qputenv("KROTRI_DOMAIN", "staging.krotri.app");
+        QCOMPARE(CoreClient::hostedServer(), QString());
+#endif
+    }
+
     void addingAccountResetsNotificationCursor()
     {
         QTemporaryDir dir;
@@ -214,7 +233,7 @@ private slots:
             QSignalSpy status(&client, &CoreClient::statusChanged);
             client.refresh();
             QVERIFY(status.wait());
-            QCOMPARE(client.error().startsWith(QStringLiteral("An older Krotri Drive is still running")), !syncing);
+            QCOMPARE(client.error().startsWith(QStringLiteral("An older " KY_BRAND_NAME " is still running")), !syncing);
             core.status[QStringLiteral("Version")] = QStringLiteral("999.0.0");
             client.refresh();
             QVERIFY(status.wait());
@@ -243,7 +262,7 @@ private slots:
         client.refresh();
         QTRY_COMPARE_WITH_TIMEOUT(old.state(), QProcess::NotRunning, 10000);
         QCOMPARE(old.exitStatus(), QProcess::NormalExit);
-        QCOMPARE(client.error().startsWith(QStringLiteral("An older Krotri Drive")), false);
+        QCOMPARE(client.error().startsWith(QStringLiteral("An older " KY_BRAND_NAME)), false);
     }
 
     // A shell upgraded alone starts the same older core again: it is not asked to quit again.

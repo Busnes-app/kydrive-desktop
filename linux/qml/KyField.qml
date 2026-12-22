@@ -1,13 +1,13 @@
 import QtQuick
 import QtQuick.Controls as Controls
 
-// The suite's text field: the theme box's control radius, line and panel, KyButton's height,
+// The suite's text field: the suite's control radius, line and panel, KyButton's height,
 // and the accent ring while it has focus. Disabled, it dims as a secondary button does.
 Controls.TextField {
     id: control
     required property QtObject theme
 
-    implicitHeight: 38
+    implicitHeight: theme.compact ? theme.controlHeight : 38
     leftPadding: 12
     rightPadding: 12
     verticalAlignment: TextInput.AlignVCenter

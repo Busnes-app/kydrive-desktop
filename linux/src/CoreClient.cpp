@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QVersionNumber>
@@ -59,6 +60,17 @@ QString CoreClient::defaultSocketPath()
     if (dir.isEmpty())
         dir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     return dir + QStringLiteral("/kydrive/sync.sock");
+}
+
+QString CoreClient::hostedServer()
+{
+#if KY_KROTRI
+    static const QRegularExpression allowed(QRegularExpression::anchoredPattern(QStringLiteral("([a-z0-9-]+\\.)*krotri\\.app")));
+    const QString domain = qEnvironmentVariable("KROTRI_DOMAIN");
+    return QStringLiteral("https://drive.") + (allowed.match(domain).hasMatch() ? domain : QStringLiteral("krotri.app"));
+#else
+    return {};
+#endif
 }
 
 void CoreClient::call(const QString& method, const QVariantMap& params, Reply done)

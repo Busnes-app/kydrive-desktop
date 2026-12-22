@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/qml">
+        <file alias="kydrive.png">../packaging/icons/ky/hicolor/256x256/apps/com.kysecurity.drive.png</file>
+    </qresource>
+</RCC>

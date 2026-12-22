@@ -84,6 +84,9 @@ jobs:
       - name: Fuzz server names
         timeout-minutes: 5
         run: go test ./engine -run '^$' -fuzz '^FuzzServerNames$' -fuzztime 45s
+      # The self-hosted Ky build differs only in the names users see (core/brand).
+      - name: Ky brand build
+        run: go vet -tags ky ./... && go test -tags ky ./brand ./link ./cmd/kydrive-sync
       # Known vulnerabilities in the toolchain and dependencies the core links. The Go
       # version comes from core/go.mod, so a stale go line fails here, not after a release.
       - name: govulncheck
@@ -163,6 +166,12 @@ jobs:
       - run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure --parallel 4
+      # The self-hosted build: its names, theme, address field and icon.
+      - name: Ky brand build
+        run: |
+          cmake -B build-ky -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKY_BRAND=ky
+          cmake --build build-ky
+          ctest --test-dir build-ky --output-on-failure --parallel 4
 
   flatpak:
     if: github.event.pull_request.draft != true

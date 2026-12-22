@@ -11,7 +11,16 @@ Kirigami.ApplicationWindow {
     width: Kirigami.Units.gridUnit * 30
     height: Kirigami.Units.gridUnit * 36
     property bool addingAccount: false
+    // A phone in either orientation, or touch: one column of 44px controls, and every action on
+    // the page itself, since Phosh has no tray and an overflow menu is easy to miss.
+    readonly property bool compact: width < 450 || height < 450 || Kirigami.Settings.isMobile || Kirigami.Settings.tabletMode
     readonly property bool linked: Core.status.Linked === true
+    // Before the first link there is nothing to list or add to: the link form does it.
+    readonly property bool hasAccounts: Core.accounts.length > 0 || linked || signedOut || addingAccount
+    // The server a link goes to without asking: a revoked account's own (the core restores its
+    // link there), else the Krotri build's. Empty in the Ky build, which asks.
+    readonly property string fixedServer: Core.hostedServer === "" ? ""
+        : !addingAccount && Core.status.State === "revoked" && Core.status.Server ? Core.status.Server : Core.hostedServer
     // KyDrive stopped accepting this computer's credential: sign in again to the same account.
     readonly property bool signedOut: Core.status.State === "signed_out" && !!Core.status.Server
 
@@ -24,9 +33,17 @@ Kirigami.ApplicationWindow {
         appearanceDialog.open()
     }
 
-    Theme { id: theme }
+    // Why start at login did not change; also a notification, which a phone may not show.
+    property string autostartError: ""
+    Connections {
+        target: Autostart
+        function onFailed(message) { root.autostartError = message }
+    }
+
+    Theme { id: theme; compact: root.compact }
     // For components with their own "theme" property, where a bare "theme" would mean their own.
     readonly property QtObject ky: theme
+    readonly property int gutter: compact ? 16 : Kirigami.Units.gridUnit // a card row's side margin
     // Controls, the toolbar and dialogs draw from the window palette, not Kirigami.Theme.
     palette.window: theme.bg
     palette.windowText: theme.inkStrong
@@ -41,88 +58,143 @@ Kirigami.ApplicationWindow {
     font.family: "Space Grotesk"   // bundled; see loadBundledFonts
     font.pixelSize: theme.typeBody
 
+    Kirigami.Action {
+        id: folderAction
+        text: i18n("Open folder")
+        icon.name: "folder-symbolic"
+        visible: root.linked
+        onTriggered: Core.openFolder()
+    }
+    Kirigami.Action {
+        id: browserAction
+        text: i18n("Open in browser")
+        icon.name: "internet-services-symbolic"
+        visible: root.linked
+        onTriggered: Core.openInBrowser()
+    }
+    Kirigami.Action {
+        id: pauseAction
+        text: Core.status.Paused ? i18n("Resume") : i18n("Pause")
+        icon.name: Core.status.Paused ? "media-playback-start-symbolic" : "media-playback-pause-symbolic"
+        visible: root.linked
+        onTriggered: Core.pause(!Core.status.Paused)
+    }
+    Kirigami.Action {
+        id: unlinkAction
+        text: i18n("Unlink…")
+        icon.name: "network-disconnect-symbolic"
+        icon.color: theme.danger
+        visible: root.linked || root.signedOut
+        onTriggered: unlinkDialog.open()
+    }
+    Kirigami.Action {
+        id: loginAction
+        text: i18n("Start at login")
+        icon.name: "system-run-symbolic"
+        checkable: true
+        checked: Autostart.enabled
+        displayHint: Kirigami.DisplayHint.AlwaysHide
+        onTriggered: {
+            root.autostartError = ""
+            Autostart.setEnabled(checked)
+            checked = Qt.binding(() => Autostart.enabled)
+        }
+    }
+    Kirigami.Action {
+        id: appearanceAction
+        text: i18n("Appearance")
+        icon.name: "preferences-desktop-theme-global-symbolic"
+        displayHint: Kirigami.DisplayHint.AlwaysHide
+        onTriggered: root.showAppearance()
+    }
+    Kirigami.Action {
+        id: quitAction
+        text: i18n("Quit")
+        icon.name: "application-exit-symbolic"
+        displayHint: Kirigami.DisplayHint.AlwaysHide
+        onTriggered: Qt.quit()
+    }
+    // Every function of the app that is not a control on the page: the toolbar's actions, or
+    // the rows of the page's last card in a compact window.
+    readonly property list<QtObject> appActions: [folderAction, browserAction, pauseAction, unlinkAction, loginAction, appearanceAction, quitAction]
+
     pageStack.initialPage: Kirigami.ScrollablePage {
         id: page
         title: root.linked || root.signedOut ? Core.status.Server : i18n("Link this computer")
         background: Rectangle { color: theme.bg }
         Component.onCompleted: theme.paint(Kirigami.Theme, () => theme.bg)
-        onGlobalToolBarItemChanged: if (globalToolBarItem) theme.paint(globalToolBarItem.Kirigami.Theme, () => theme.panel)
-
-        actions: [
-            Kirigami.Action {
-                text: i18n("Open folder")
-                icon.name: "folder"
-                visible: root.linked
-                onTriggered: Core.openFolder()
-            },
-            Kirigami.Action {
-                text: i18n("Open in browser")
-                icon.name: "internet-services"
-                visible: root.linked
-                onTriggered: Core.openInBrowser()
-            },
-            Kirigami.Action {
-                text: Core.status.Paused ? i18n("Resume") : i18n("Pause")
-                icon.name: Core.status.Paused ? "media-playback-start" : "media-playback-pause"
-                visible: root.linked
-                onTriggered: Core.pause(!Core.status.Paused)
-            },
-            Kirigami.Action {
-                text: i18n("Unlink…")
-                icon.name: "network-disconnect"
-                icon.color: theme.danger
-                visible: root.linked || root.signedOut
-                onTriggered: unlinkDialog.open()
-            },
-            Kirigami.Action {
-                text: i18n("Start at login")
-                checkable: true
-                checked: Autostart.enabled
-                displayHint: Kirigami.DisplayHint.AlwaysHide
-                onTriggered: {
-                    Autostart.setEnabled(checked)
-                    checked = Qt.binding(() => Autostart.enabled)
-                }
-            },
-            Kirigami.Action {
-                text: i18n("Appearance")
-                icon.name: "preferences-desktop-theme-global"
-                displayHint: Kirigami.DisplayHint.AlwaysHide
-                onTriggered: root.showAppearance()
-            }
-        ]
 
         // ky-ui's content inset, and the column capped at 720px on a wide window.
-        readonly property int inset: Kirigami.Units.gridUnit * 2
+        readonly property int inset: root.compact ? 16 : Kirigami.Units.gridUnit * 2
         leftPadding: Math.max(inset, (width - 720) / 2)
         rightPadding: leftPadding
         topPadding: inset
         bottomPadding: inset
 
+        // An on-screen keyboard shrinks the window: keep the field being typed in, and its
+        // label, in view.
+        function revealField() {
+            const field = root.activeFocusItem
+            if (!(field instanceof KyField))
+                return
+            const top = field.mapToItem(flickable.contentItem, 0, 0).y - 40
+            const bottom = top + 40 + field.height + 12
+            if (bottom > flickable.contentY + flickable.height)
+                flickable.contentY = bottom - flickable.height
+            if (top < flickable.contentY)
+                flickable.contentY = Math.max(top, flickable.originY)
+        }
+        Connections {
+            target: root
+            function onActiveFocusItemChanged() { Qt.callLater(page.revealField) }
+        }
+        Connections {
+            target: page.flickable
+            function onHeightChanged() { Qt.callLater(page.revealField) }
+        }
+
         // The brand row: logo tile and ink wordmark, nothing under it; the page name is below.
-        titleDelegate: RowLayout {
-            spacing: Kirigami.Units.smallSpacing * 2
-            Item { implicitWidth: Kirigami.Units.smallSpacing }
-            Image {
-                source: "qrc:/qml/kydrive.png"
-                sourceSize: Qt.size(56, 56)
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
-                smooth: true
-                mipmap: true
+        // The actions sit beside it, or on the page in a compact window.
+        globalToolBarStyle: Kirigami.ApplicationHeaderStyle.None
+        header: Controls.Control {
+            Component.onCompleted: theme.paint(Kirigami.Theme, () => theme.panel)
+            leftPadding: root.compact ? 16 : Kirigami.Units.gridUnit
+            rightPadding: Kirigami.Units.smallSpacing * 2
+            implicitHeight: 48
+            background: Rectangle {
+                color: theme.panel
+                Hairline { theme: root.ky; anchors.bottom: parent.bottom }
             }
-            Controls.Label {
-                text: brandName
-                font.pixelSize: theme.typeSection
-                font.weight: Font.Bold
-                color: theme.inkStrong
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing * 2
+                Image {
+                    source: "qrc:/qml/kydrive.png"
+                    sourceSize: Qt.size(56, 56)
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    smooth: true
+                    mipmap: true
+                }
+                Controls.Label {
+                    text: brandName
+                    Layout.fillWidth: root.compact
+                    font.pixelSize: theme.typeSection
+                    font.weight: Font.Bold
+                    color: theme.inkStrong
+                }
+                Kirigami.ActionToolBar {
+                    visible: !root.compact
+                    Layout.fillWidth: true
+                    alignment: Qt.AlignRight
+                    actions: root.appActions
+                }
             }
         }
 
         ColumnLayout {
             spacing: Kirigami.Units.gridUnit * 1.5
 
-            Controls.Label { text: i18n("Accounts"); font.pixelSize: theme.typeSection; color: theme.inkStrong }
+            SectionTitle { theme: root.ky; visible: root.hasAccounts; text: i18n("Accounts") }
             Repeater {
                 model: Core.accounts
                 delegate: KyButton {
@@ -136,6 +208,7 @@ Kirigami.ApplicationWindow {
             }
             KyButton {
                 theme: root.ky
+                visible: root.hasAccounts
                 text: root.addingAccount ? i18n("Cancel adding account") : i18n("Add account")
                 enabled: !Core.linking
                 onClicked: root.addingAccount = !root.addingAccount
@@ -166,7 +239,7 @@ Kirigami.ApplicationWindow {
                                  error: theme.danger, revoked: theme.danger, signed_out: theme.danger})[parent.state] || theme.ink
                     }
                     Controls.Label {
-                        text: i18n("Status: %1", parent.state)
+                        text: i18n("Status: %1", ({signed_out: i18n("signed out")})[parent.state] || parent.state)
                         textFormat: Text.PlainText
                         font.pixelSize: theme.typeMeta
                         color: theme.ink
@@ -174,6 +247,11 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            Banner {
+                theme: root.ky
+                visible: root.autostartError !== ""
+                text: root.autostartError
+            }
             Banner {
                 theme: root.ky
                 kind: "danger"
@@ -229,9 +307,8 @@ Kirigami.ApplicationWindow {
                     color: theme.inkStrong
                     text: i18n("%1 no longer accepts this computer's sign-in. Sign in again with the same account to keep syncing your workspaces.", brandName)
                 }
-                RowLayout {
+                ButtonRow {
                     Layout.topMargin: Kirigami.Units.gridUnit
-                    spacing: Kirigami.Units.smallSpacing * 2
                     KyButton {
                         theme: root.ky
                         kind: "primary"
@@ -253,16 +330,17 @@ Kirigami.ApplicationWindow {
                 theme: root.ky
                 visible: root.addingAccount || (!root.linked && !root.signedOut)
                 // Each label sits above its full-width field.
-                FieldLabel { theme: root.ky; text: i18n("%1 address", brandName) }
+                FieldLabel { theme: root.ky; visible: server.visible; text: i18n("%1 address", brandName) }
                 KyField {
                     id: server
+                    visible: root.fixedServer === ""
                     theme: root.ky
                     Layout.fillWidth: true
                     Accessible.name: i18n("%1 address", brandName)
                     placeholderText: "https://drive.example.com"
                     enabled: !Core.linking
                 }
-                FieldLabel { theme: root.ky; text: i18n("Computer name"); Layout.topMargin: Kirigami.Units.gridUnit }
+                FieldLabel { theme: root.ky; text: i18n("Computer name"); Layout.topMargin: server.visible ? Kirigami.Units.gridUnit : 0 }
                 KyField {
                     id: deviceName
                     theme: root.ky
@@ -271,17 +349,17 @@ Kirigami.ApplicationWindow {
                     placeholderText: i18n("This computer's name")
                     enabled: !Core.linking
                 }
-                RowLayout {
+                ButtonRow {
                     Layout.topMargin: Kirigami.Units.gridUnit * 1.5
-                    spacing: Kirigami.Units.smallSpacing * 2
                     KyButton {
                         theme: root.ky
                         kind: "primary"
                         text: Core.linking ? i18n("Waiting for approval in your browser…") : i18n("Link")
-                        enabled: !Core.linking && server.text !== ""
+                        readonly property string target: root.fixedServer || server.text
+                        enabled: !Core.linking && target !== ""
                         onClicked: {
-                            if (root.addingAccount) Core.addAccount(server.text, deviceName.text)
-                            else Core.link(server.text, deviceName.text)
+                            if (root.addingAccount) Core.addAccount(target, deviceName.text)
+                            else Core.link(target, deviceName.text)
                         }
                     }
                     KyButton {
@@ -310,24 +388,31 @@ Kirigami.ApplicationWindow {
                             required property int index
                             property alias checked: box.checked
                             Layout.fillWidth: true
-                            implicitHeight: 48
+                            implicitHeight: Math.max(48, name.implicitHeight + 16)
                             Hairline { theme: root.ky; visible: index > 0 }
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: Kirigami.Units.gridUnit
-                                anchors.rightMargin: Kirigami.Units.gridUnit
+                                anchors.leftMargin: root.gutter
+                                anchors.rightMargin: root.gutter
                                 spacing: Kirigami.Units.smallSpacing * 2
-                                Controls.CheckBox {
+                                KyCheckBox {
                                     id: box
+                                    theme: root.ky
+                                    Layout.fillHeight: true
+                                    Accessible.name: modelData.Name
                                     checked: modelData.Chosen
                                 }
                                 Controls.Label {
+                                    id: name
                                     Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    verticalAlignment: Text.AlignVCenter
                                     text: modelData.Name
                                     textFormat: Text.PlainText
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                     font.pixelSize: theme.typeBody
                                     color: theme.inkStrong
+                                    TapHandler { onTapped: box.toggle() } // the whole row is the target
                                 }
                             }
                         }
@@ -335,7 +420,7 @@ Kirigami.ApplicationWindow {
                     Hairline { theme: root.ky; Layout.fillWidth: true }
                     ColumnLayout {
                         Layout.fillWidth: true
-                        Layout.margins: Kirigami.Units.gridUnit
+                        Layout.margins: root.gutter
                         spacing: Kirigami.Units.gridUnit * 0.75
                         Controls.Label {
                             Layout.fillWidth: true
@@ -344,8 +429,7 @@ Kirigami.ApplicationWindow {
                             color: theme.ink
                             text: i18n("Unchecking a workspace removes its files from this computer. Edits that never uploaded are kept in the Unsynced folder.")
                         }
-                        RowLayout {
-                            spacing: Kirigami.Units.smallSpacing * 2
+                        ButtonRow {
                             KyButton {
                                 theme: root.ky
                                 kind: "primary"
@@ -391,8 +475,8 @@ Kirigami.ApplicationWindow {
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
-                                anchors.leftMargin: Kirigami.Units.gridUnit
-                                anchors.rightMargin: Kirigami.Units.gridUnit
+                                anchors.leftMargin: root.gutter
+                                anchors.rightMargin: root.gutter
                                 spacing: 2
                                 Controls.Label {
                                     Layout.fillWidth: true
@@ -415,6 +499,57 @@ Kirigami.ApplicationWindow {
                     }
                 }
             }
+
+            // Phones: the toolbar's actions as rows.
+            ColumnLayout {
+                visible: root.compact
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing * 2
+                SectionTitle { theme: root.ky; text: i18n("App") }
+                Card {
+                    theme: root.ky
+                    padding: 0
+                    Repeater {
+                        model: root.compact ? root.appActions : []
+                        delegate: ActionRow {
+                            required property var modelData
+                            theme: root.ky
+                            action: modelData
+                            visible: modelData.visible
+                        }
+                    }
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: theme.typeMeta
+                    color: theme.ink
+                    text: i18n("%1 keeps syncing after you close this window. Open it again to come back here.", brandName)
+                }
+            }
+
+            // The suite's legal footer: the hosted service's links right above the operator line.
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                RowLayout {
+                    visible: legal.eula !== ""
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 0
+                    LegalLink { theme: root.ky; text: i18n("EULA"); url: legal.eula }
+                    Controls.Label { text: "·"; font.pixelSize: theme.typeMeta; color: theme.ink; Accessible.ignored: true }
+                    LegalLink { theme: root.ky; text: i18n("Privacy Policy"); url: legal.privacy }
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: legal.line
+                    textFormat: Text.PlainText
+                    font.pixelSize: theme.typeMeta
+                    color: theme.ink
+                }
+            }
         }
     }
 
@@ -435,6 +570,80 @@ Kirigami.ApplicationWindow {
         font.weight: Font.DemiBold
         color: theme.inkStrong
     }
+    // A group's buttons: side by side, stacked in a compact window.
+    component ButtonRow: GridLayout {
+        Layout.fillWidth: root.compact
+        columns: root.compact ? 1 : -1
+        columnSpacing: Kirigami.Units.smallSpacing * 2
+        rowSpacing: 8
+    }
+    // An action as a touch row; a checkable one says On or Off.
+    component ActionRow: Controls.AbstractButton {
+        id: row
+        required property QtObject theme
+        Layout.fillWidth: true
+        implicitHeight: 48
+        leftPadding: 16
+        rightPadding: 16
+        Accessible.role: checkable ? Accessible.CheckBox : Accessible.Button
+        Accessible.name: text
+        contentItem: RowLayout {
+            spacing: 12
+            Kirigami.Icon {
+                implicitWidth: 20
+                implicitHeight: 20
+                source: row.icon.name
+                isMask: true
+                color: row.icon.color.a > 0 ? row.icon.color : row.theme.ink
+            }
+            Controls.Label {
+                Layout.fillWidth: true
+                text: row.text
+                elide: Text.ElideRight
+                font.pixelSize: row.theme.typeBody
+                color: row.icon.color.a > 0 ? row.icon.color : row.theme.inkStrong
+            }
+            Controls.Label {
+                visible: row.checkable
+                text: row.checked ? i18n("On") : i18n("Off")
+                font.pixelSize: row.theme.typeBody
+                font.weight: row.checked ? Font.DemiBold : Font.Normal
+                color: row.checked ? row.theme.inkStrong : row.theme.ink
+            }
+        }
+        background: Rectangle {
+            radius: row.theme.radius
+            color: row.down || row.hovered ? Qt.tint(row.theme.panel, Qt.alpha(row.theme.inkStrong, 0.06)) : "transparent"
+            border.width: row.visualFocus ? 2 : 0
+            border.color: row.theme.accent
+        }
+    }
+    // A link of the legal footer.
+    component LegalLink: Controls.AbstractButton {
+        id: link
+        required property QtObject theme
+        property string url
+        implicitHeight: theme.compact ? 44 : 28
+        leftPadding: 10
+        rightPadding: 10
+        Accessible.role: Accessible.Link
+        Accessible.name: text
+        onClicked: Qt.openUrlExternally(url)
+        contentItem: Controls.Label {
+            text: link.text
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: link.theme.typeMeta
+            font.underline: true
+            color: link.theme.ink
+        }
+        background: Rectangle {
+            radius: link.theme.controlRadius
+            color: "transparent"
+            border.width: link.visualFocus ? 2 : 0
+            border.color: link.theme.accent
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+    }
     // A 1px line between rows.
     component Hairline: Rectangle {
         required property QtObject theme
@@ -446,7 +655,7 @@ Kirigami.ApplicationWindow {
     component Card: Rectangle {
         required property QtObject theme
         default property alias content: column.data
-        property int padding: Kirigami.Units.gridUnit * 1.5
+        property int padding: theme.compact ? 16 : Kirigami.Units.gridUnit * 1.5
         Layout.fillWidth: true
         implicitHeight: column.implicitHeight + 2 * padding
         color: theme.panel
@@ -466,26 +675,53 @@ Kirigami.ApplicationWindow {
         theme: root.ky
     }
 
-    Kirigami.PromptDialog {
+    KyDialog {
         id: unlinkDialog
+        theme: root.ky
         title: i18n("Unlink this computer?")
         onOpened: removeFiles.checked = false // removing files is chosen afresh each time
-        subtitle: i18n("%1 stops syncing and this computer is revoked on the server.", brandName)
-        standardButtons: Kirigami.Dialog.Cancel
-        customFooterActions: [
-            Kirigami.Action {
+        buttons: [
+            KyButton {
+                theme: root.ky
+                kind: "danger"
                 text: i18n("Unlink")
-                icon.name: "network-disconnect"
-                icon.color: theme.danger
-                onTriggered: {
+                onClicked: {
                     Core.unlink(removeFiles.checked)
                     unlinkDialog.close()
                 }
+            },
+            KyButton {
+                theme: root.ky
+                text: i18n("Cancel")
+                onClicked: unlinkDialog.close()
             }
         ]
-        Controls.CheckBox {
-            id: removeFiles
-            text: i18n("Also remove %1 files from this computer (unuploaded edits are kept in Unsynced)", brandName)
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            font.pixelSize: theme.typeBody
+            color: theme.inkStrong
+            text: i18n("%1 stops syncing and this computer is revoked on the server.", brandName)
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 12
+            spacing: Kirigami.Units.smallSpacing * 2
+            KyCheckBox {
+                id: removeFiles
+                theme: root.ky
+                Layout.minimumHeight: theme.controlHeight
+                Accessible.name: removeFilesLabel.text
+            }
+            Controls.Label {
+                id: removeFilesLabel
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                font.pixelSize: theme.typeBody
+                color: theme.inkStrong
+                text: i18n("Also remove %1 files from this computer (unuploaded edits are kept in Unsynced)", brandName)
+                TapHandler { onTapped: removeFiles.toggle() }
+            }
         }
     }
 }

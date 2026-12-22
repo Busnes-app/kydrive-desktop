@@ -43,8 +43,10 @@ Download a package from [GitHub Releases](https://github.com/Busnes-app/kydrive-
 [building guide](docs/BUILDING.md#linux-app). Linux needs a working Secret
 Service keyring; macOS uses Keychain and Windows uses Credential Manager.
 
-- **Linux:** `flatpak install --user KyDrive-linux.flatpak`; the KDE runtime comes from Flathub.
-  The bundle does not update itself: install the next release's bundle the same way.
+- **Linux (desktop and phone):** `flatpak install --user KyDrive-linux.flatpak`; the KDE runtime comes from Flathub.
+  The bundle does not update itself: install the next release's bundle the same way. Krotri Drive
+  for Linux links to `drive.krotri.app`; for your own server build the KyDrive variant
+  ([Linux app](docs/BUILDING.md#linux-app)).
 - **macOS 13+:** unzip `KyDrive-macos.zip`, move `KyDrive.app` to Applications and open it. A
   release that ships `KyDrive-macos-unsigned.zip` instead is not Developer ID signed: macOS
   blocks the first launch until you choose **Open Anyway** in System Settings → Privacy & Security.

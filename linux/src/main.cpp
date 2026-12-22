@@ -8,8 +8,14 @@
 #include <KLocalizedString>
 #include <KStatusNotifierItem>
 
+#ifdef HAVE_BREEZE_ICONS
+#include <BreezeIcons>
+#endif
+
 #include <QAction>
 #include <QApplication>
+#include <QDBusConnection>
+#include <QDBusInterface>
 #include <QFileInfo>
 #include <QIcon>
 #include <QMenu>
@@ -17,6 +23,14 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QSettings>
+
+// Whether a tray shows our icon. Phosh and stock GNOME have none.
+static bool trayHost()
+{
+    QDBusInterface watcher(QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("/StatusNotifierWatcher"),
+                           QStringLiteral("org.kde.StatusNotifierWatcher"));
+    return watcher.isValid() && watcher.property("IsStatusNotifierHostRegistered").toBool();
+}
 
 int main(int argc, char* argv[])
 {
@@ -27,6 +41,9 @@ int main(int argc, char* argv[])
     app.setOrganizationDomain(QStringLiteral("kysecurity.com"));
     app.setDesktopFileName(QStringLiteral("com.kysecurity.drive"));
     app.setQuitOnLastWindowClosed(false);
+#ifdef HAVE_BREEZE_ICONS
+    BreezeIcons::initIcons();
+#endif
     QIcon::setFallbackThemeName(QStringLiteral("breeze"));
     app.setWindowIcon(QIcon::fromTheme(QStringLiteral("com.kysecurity.drive")));
     KLocalizedString::setApplicationDomain("kydrive-desktop");
@@ -38,6 +55,7 @@ int main(int argc, char* argv[])
     KLocalization::setupLocalizedContext(&engine);
     engine.rootContext()->setContextProperty(QStringLiteral("Core"), &core);
     engine.rootContext()->setContextProperty(QStringLiteral("brandName"), QStringLiteral(KY_BRAND_NAME));
+    engine.rootContext()->setContextProperty(QStringLiteral("legal"), legalFooter());
     QSettings settings;
     Appearance appearance(&settings);
     engine.rootContext()->setContextProperty(QStringLiteral("Appearance"), &appearance);
@@ -81,13 +99,20 @@ int main(int argc, char* argv[])
     QObject::connect(&autostart, &Autostart::failed, &tray, [&](const QString& message) {
         tray.showMessage(QStringLiteral(KY_BRAND_NAME), message.toHtmlEscaped(), QStringLiteral("dialog-warning"));
     });
-    // Launching the app again shows the running one's window.
-    QObject::connect(&service, &KDBusService::activateRequested, window, [window] {
+    const auto show = [window] {
         window->show();
         window->raise();
         window->requestActivate();
+    };
+    // Launching the app again shows the running one's window; closing it only hides it.
+    QObject::connect(&service, &KDBusService::activateRequested, window, [show](const QStringList& args) {
+        if (!args.contains(Autostart::backgroundArg()))
+            show();
     });
-    // Start in the tray once linked; show the window to link.
+    // Without a tray the window is the only way in, whatever the core answers. Otherwise start
+    // in the tray once linked; show the window to link.
+    if (!Autostart::startsHidden(app.arguments(), trayHost()))
+        show();
     QObject::connect(&core, &CoreClient::statusChanged, window, [&] {
         if (!core.status().value(QStringLiteral("Linked")).toBool())
             window->show();
