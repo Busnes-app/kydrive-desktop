@@ -13,7 +13,7 @@ package engine
 //     by the server's version, unless the head went back (a server restored from an earlier
 //     state) and has not confirmed the copy since;
 //   - lost access: both lists of the pass leave the workspace out, the workspace itself refuses
-//     (KyDrive's own JSON 403/404), the server confirms this computer's recorded account, and
+//     (KyDrive's own 403), the server confirms this computer's recorded account, and
 //     LostAfter plus the spread has been counted, with the head not gone back.
 func mayDelete(f deleteFacts) bool {
 	switch f.Cause {
@@ -72,7 +72,7 @@ type probeAnswer int
 const (
 	probeNotAsked probeAnswer = iota
 	probeOK                   // KyDrive answered: the feed, or a snapshot page
-	probeRefused              // KyDrive's own JSON 403/404
+	probeRefused              // KyDrive's own 403 (api.Error.WorkspaceDenied)
 	probeOther                // anything else: a timeout, a 5xx, a proxy's page, a plain 410
 	probeCount
 )

@@ -224,11 +224,20 @@ func TestWrongListEveryTenMinutes(t *testing.T) {
 	}
 }
 
-// Only KyDrive's own refusal removes: a 5xx or a proxy's 404 keeps files and mark.
+// Only KyDrive's own refusal removes: a 5xx, a proxy's 404 or a gateway's JSON 403 or 404 keeps
+// files and mark, though the lists leave the workspace out and the account is confirmed.
 func TestOnlyTheWorkspacesRefusalRemoves(t *testing.T) {
 	for name, answer := range map[string]func(http.ResponseWriter){
 		"5xx":         func(w http.ResponseWriter) { reply(w, 502, map[string]string{"error": "bad gateway"}) },
 		"foreign 404": func(w http.ResponseWriter) { http.Error(w, "404 page not found", 404) },
+		"gateway's JSON 403": func(w http.ResponseWriter) {
+			reply(w, 403, map[string]string{"error": "Forbidden", "code": "forbidden"})
+		},
+		"gateway's JSON 404": func(w http.ResponseWriter) {
+			reply(w, 404, map[string]string{"error": "no route matched"})
+		},
+		"JSON 404 Not found":  func(w http.ResponseWriter) { reply(w, 404, map[string]string{"error": "Not found"}) },
+		"the text with a 404": func(w http.ResponseWriter) { reply(w, 404, map[string]string{"error": "Document access denied"}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(t)
