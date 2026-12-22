@@ -262,7 +262,7 @@ func TestCarryoverLocalTraversalStopsOnCancellation(t *testing.T) {
 	if _, err := v.e.scan(ws[0]); !errors.Is(err, context.Canceled) {
 		t.Fatalf("scan %v", err)
 	}
-	if err := v.e.evict(ws[0], ""); !errors.Is(err, context.Canceled) {
+	if err := v.e.evict(ws[0], "", deleteFacts{Cause: causeUnchoose}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("evict %v", err)
 	}
 	if !v.exists("a.txt") || !v.exists("sub/b.txt") {
@@ -334,6 +334,7 @@ func TestCarryoverLegacyStateMigrationPreservesRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldSchema := strings.Replace(schema, "local_ctime INTEGER NOT NULL DEFAULT 0, ", "", 1)
+	oldSchema = strings.Replace(oldSchema, "head_back INTEGER NOT NULL DEFAULT 0, ", "", 1)
 	oldSchema = strings.Replace(oldSchema, "id TEXT NOT NULL, workspace TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY(workspace,id)", "id TEXT PRIMARY KEY, workspace TEXT NOT NULL, file TEXT NOT NULL", 1)
 	if _, err := db.Exec(oldSchema); err != nil {
 		t.Fatal(err)
@@ -352,7 +353,7 @@ func TestCarryoverLegacyStateMigrationPreservesRetries(t *testing.T) {
 	}
 	defer upgraded.Close()
 	it, err := upgraded.Item("same-id")
-	if err != nil || it == nil || it.LocalCtime != 0 || it.Digest != "digest" {
+	if err != nil || it == nil || it.LocalCtime != 0 || it.HeadBack || it.Digest != "digest" {
 		t.Fatalf("legacy item %+v %v", it, err)
 	}
 	if _, err := upgraded.AddRetry("destination", api.File{ID: "same-id", Workspace: "destination", Name: "new.txt"}); err != nil {

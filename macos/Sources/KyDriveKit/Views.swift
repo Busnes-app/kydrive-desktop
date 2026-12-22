@@ -109,6 +109,9 @@ public struct MenuContent: View {
         ForEach((model.status.workspaces ?? []).filter { $0.heldDeletes > 0 }) { w in
             HeldDeletesBanner(workspace: w, model: model, fill: true)
         }
+        ForEach((model.status.workspaces ?? []).filter { $0.accessCheck }) { w in
+            AccessCheckBanner(workspace: w, fill: true)
+        }
 
         KySection(Text("Workspaces on this computer")) {
             Card {
@@ -380,6 +383,21 @@ struct HeldDeletesBanner: View {
             Button("Restore them") { Task { await model.confirmDeletes(workspace: workspace.id, allow: false) } }
                 .buttonStyle(KyButtonStyle())
         }
+    }
+}
+
+// A workspace suspected lost: paused, its files kept, so it is never taken for a synced one.
+struct AccessCheckBanner: View {
+    let workspace: WorkspaceStatus
+    var fill = false
+    var body: some View {
+        Banner(danger: false, verbatim: AccessCheckBanner.text(workspace), fill: fill) { EmptyView() }
+    }
+
+    static func text(_ w: WorkspaceStatus) -> String {
+        let pending = w.unuploaded == 1 ? " 1 file added or edited here has not uploaded."
+            : w.unuploaded > 1 ? " " + String(w.unuploaded) + " files added or edited here have not uploaded." : ""
+        return "Access to " + w.name + " is being checked; syncing is paused and its files are kept." + pending
     }
 }
 

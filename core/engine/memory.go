@@ -8,16 +8,41 @@ import (
 
 // Memory is what the daemon keeps between passes: when each retry may run again (doubling
 // from a pass to 30 minutes, so a failing 2 GB download is not fetched every 45 s) and which
-// upload failures were announced. A nil Memory retries every pass and announces every time.
+// upload failures were announced, and when a lost-access count last ran. A nil Memory retries
+// every pass, announces every time and counts nothing.
 type Memory struct {
-	mu     sync.Mutex
-	next   map[string]time.Time
-	wait   map[string]time.Duration
-	warned map[string]bool
+	mu      sync.Mutex
+	next    map[string]time.Time
+	wait    map[string]time.Duration
+	warned  map[string]bool
+	counted map[string]time.Duration // workspace -> monotonic time of its last lost-access count
 }
 
 func NewMemory() *Memory {
-	return &Memory{next: map[string]time.Time{}, wait: map[string]time.Duration{}, warned: map[string]bool{}}
+	return &Memory{next: map[string]time.Time{}, wait: map[string]time.Duration{}, warned: map[string]bool{}, counted: map[string]time.Duration{}}
+}
+
+// since records now as workspace's last count and returns the time since the previous one;
+// ok is false when this process has not counted it before.
+func (m *Memory) since(workspace string, now time.Duration) (d time.Duration, ok bool) {
+	if m == nil {
+		return 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	last, ok := m.counted[workspace]
+	m.counted[workspace] = now
+	return now - last, ok
+}
+
+// uncount forgets workspace's last count, so a later suspicion starts its own.
+func (m *Memory) uncount(workspace string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.counted, workspace)
 }
 
 func (m *Memory) due(workspace, id string) bool {

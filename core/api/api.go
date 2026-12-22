@@ -91,6 +91,23 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("server answered %d: %s", e.Status, e.Code) }
 
+// cursorExpired is the server's own answer to a change cursor older than it keeps.
+const cursorExpired = "Change cursor expired; take a new snapshot"
+
+// CursorExpired reports KyDrive's own JSON answer for an expired change cursor; a 410 from
+// anything else (a proxy's page, another error) is not one.
+func (e *Error) CursorExpired() bool { return e.Status == 410 && e.Code == cursorExpired }
+
+// workspaceDenied is the server's own answer, with a 403, for a workspace this device may not
+// read or that is gone. It is the same in every release with a change feed (0.4.3 on) and has
+// no code of its own, so the text decides; a server that changed it would never settle lost
+// access here.
+const workspaceDenied = "Document access denied"
+
+// WorkspaceDenied reports KyDrive's own refusal of a workspace. The server never answers its
+// feed or snapshot 404, and a gateway may send JSON errors too, so nothing else is one.
+func (e *Error) WorkspaceDenied() bool { return e.Status == 403 && e.Code == workspaceDenied }
+
 // Revoked reports that this device was revoked; Wipe then says whether to remove its files.
 func (e *Error) Revoked() bool { return e.Status == 401 && e.Code == "device_revoked" }
 
