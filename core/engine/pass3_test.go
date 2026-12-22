@@ -70,6 +70,8 @@ func TestStuckLostAccessDoesNotStopOthers(t *testing.T) {
 	readOnly(t, v.path("ro"))
 	v.r.DropAccess(t, v.ws)
 	v.r.Put(t, zed, "z.txt", []byte("z"))
+	v.sync() // suspected only
+	v.later(LostAfter)
 	if err := v.e.Sync(context.Background()); err == nil {
 		t.Fatal("a stuck evict passed as success")
 	}

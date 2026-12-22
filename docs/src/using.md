@@ -18,7 +18,7 @@ A stale edit becomes a conflict copy alongside the server version. Inspect both 
 
 ## Pause and workspace choices
 
-Pause suspends synchronization; it does not upload outstanding edits. Changing workspace selection or losing access can remove synced copies. Edits that never uploaded are preserved under `~/KyDrive/Unsynced/`; inspect that folder after such a change.
+Pause suspends synchronization; it does not upload outstanding edits. Changing workspace selection or losing access can remove synced copies. When the server stops listing a workspace, syncing for it pauses and its files stay; only if it is still missing 15 minutes later are its synced copies removed. If it comes back first, syncing simply resumes. A revoke from the server acts at once. Edits that never uploaded are preserved under `~/KyDrive/Unsynced/`; inspect that folder after such a change.
 
 ## Unlink or revoke
 

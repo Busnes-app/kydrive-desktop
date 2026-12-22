@@ -152,6 +152,10 @@ func (d *DB) DropWorkspace(id string) error {
 			return err
 		}
 	}
+	// A suspicion of lost access goes with the binding: a later choice starts afresh.
+	if _, err := d.db.Exec(`DELETE FROM config WHERE key=?`, lostKey(id)); err != nil {
+		return err
+	}
 	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
 	return err
 }

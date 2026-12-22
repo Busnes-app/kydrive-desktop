@@ -410,6 +410,11 @@ func TestLostAccessKeepsUnsynced(t *testing.T) {
 	v.write("edited.txt", "my edit")
 	v.write("a/new.txt", "new work")
 	v.r.DropAccess(t, v.ws)
+	v.sync() // suspected: nothing goes yet
+	if !v.exists("edited.txt") {
+		t.Fatal("removed at the first sign")
+	}
+	v.later(LostAfter)
 	v.sync()
 	if v.exists("") {
 		t.Fatalf("workspace folder still here: %v", tree(t, v.path("")))

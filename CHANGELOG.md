@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A workspace the server stops listing is no longer removed at once. The core first asks for the list again; if the workspace is still missing, syncing for it pauses and every file stays. Only if it is still missing 15 minutes later are its synced copies removed (edits that never uploaded still go to `Unsynced/`). If it is listed again first, syncing resumes. The same applies to the server refusing a workspace's changes. The pause survives a restart. A revoke from the server, with or without wipe, still acts at once. No account, key or configuration change; the state database gains a `lost_since:<workspace>` entry while a workspace is paused.
+
 ## 0.7.3 — 2026-12-21
 
 - First release since 0.6.0; it also ships every change listed under 0.6.1 to 0.7.2, which were not released on their own. Upgrading from 0.6.0 keeps `~/KyDrive`, the link and Start at login: the app now shows as Krotri Drive, and the existing link migrates to the new account storage once the server confirms its identity, so leave it connected for one successful sync. The updated shell replaces a running 0.6.0 core; if it says an older KyDrive is still running, log out and back in once. Flatpak bundles do not update themselves: install the new `KyDrive-linux.flatpak` the same way as before.

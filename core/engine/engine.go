@@ -17,7 +17,9 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -244,6 +246,8 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 	if err != nil {
 		return err
 	}
+	// One second list per pass confirms every workspace the first one, or a refusal, said is gone.
+	again := sync.OnceValues(func() ([]api.Workspace, error) { return e.API.Workspaces(ctx) })
 	var failed error
 	for _, w := range ws {
 		if err := e.canceled(); err != nil {
@@ -252,7 +256,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
 		if i < 0 {
 			// A file that cannot go yet keeps the binding for the next pass, not the others.
-			if err := e.lose(w); err != nil {
+			if err := e.suspect(w, again, false); err != nil {
 				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
 			}
 			continue
@@ -283,12 +287,16 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		err := e.pull(ctx, w, list[i].Head)
 		// Only KyDrive's own answer (a JSON error) means lost access; a proxy's page does not.
 		if ae := (*api.Error)(nil); errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) && ae.Code != "" {
-			if err := e.lose(w); err != nil {
+			if err := e.suspect(w, again, true); err != nil {
 				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
 			}
 			continue
 		}
 		if err != nil {
+			return err
+		}
+		// Only a pull that succeeds ends a suspicion: a list alone may still disagree with itself.
+		if err := e.regained(w); err != nil {
 			return err
 		}
 		if !local {
@@ -476,6 +484,60 @@ func (e *Engine) ResumeWipe() error {
 	}
 	e.warn("This computer's synced files were removed; unuploaded edits are in %s", Unsynced)
 	return e.DB.Set(wipeKey, "")
+}
+
+// LostAfter is how long a workspace must stay missing from the server's list before its
+// synced copies are removed. Until then it is only suspected lost: it does not sync, and every
+// file stays where it is. A refusal (KyDrive's own 403/404) counts only while a second list
+// also leaves the workspace out. A revoke, with or without wipe, acts at once (fail).
+const LostAfter = 15 * time.Minute
+
+// lostKey records, in config, when workspace id was first found missing from a confirming
+// list (Unix seconds). It survives a restart, and goes with the binding (DropWorkspace).
+func lostKey(id string) string { return "lost_since:" + id }
+
+// suspect handles a sign that access to w is gone: the pass's list left it out, or the server
+// refused its feed. A second list must leave it out too; the first time it does, the moment is
+// recorded and the workspace pauses. Only LostAfter later, still left out, is it lost.
+func (e *Engine) suspect(w Workspace, again func() ([]api.Workspace, error), refused bool) error {
+	list, err := again()
+	if err != nil {
+		return err // nothing is decided without a second answer
+	}
+	if slices.ContainsFunc(list, func(s api.Workspace) bool { return s.ID == w.ID }) {
+		// Listed again: not lost, and it syncs next pass. A refusal of a listed workspace is
+		// reported, so a pause that lasts is seen.
+		if refused {
+			return errors.New("the server refused this workspace but still lists it; syncing it waits for the next pass")
+		}
+		return nil
+	}
+	now := e.Now().Unix()
+	since, err := strconv.ParseInt(e.DB.Get(lostKey(w.ID)), 10, 64)
+	if err != nil || since <= 0 || since > now {
+		// First seen now (an unreadable or future mark starts over: the clock moved back).
+		if err := e.DB.Set(lostKey(w.ID), strconv.FormatInt(now, 10)); err != nil {
+			return err
+		}
+		e.warn("%s is no longer listed by the server. Its syncing is paused and its files are kept; if it is still missing in %d minutes, its synced copies are removed", w.Name, int(LostAfter/time.Minute))
+		return nil
+	}
+	if now-since < int64(LostAfter/time.Second) {
+		return nil
+	}
+	return e.lose(w)
+}
+
+// regained clears the mark of a workspace whose feed was read again.
+func (e *Engine) regained(w Workspace) error {
+	if e.DB.Get(lostKey(w.ID)) == "" {
+		return nil
+	}
+	if err := e.DB.Set(lostKey(w.ID), ""); err != nil {
+		return err
+	}
+	e.warn("%s is listed by the server again; syncing resumed", w.Name)
+	return nil
 }
 
 func (e *Engine) lose(w Workspace) error {
