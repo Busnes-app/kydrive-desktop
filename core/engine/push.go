@@ -31,10 +31,13 @@ func (n entry) dir() bool { return n.fi.IsDir() }
 
 // scan lists the workspace folder's folders and regular files, parents first, skipping
 // ignored names and symlinks.
-func (e *Engine) scan(w Workspace) ([]entry, error) {
+func (e *Engine) scan(w Workspace) ([]entry, error) { return e.scanUnder(w, e.dir(w)) }
+
+// scanUnder is scan for the folder top of the workspace; top itself is not listed.
+func (e *Engine) scanUnder(w Workspace, top string) ([]entry, error) {
 	root := e.dir(w)
 	var out []entry
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
 		if err := e.canceled(); err != nil {
 			return err
 		}
@@ -44,7 +47,7 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		if err != nil {
 			return err
 		}
-		if p == root {
+		if p == top {
 			return nil
 		}
 		if ignored(d.Name()) || !(d.IsDir() || d.Type().IsRegular()) {
@@ -394,6 +397,9 @@ func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
 		return err
 	}
 	m.Path, m.Parent, m.Name = n.rel, pid, name
+	if m.Kind == "file" {
+		e.sameCopy(&m, n) // the rename gave it a new change time; an edit is left for the next pass
+	}
 	return e.DB.PutItem(m)
 }
 
@@ -501,7 +507,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	// must not dilute them below the threshold.
 	if !w.AllowDeletes && (folderGone || w.Deletes > 0 || (count > 20 && count*2 > total)) {
 		if w.Deletes != count {
-			e.warn("%d items were deleted from %s on this computer. Confirm to delete them from %s too", count, w.Name, brand.Name)
+			e.warn("%d items were deleted from %s on this "+brand.Device+". Confirm to delete them from %s too", count, w.Name, brand.Name)
 		}
 		w.Deletes = count
 		return e.DB.PutWorkspace(w)

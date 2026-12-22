@@ -63,7 +63,11 @@ signed() {
 
 [ "\$(stat -c %a "$W/run/kydrive/sync.sock")" = 600 ] && ok "socket is 0600" || bad "socket mode \$(stat -c %a "$W/run/kydrive/sync.sock")"
 [ "\$(stat -c %a "$W/run/kydrive")" = 700 ] && ok "socket dir is 0700" || bad "socket dir mode"
-ctl Link '{"Server":"$BASE","Name":"smoke laptop"}' >/dev/null && ok "Link via the approve page" || bad "Link"
+for host in krotri.app drive.krotri.app. https://DRIVE.krotri.app:443; do
+  said=\$(ctl Link "{\"Server\":\"\$host\",\"SelfHosted\":true}" 2>&1)
+  grep -q 'use Krotri Account instead' <<<"\$said" && ok "typed \$host is refused" || bad "typed \$host was not refused"
+done
+ctl Link '{"Server":"$BASE","Name":"smoke laptop","SelfHosted":true}' >/dev/null && ok "Link via the approve page" || bad "Link"
 ITEM=\$(secret-tool lookup service KyDrive username "$ACCOUNT_KEY" 2>/dev/null || :)
 TOKEN=\${ITEM%% *} KEY=\${ITEM#* }
 case "\$TOKEN" in kyd_*) ok "token is in the Secret Service keyring";; *) bad "keyring lookup failed";; esac
@@ -77,6 +81,14 @@ waitfor '[ -f "$HOME/KyDrive/Docs/hello.txt" ]' && ok "hello.txt downloaded" || 
 [ "\$(stat -c %a "$HOME/KyDrive")" = 700 ] && ok "sync root is 0700" || bad "sync root mode"
 printf 'from the laptop' >"$HOME/KyDrive/Docs/local.txt"
 waitfor 'curl -s -b "$W/cookies" "$BASE/api/drive/workspaces/$WS/snapshot" | grep -q local.txt' && ok "fsnotify upload of local.txt" || bad "upload after local write"
+# The file browser's calls, on the real tree and server.
+snapshot() { curl -s -b "$W/cookies" "$BASE/api/drive/workspaces/$WS/snapshot"; }
+waitfor 'ctl Files "{\"Workspace\":\"$WS\"}" | grep -c "\"State\": \"synced\"" | grep -qx 2' && ok "Files lists both as synced" || bad "Files: \$(ctl Files '{"Workspace":"$WS"}')"
+printf 'added' >"$W/added.txt"
+ctl AddFile '{"Workspace":"$WS","Path":"","Source":"$W/added.txt"}' >/dev/null && waitfor 'snapshot | grep -q added.txt' && ok "AddFile uploads" || bad "AddFile"
+waitfor 'ctl MoveFile "{\"Workspace\":\"$WS\",\"Path\":\"added.txt\",\"To\":\"renamed.txt\"}" >/dev/null 2>&1' && waitfor 'snapshot | grep -q renamed.txt' && ok "MoveFile renames on the server" || bad "MoveFile"
+waitfor 'ctl DeleteFile "{\"Workspace\":\"$WS\",\"Path\":\"renamed.txt\"}" >/dev/null 2>&1' && waitfor '! snapshot | grep -q renamed.txt' && [ ! -e "$HOME/KyDrive/Docs/renamed.txt" ] && ok "DeleteFile deletes on the server" || bad "DeleteFile"
+waitfor 'ctl Status | grep -q "\"State\": \"idle\""' || :
 if grep -rlaF -e "\$TOKEN" -e "\$KEY" "$W/home" "$W/run" "$W/sync.log" 2>/dev/null; then bad "credential found on disk"; else ok "token and key in no file under HOME, runtime dir or log"; fi
 ctl Status | grep -q '"State": "idle"' && ok "Status idle" || bad "Status: \$(ctl Status)"
 DEV=\$(curl -s -b "$W/cookies" "$BASE/api/devices" | jq -r '.[0].id')

@@ -7,6 +7,7 @@ package engine
 //
 // Yes, and only for:
 //   - an unchoose: the user's own choice;
+//   - a delete in the app's file browser, unless the head went back as below;
 //   - a wipe this computer recorded (the server revoked it with wipe, or the user unlinked it
 //     removing files);
 //   - a move, a removal in the feed, an item missing from a snapshot, or a synced copy replaced
@@ -21,7 +22,7 @@ func mayDelete(f deleteFacts) bool {
 		return true
 	case causeWipe:
 		return f.Wipe
-	case causeMoved, causeFeed, causeSnapshot, causeReplaced:
+	case causeMoved, causeFeed, causeSnapshot, causeReplaced, causeDeleted:
 		return !f.HeadBack
 	case causeLost:
 		return f.First == listAbsent && f.Second == listAbsent && f.Probe == probeRefused &&
@@ -52,6 +53,7 @@ const (
 	causeSnapshot                    // a snapshot no longer has the item
 	causeLost                        // access to the workspace is gone
 	causeReplaced                    // the server has another version of the synced copy
+	causeDeleted                     // the user deleted it here; the next push trashes it on the server
 	causeCount
 )
 

@@ -313,7 +313,7 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 		d.backoff = min(max(2*d.backoff, pollEvery), 30*time.Minute)
 		d.retryAt = time.Now().Add(d.backoff)
 		if !retried {
-			msg := brand.Name + " refused this computer's credentials; syncing stopped until you sign in again"
+			msg := brand.Name + " refused this " + brand.Device + "'s credentials; syncing stopped until you sign in again"
 			if errors.Is(err, api.ErrPinChanged) {
 				msg = api.ErrPinChanged.Error()
 			} else if errors.Is(err, errKeyringUnavailable) {
@@ -400,7 +400,7 @@ type sessionPins struct {
 	token string
 }
 
-var errSessionEnded = errors.New("this computer's " + brand.Name + " session has ended")
+var errSessionEnded = errors.New("this " + brand.Device + "'s " + brand.Name + " session has ended")
 
 func (s *sessionPins) Current() (api.Pin, error) {
 	s.d.mu.Lock()

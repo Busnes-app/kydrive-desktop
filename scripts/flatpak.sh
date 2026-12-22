@@ -16,8 +16,8 @@ ky)
   # The same manifest with the Ky switches; it sits beside the original for its relative paths.
   ky=$dir/.com.kysecurity.drive.ky.yml
   trap 'rm -f "$ky"' EXIT
-  sed -e 's/-DKY_BRAND=krotri/-DKY_BRAND=ky/' -e 's/go build -trimpath/go build -tags=ky -trimpath/' "$manifest" >"$ky"
-  if ! grep -q -- '-DKY_BRAND=ky' "$ky" || ! grep -q 'build -tags=ky' "$ky"; then echo "the manifest changed: no Ky switches" >&2; exit 1; fi
+  sed -e 's/-DKY_BRAND=krotri/-DKY_BRAND=ky/' -e 's/go build -tags=httpsonly /go build -tags=ky,httpsonly /' "$manifest" >"$ky"
+  if ! grep -q -- '-DKY_BRAND=ky' "$ky" || ! grep -q 'build -tags=ky,httpsonly ' "$ky"; then echo "the manifest changed: no Ky switches" >&2; exit 1; fi
   manifest=$ky
   ;;
 *) echo "KY_BRAND must be krotri or ky, not '$brand'" >&2; exit 2 ;;

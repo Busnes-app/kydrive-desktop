@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 // all matches every value of a field in a mayDeleteYes row.
@@ -36,6 +37,7 @@ var mayDeleteYes = []struct {
 	{int(causeFeed), all, all, all, all, all, 0, all},
 	{int(causeSnapshot), all, all, all, all, all, 0, all},
 	{int(causeReplaced), all, all, all, all, all, 0, all},
+	{int(causeDeleted), all, all, all, all, all, 0, all},
 	{int(causeLost), int(listAbsent), int(listAbsent), int(probeRefused), int(identitySame), 1, 0, all},
 }
 
@@ -83,9 +85,9 @@ func TestMayDeleteTable(t *testing.T) {
 			}
 		}
 	}
-	// 7 causes x 4 x 4 x 4 x 3 x 2 x 2 x 2; of them, lost access is yes in exactly two (wipe
+	// 8 causes x 4 x 4 x 4 x 3 x 2 x 2 x 2; of them, lost access is yes in exactly two (wipe
 	// either way).
-	if n != 10752 || yes != 1536+768+4*768+2 {
+	if n != 12288 || yes != 1536+768+5*768+2 {
 		t.Fatalf("%d combinations, %d yes", n, yes)
 	}
 	if mayDelete(deleteFacts{Cause: causeCount}) || mayDelete(deleteFacts{Cause: -1}) {
@@ -250,7 +252,7 @@ func TestNoConfirmedAccountRemovesNothing(t *testing.T) {
 	v.sync()
 	var shown bool
 	for end := v.mono + LostAfter + 2*lostSpread + 6*poll; v.mono < end; {
-		if err := v.pass(poll); err != nil && strings.Contains(err.Error(), "could not confirm this computer's account") {
+		if err := v.pass(poll); err != nil && strings.Contains(err.Error(), "could not confirm this "+brand.Device+"'s account") {
 			shown = true
 		}
 	}
@@ -274,7 +276,7 @@ func TestOldAccountLearnsItsIdentityFirst(t *testing.T) {
 	v.sync()
 	for end := v.mono + LostAfter + 2*lostSpread + 6*poll; ; {
 		err := v.pass(poll)
-		if err != nil && strings.Contains(err.Error(), "has not confirmed this computer's account before") {
+		if err != nil && strings.Contains(err.Error(), "has not confirmed this "+brand.Device+"'s account before") {
 			break
 		}
 		if v.mono >= end || !v.exists("a.txt") {

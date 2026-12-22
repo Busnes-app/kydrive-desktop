@@ -27,6 +27,9 @@ type Workspace struct {
 	Kind string `json:"kind"`
 	Role string `json:"role"`
 	Head int64  `json:"head"`
+	// Vault is set for an encrypted workspace. This client has no vault support: its files
+	// can be read only in the browser.
+	Vault string `json:"vault"`
 }
 
 type Folder struct {
@@ -243,7 +246,7 @@ func (c *Client) DeviceAccount(ctx context.Context) (Account, error) {
 		c.Pins.learn(res, out.IdentityKey, out.IdentityKeyHybrid, out.IdentityKeyHybridSig)
 	}
 	if (out.UserID == "" && out.Sub == "") || out.User == "" {
-		return out.Account, errors.New(brand.Name + " did not confirm this computer's account identity")
+		return out.Account, errors.New(brand.Name + " did not confirm this " + brand.Device + "'s account identity")
 	}
 	if err := validateAccount(out.Account); err != nil {
 		return out.Account, err

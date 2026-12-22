@@ -29,8 +29,8 @@ import (
 )
 
 var (
-	ErrRevoked   = errors.New("this computer's link was revoked")
-	ErrSignedOut = errors.New(brand.Name + " no longer accepts this computer's credentials")
+	ErrRevoked   = errors.New("this " + brand.Device + "'s link was revoked")
+	ErrSignedOut = errors.New(brand.Name + " no longer accepts this " + brand.Device + "'s credentials")
 )
 
 // Unsynced is the folder under the root that keeps edits the server never received.
@@ -258,6 +258,11 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			return err
 		}
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
+		if i >= 0 {
+			if err := e.DB.setReader(w.ID, list[i].Role == "reader"); err != nil {
+				return err
+			}
+		}
 		if _, marked := e.DB.lostMark(w.ID); i < 0 || marked {
 			// Left out of the list, or suspected lost: access is checked before anything syncs.
 			// A file that cannot go yet keeps the binding for the next pass, not the others.
@@ -450,7 +455,7 @@ func (e *Engine) fail(err error) error {
 			return errors.Join(ErrRevoked, werr)
 		}
 	} else {
-		e.warn("This computer was revoked; syncing stopped and files were kept")
+		e.warn("This " + brand.Device + " was revoked; syncing stopped and files were kept")
 	}
 	return ErrRevoked
 }
@@ -499,7 +504,7 @@ func (e *Engine) ResumeWipe() error {
 	if err := e.Wipe(); err != nil {
 		return err
 	}
-	e.warn("This computer's synced files were removed; unuploaded edits are in %s", Unsynced)
+	e.warn("This "+brand.Device+"'s synced files were removed; unuploaded edits are in %s", Unsynced)
 	return e.DB.Set(wipeKey, "")
 }
 
@@ -693,7 +698,7 @@ func answerOf(err error) probeAnswer {
 	return probeOther
 }
 
-var errOtherAccount = errors.New(brand.Name + " named a different account than this computer's; its files are kept")
+var errOtherAccount = errors.New(brand.Name + " named a different account than this " + brand.Device + "'s; its files are kept")
 
 // identity asks the server which account this computer is signed in as and compares it with
 // the recorded one: the hosted issuer, sub and org, or (none recorded) the local user ID.
@@ -701,7 +706,7 @@ var errOtherAccount = errors.New(brand.Name + " named a different account than t
 func (e *Engine) identity(ctx context.Context) (identity, error) {
 	a, err := e.API.DeviceAccount(ctx)
 	if err != nil {
-		return identityUnknown, fmt.Errorf("%s could not confirm this computer's account, so its files are kept: %w", brand.Name, err)
+		return identityUnknown, fmt.Errorf("%s could not confirm this "+brand.Device+"'s account, so its files are kept: %w", brand.Name, err)
 	}
 	issuer, uid := e.DB.Get("issuer"), e.DB.Get("user_id")
 	switch {
@@ -730,7 +735,7 @@ func (e *Engine) identity(ctx context.Context) (identity, error) {
 	if err := e.DB.SetConfig(learn); err != nil {
 		return identityUnknown, err
 	}
-	return identityUnknown, errors.New(brand.Name + " has not confirmed this computer's account before; its files are kept until it does")
+	return identityUnknown, errors.New(brand.Name + " has not confirmed this " + brand.Device + "'s account before; its files are kept until it does")
 }
 
 // unuploaded counts files added or edited here since the last sync, for the status.
@@ -778,9 +783,18 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 			return err
 		}
 	}
+	if err := e.clear(w, top, f); err != nil {
+		return err
+	}
+	return e.DB.DropTree(w.ID, rel)
+}
+
+// clear is evict's work on disk: every file below top goes as evictFile decides, then the
+// folders left empty.
+func (e *Engine) clear(w Workspace, top string, f deleteFacts) error {
 	var dirs []string
 	var failed error
-	err = filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
 		if err := e.canceled(); err != nil {
 			return err
 		}
@@ -809,10 +823,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		}
 		os.Remove(d)
 	}
-	if err := e.canceled(); err != nil {
-		return err
-	}
-	return e.DB.DropTree(w.ID, rel)
+	return e.canceled()
 }
 
 const (
@@ -836,7 +847,14 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, 
 		return os.Remove(p)
 	}
 	// Each file's record goes with it, so a partial evict leaves no record of a file that is
-	// gone, which the next push would read as a local delete.
+	// gone, which the next push would read as a local delete. After the user's own delete that
+	// is what the next push must read, so the record stays.
+	forget := func() error {
+		if f.Cause == causeDeleted {
+			return nil
+		}
+		return e.DB.DropTree(w.ID, r)
+	}
 	it, err := e.DB.ItemAt(w.ID, r)
 	if err != nil {
 		return err
@@ -861,7 +879,7 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, 
 			if err := os.Remove(p); err != nil {
 				return err
 			}
-			return e.DB.DropTree(w.ID, r)
+			return forget()
 		}
 	}
 	dst := filepath.Join(e.Root, Unsynced, w.Dir, filepath.FromSlash(r))
@@ -874,7 +892,7 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, 
 	if err := os.Rename(p, dst); err != nil {
 		return err
 	}
-	if err := e.DB.DropTree(w.ID, r); err != nil {
+	if err := forget(); err != nil {
 		return err
 	}
 	rd, _ := filepath.Rel(e.Root, dst)

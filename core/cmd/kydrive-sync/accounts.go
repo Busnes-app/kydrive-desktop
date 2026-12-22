@@ -414,7 +414,65 @@ func (c *AccountsCore) RemoveAccount(in struct {
 	return core.Unlink(struct{ RemoveFiles bool }{in.RemoveFiles}, out)
 }
 
-func (c *AccountsCore) Link(in struct{ AccountID, Server, Name string }, out *struct{}) error {
+func (c *AccountsCore) Files(in struct {
+	AccountID string
+	FileArgs
+}, out *engine.Listing) error {
+	core, err := c.m.resolve(in.AccountID)
+	if err != nil {
+		return err
+	}
+	return core.Files(in.FileArgs, out)
+}
+
+func (c *AccountsCore) FilePath(in struct {
+	AccountID string
+	FileArgs
+}, out *string) error {
+	core, err := c.m.resolve(in.AccountID)
+	if err != nil {
+		return err
+	}
+	return core.FilePath(in.FileArgs, out)
+}
+
+func (c *AccountsCore) MoveFile(in struct {
+	AccountID string
+	MoveArgs
+}, out *struct{}) error {
+	core, err := c.m.resolve(in.AccountID)
+	if err != nil {
+		return err
+	}
+	return core.MoveFile(in.MoveArgs, out)
+}
+
+func (c *AccountsCore) DeleteFile(in struct {
+	AccountID string
+	FileArgs
+}, out *struct{}) error {
+	core, err := c.m.resolve(in.AccountID)
+	if err != nil {
+		return err
+	}
+	return core.DeleteFile(in.FileArgs, out)
+}
+
+func (c *AccountsCore) AddFile(in struct {
+	AccountID string
+	AddArgs
+}, out *struct{}) error {
+	core, err := c.m.resolve(in.AccountID)
+	if err != nil {
+		return err
+	}
+	return core.AddFile(in.AddArgs, out)
+}
+
+func (c *AccountsCore) Link(in struct {
+	AccountID string
+	LinkArgs
+}, out *struct{}) error {
 	if !c.m.add.TryLock() {
 		return errors.New("finish or cancel adding an account first")
 	}
@@ -424,7 +482,7 @@ func (c *AccountsCore) Link(in struct{ AccountID, Server, Name string }, out *st
 		return err
 	}
 
-	return core.Link(LinkArgs{Server: in.Server, Name: in.Name}, out)
+	return core.Link(in.LinkArgs, out)
 }
 func (c *AccountsCore) CancelLink(in AccountArgs, out *struct{}) error {
 	c.m.mu.Lock()

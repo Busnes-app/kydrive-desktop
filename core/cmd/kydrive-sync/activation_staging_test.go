@@ -90,7 +90,10 @@ WHEN NEW.key='credential_slot' BEGIN SELECT RAISE(FAIL,'pointer commit unavailab
 					}
 					return del(service, user)
 				}
-				if err := f.core.Link(struct{ AccountID, Server, Name string }{"legacy", f.server.URL, "computer"}, &struct{}{}); err == nil {
+				if err := f.core.Link(struct {
+					AccountID string
+					LinkArgs
+				}{"legacy", LinkArgs{Server: f.server.URL, Name: "computer"}}, &struct{}{}); err == nil {
 					t.Fatal("precommit fault accepted replacement")
 				}
 				if got, err := keyring.Get(keyringService, old); err != nil || got != saved {

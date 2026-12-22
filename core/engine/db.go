@@ -160,7 +160,7 @@ func (d *DB) DropWorkspace(id string) error {
 	}
 	// A suspicion of lost access and an unfinished head-back snapshot go with the binding: a
 	// later choice starts afresh.
-	if _, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, lostKey(id), headBackKey(id)); err != nil {
+	if _, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?)`, lostKey(id), headBackKey(id), readerKey(id)); err != nil {
 		return err
 	}
 	if _, err := d.SetWaiting(id, nil, ""); err != nil {
@@ -215,6 +215,20 @@ func (d *DB) Siblings(workspace, parent string) ([]Item, error) {
 func (d *DB) PutItem(i Item) error {
 	_, err := d.db.Exec(`INSERT OR REPLACE INTO items(`+itemCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		i.ID, i.Workspace, i.Kind, i.Parent, i.Name, i.Revision, i.Digest, i.Size, i.Mtime, i.Path, i.LocalSize, i.LocalMtime, i.LocalInode, i.LocalCtime, i.State, i.HeadBack)
+	return err
+}
+
+// readerKey marks, in config, a workspace this account may only read, as last listed.
+func readerKey(workspace string) string { return "reader:" + workspace }
+
+func (d *DB) setReader(workspace string, reader bool) error {
+	if reader == (d.Get(readerKey(workspace)) != "") {
+		return nil
+	}
+	if reader {
+		return d.Set(readerKey(workspace), "1")
+	}
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, readerKey(workspace))
 	return err
 }
 

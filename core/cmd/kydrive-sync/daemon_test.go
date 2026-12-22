@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 	"github.com/Busnes-app/kydrive-desktop/core/engine"
 	"github.com/zalando/go-keyring"
 )
@@ -246,7 +247,7 @@ func TestPlatformAndDeviceName(t *testing.T) {
 		"laptop":                "laptop",
 		"  a/b\\c\x00d  ":       "a-b-cd",
 		strings.Repeat("é", 80): strings.Repeat("é", 50),
-		"":                      "computer",
+		"":                      brand.Device,
 	} {
 		if got := deviceName(in); got != want {
 			t.Errorf("deviceName(%q) = %q, want %q", in, got, want)

@@ -1,0 +1,299 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
+)
+
+// The file browser of a shell: it lists the local tree with each item's sync state and changes
+// only that tree, as a file manager would. The next push sends what changed. Every path goes
+// through abs, and links are neither listed nor followed.
+
+// Sync states of an Entry, from settled to stuck; a folder shows the last one found in it.
+const (
+	StateSynced   = "synced"
+	StateDownload = "download" // on the server, still to be downloaded
+	StateWaiting  = "waiting"  // added or changed here, not uploaded yet
+	StateReadOnly = "readonly" // added or changed in a workspace this account only reads: stays here
+	StateRefused  = "refused"  // its name cannot be synced
+)
+
+var stateOrder = []string{StateSynced, StateDownload, StateWaiting, StateReadOnly, StateRefused}
+
+type Entry struct {
+	Name, Path     string // Path is slash-separated, relative to the workspace folder
+	Folder         bool
+	Size, Modified int64 // Modified is in Unix seconds
+	State          string
+}
+
+type Listing struct {
+	ReadOnly bool // this account may only read the workspace
+	Entries  []Entry
+}
+
+func (e *Engine) bound(id string) (Workspace, error) {
+	if err := e.checkRoot(); err != nil {
+		return Workspace{}, err
+	}
+	w, err := e.workspace(id)
+	if err == nil && w.ID == "" {
+		err = errors.New("this workspace is not kept on this " + brand.Device)
+	}
+	return w, err
+}
+
+// writable is bound for a change, refused where the server would refuse it.
+func (e *Engine) writable(id string) (Workspace, error) {
+	w, err := e.bound(id)
+	if err == nil && e.DB.Get(readerKey(id)) != "" {
+		err = errors.New("you can only read this workspace")
+	}
+	return w, err
+}
+
+// inside resolves rel and returns what is there now, refusing a link in its own place too.
+func (e *Engine) inside(w Workspace, rel string) (string, fs.FileInfo, error) {
+	p, err := e.abs(w, rel)
+	if err != nil {
+		return "", nil, err
+	}
+	fi, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil, errors.New("it is no longer on this " + brand.Device)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if !fi.IsDir() && !fi.Mode().IsRegular() {
+		return "", nil, errLinked
+	}
+	return p, fi, nil
+}
+
+func (e *Engine) folder(w Workspace, rel string) (string, error) {
+	p, fi, err := e.inside(w, rel)
+	if err == nil && !fi.IsDir() {
+		err = errors.New("that is not a folder")
+	}
+	return p, err
+}
+
+// syncable refuses a new name that would stay on this device.
+func syncable(name string) error {
+	if !serverName(name) || ignored(name) || strings.HasPrefix(name, ".kydrive-") {
+		return errors.New(brand.Name + " does not accept this name")
+	}
+	return nil
+}
+
+// List lists the folder rel of a chosen workspace ("" is its top), names in order.
+func (e *Engine) List(id, rel string) (Listing, error) {
+	w, err := e.bound(id)
+	if err != nil {
+		return Listing{}, err
+	}
+	out := Listing{ReadOnly: e.DB.Get(readerKey(id)) != "", Entries: []Entry{}}
+	if rel == "" && missing(e.dir(w)) {
+		return out, nil // chosen, and the first pass has not made it yet
+	}
+	top, err := e.folder(w, rel)
+	if err != nil {
+		return Listing{}, err
+	}
+	found, err := e.scanUnder(w, top)
+	if err != nil {
+		return Listing{}, err
+	}
+	items, err := e.DB.Items(id)
+	if err != nil {
+		return Listing{}, err
+	}
+	record, folders := make(map[string]Item, len(items)), map[string]string{"": ""}
+	for _, it := range items {
+		record[it.Path] = it
+		if it.Kind == "folder" {
+			folders[it.ID] = it.Path
+		}
+	}
+	at := map[string]int{}
+	// note raises the state of the direct child of rel that p is or is in.
+	note := func(p, state string) {
+		if rel != "" {
+			p = strings.TrimPrefix(p, rel+"/")
+		}
+		name, _, _ := strings.Cut(p, "/")
+		if i, ok := at[name]; ok && slices.Index(stateOrder, state) > slices.Index(stateOrder, out.Entries[i].State) {
+			out.Entries[i].State = state
+		}
+	}
+	for _, n := range found { // parents first
+		if path.Dir(n.rel) == path.Clean(rel) {
+			at[path.Base(n.rel)] = len(out.Entries)
+			x := Entry{Name: path.Base(n.rel), Path: n.rel, Folder: n.dir(), Modified: n.fi.ModTime().Unix(), State: StateSynced}
+			if !n.dir() {
+				x.Size = n.fi.Size()
+			}
+			out.Entries = append(out.Entries, x)
+		}
+		it, known := record[n.rel]
+		settled := known && it.State == "synced" && !it.HeadBack && n.dir() == (it.Kind == "folder")
+		switch {
+		case settled && (n.dir() || !e.changed(it, n.p, n.fi)):
+		case !serverName(path.Base(n.rel)) || known && it.State == "skipped":
+			note(n.rel, StateRefused)
+		case out.ReadOnly:
+			note(n.rel, StateReadOnly)
+		default:
+			note(n.rel, StateWaiting)
+		}
+	}
+	retries, err := e.DB.Retries(id)
+	if err != nil {
+		return Listing{}, err
+	}
+	for _, f := range retries {
+		dir, known := folders[f.Parent]
+		p := path.Join(dir, f.Name)
+		if f.Digest == "" || !known || !serverName(f.Name) || rel != "" && !strings.HasPrefix(p, rel+"/") {
+			continue
+		}
+		if _, here := at[f.Name]; !here && path.Dir(p) == path.Clean(rel) {
+			at[f.Name] = len(out.Entries)
+			out.Entries = append(out.Entries, Entry{Name: f.Name, Path: p, Size: f.Size, State: StateDownload})
+			continue
+		}
+		note(p, StateDownload)
+	}
+	slices.SortFunc(out.Entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// File is the path of one local file, for a shell to open or share.
+func (e *Engine) File(id, rel string) (string, error) {
+	w, err := e.bound(id)
+	if err != nil {
+		return "", err
+	}
+	p, fi, err := e.inside(w, rel)
+	if err == nil && fi.IsDir() {
+		err = errors.New("that is a folder")
+	}
+	return p, err
+}
+
+// Move renames the item at from to to within its workspace; nothing there is replaced.
+func (e *Engine) Move(id, from, to string) error {
+	w, err := e.writable(id)
+	if err != nil {
+		return err
+	}
+	if from == "" || to == "" {
+		return errOutside
+	}
+	src, _, err := e.inside(w, from)
+	if err != nil {
+		return err
+	}
+	if err := syncable(path.Base(to)); err != nil {
+		return err
+	}
+	if strings.HasPrefix(to, from+"/") {
+		return errors.New("a folder cannot move into itself")
+	}
+	parent := path.Dir(to)
+	if parent == "." {
+		parent = ""
+	}
+	if _, err := e.folder(w, parent); err != nil {
+		return err
+	}
+	dst, err := e.abs(w, to)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		return fmt.Errorf("there is already something named %s there", path.Base(to))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.Rename(src, dst)
+}
+
+// Delete removes the item at rel from this device; the next push moves it to the server's
+// trash. Anything that never uploaded moves to Unsynced/ instead of going (mayDelete).
+func (e *Engine) Delete(ctx context.Context, id, rel string) error {
+	w, err := e.writable(id)
+	if err != nil {
+		return err
+	}
+	if rel == "" {
+		return errOutside
+	}
+	p, _, err := e.inside(w, rel)
+	if err != nil {
+		return err
+	}
+	e.Context = ctx
+	return e.clear(w, p, deleteFacts{Cause: causeDeleted})
+}
+
+// Add copies the file at source into the folder rel of a workspace under its own name, or a
+// numbered one if that is taken. The copy appears complete or not at all.
+func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
+	w, err := e.writable(id)
+	if err != nil {
+		return err
+	}
+	// A missing workspace folder is not made here: made again, what was synced in it would
+	// look deleted without the large-delete guard's question.
+	dir, err := e.folder(w, rel)
+	if err != nil {
+		return err
+	}
+	if fi, err := os.Stat(source); err != nil {
+		return err
+	} else if !fi.Mode().IsRegular() {
+		return errors.New("only a file can be added")
+	}
+	name := filepath.Base(source)
+	if err := syncable(name); err != nil {
+		return err
+	}
+	src, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(dir, ".kydrive-*.tmp") // a name the scan ignores
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	e.Context = ctx
+	_, err = io.Copy(tmp, cancelReader{e, src})
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	dst, err := freePath(filepath.Join(dir, name))
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dst)
+}

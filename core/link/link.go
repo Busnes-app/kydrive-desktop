@@ -77,7 +77,7 @@ func Link(ctx context.Context, r Request) (api.Token, error) {
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		got := req.URL.Query().Get("state")
 		if req.URL.Path != "/cb" || subtle.ConstantTimeCompare([]byte(got), []byte(state)) != 1 || req.URL.Query().Get("code") == "" {
-			http.Error(w, "This is not the link request this computer started.", 400)
+			http.Error(w, "This is not the link request this "+brand.Device+" started.", 400)
 			return
 		}
 		select {
