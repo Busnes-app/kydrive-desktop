@@ -13,6 +13,7 @@ The links below open repository documents and need network access.
 - [Verifying releases](https://github.com/Busnes-app/kydrive-desktop/blob/main/docs/VERIFYING-RELEASES.md)
 - [TLS key policy](https://github.com/Busnes-app/kydrive-desktop/blob/main/docs/TLS-KEY-POLICY.md)
 - [Dependencies](https://github.com/Busnes-app/kydrive-desktop/blob/main/docs/DEPENDENCIES.md)
+- [Linux and Android compared](https://github.com/Busnes-app/kydrive-desktop/blob/main/docs/PARITY.md)
 - [Assurance case](https://github.com/Busnes-app/kydrive-desktop/blob/main/docs/ASSURANCE-CASE.md)
 
 ## Privacy and vulnerability reports

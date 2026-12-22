@@ -6,6 +6,6 @@ Use a published platform package or the source-build instructions in the product
 
 ## Link a computer
 
-Start the app/core and enter your server's HTTPS origin. Krotri Drive for Linux does not ask: it links to `drive.krotri.app`. Sign in to KyDrive in the browser and approve the computer. Return to the client, list available workspaces and choose the ones to sync.
+Start the app/core and enter your server's HTTPS origin. On Linux, choose **Sign in with Krotri Account**, or **Use a self-hosted server** to enter an address; an address at `krotri.app` is refused there because it belongs to Krotri Account. Sign in to KyDrive in the browser and approve the device. Return to the client, list available workspaces and choose the ones to sync.
 
 Wait for initial sync to finish before making large edits. Create a small file, verify it in the web app, change it there and check that the local copy updates. This establishes both directions for this installation.

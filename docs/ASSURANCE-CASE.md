@@ -38,7 +38,10 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
 
 ## Trust boundaries
 
-1. **Core → KyDrive server.** HTTPS only, except `http` on a loopback host for development.
+1. **Core → KyDrive server.** HTTPS only, except `http` on a loopback host for development; the
+   Flatpak's core is built with the tag `httpsonly`, which compiles that exception out. An address
+   typed into the Krotri build's self-hosted form may not be `krotri.app` or a name under it, so
+   that form never leads to a Krotri sign-in.
    `core/go.mod` enables Go's `fips140=on` verified-chain key policy by default,
    including trusted roots/intermediates. The daemon's shared client refuses redirects;
    trust/hostname verification remains required. See the [TLS migration requirements](TLS-KEY-POLICY.md#tls-key-policy-and-upgrading).
@@ -47,9 +50,14 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
    Every server name and path is checked before it touches disk.
 2. **Shell → core**, over a local socket: on Unix a `0600` socket in a `0700` directory; on
    Windows the per-user `%LOCALAPPDATA%` profile's ACL. Shells contain no sync logic.
+   The file browser's calls name a workspace and a relative path; the core resolves both with
+   `Engine.abs`, so a path outside the workspace or through a symlink is refused.
 3. **Browser → loopback listener** during linking: PKCE plus a random `state`.
 4. **Core → OS keyring** for each account’s token, signing key and TLS pin. Account entries use a SHA-256 hash of the server origin, KyIdentity issuer, subject and optional organization; old local-user IDs use a separate namespace. Migration copies the complete credential before committing an atomic database pointer/cleanup marker, then deletes the old entry. Replacement approvals use separate physical keyring slots: the cleanup marker owns the stage before commit, then owns the retired item after the pointer switch. The canonical identity remains separate from this physical selector. Authenticated complete hosted identity takes precedence over legacy local user IDs, including replies omitting them; the first hosted tuple may be learned through an existing device credential, while recorded hosted claims must match exactly and cannot downgrade. Partial claims fail at the API boundary. Precommit faults preserve the old credential/session, and restart never promotes an abandoned stage or moves a committed same-identity pointer back to the canonical item. Revocation replaces the item with a token-field `-` record containing no token/signing key and retaining only the TLS pin (or known legacy absence); restart remains revoked. Restoring the selected account uses the same owner, server and pinned pre-browser checks as SignIn. Explicit Unlink removes that record. `Accounts` and scoped RPCs expose no credentials. Each account owns its database, root, watcher and retry memory; opaque request selectors prevent a UI switch from redirecting another account’s operation. The original installation keeps its paths; new roots are siblings under `~/KyDrive Accounts`. The manager checks identity ownership before resetting bindings or publishing any Link/AddAccount/SignIn approval, using the same reservation through the browser wait and commit. Unlinked metadata owns no credential slot. Tests in `accounts_test.go` cover shared-origin isolation, migration/retry, removal and restart; `duplicate_link_test.go` covers both concurrent approval orders, duplicate primary rejection, unchanged credential bytes/state/files, continued sync and old-server primary links.
-5. **Release workflow → user**: SHA-256 checksums and build provenance attestations
+5. **Linux shell → other apps**, through the desktop portals: opening or sharing hands over one
+   open file, never the folder, and sharing hands it over read-only. Added files come from the
+   file chooser portal, so the sandbox still sees only `~/KyDrive` and `~/KyDrive Accounts`.
+6. **Release workflow → user**: SHA-256 checksums and build provenance attestations
    ([VERIFYING-RELEASES.md](VERIFYING-RELEASES.md)).
 
 ## Secure design principles applied
@@ -79,7 +87,8 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
 | Interceptor holding a certificate the computer trusts (corporate or malicious CA) | Leaf SPKI pinned at link and checked in `VerifyConnection`, before any request byte; a renewal needs a statement signed by the identity key learned over the pinned leaf, naming the observed leaf and host, within 24 h, newer than the pin's floor; one credential-free fetch, compare-and-swap save, one retry; otherwise syncing stops. Sign in again waits until the saved credential has been read after keyring recovery, then obeys the same rule before the browser opens and redeems over that leaf, or is refused (Unlink and Link again) | `core/api/tlspin.go`, `core/cmd/kydrive-sync/daemon.go` (`sessionPins`), `core/cmd/kydrive-sync/rpc.go` (`SignIn`, `keepPin`), `TestTLSPinGoldenVector`, `TestPinWrongLeafSendsNothing`, `TestPinRolloverRefusals`, `TestPinStatementOlderThanFirstPinRefused`, `TestDaemonUnlinkDuringRolloverNotUndone`, `TestSignInOverUnvouchedLeafRefused`, `TestSignInWaitsForMigrationPinRecovery`, `TestSignInWaitsForUnreadCredential`, `TestRealServerTLSPinRollover` |
 | Weak TLS certificate keys | Go runtime policy refuses RSA below 2048 bits and unsupported EC certificate keys throughout the verified chain; strong controls retain access | `core/go.mod`, `TestDaemonRejectsUndersizedTLSKeys` |
 | Redirect to another origin or cleartext endpoint | Shared daemon HTTP client refuses redirects before forwarding tokens/verifiers; direct loopback HTTP remains development-only | `daemon.go`, `TestDaemonRefusesRedirects` |
-| Cleartext transport (CWE-319) | `serverOrigin` accepts `https`, or `http` only for `localhost`/loopback | `core/cmd/kydrive-sync/rpc.go` (`serverOrigin`), `TestLinkRefusesPlainHTTP` |
+| Cleartext transport (CWE-319) | `serverOrigin` accepts `https`, or `http` only for `localhost`/loopback, and not even that in the Flatpak's `httpsonly` core | `core/cmd/kydrive-sync/rpc.go` (`serverOrigin`), `TestLinkRefusesPlainHTTP`, `TestPackagedCoreIsHTTPSOnly` |
+| Krotri password typed into the self-hosted form, or a look-alike of a Krotri address | `selfHostedOrigin` lowercases, drops trailing dots and the port, then refuses `krotri.app`, every name under it, user info and hosts outside ASCII (international names only as `xn--`); the page shows the server of every account | `core/cmd/kydrive-sync/rpc.go`, `TestSelfHostedOrigin`, `TestSelfHostedLinkRefusesKrotri`, smoke test |
 | Authorization-code interception during linking | Loopback listener on `127.0.0.1` with a random port; PKCE S256 challenge; `state` compared in constant time; one code accepted; 10-minute limit, or `CancelLink`; `SignIn` refuses an account other than the one recorded at link | `core/link/link.go`, `core/cmd/kydrive-sync/rpc.go`, `TestLink`, `TestLinkTimesOut`, `TestCancelLink`, `TestSignInRefusesAnotherAccount` |
 | Reused or renamed account name during Sign in again | Compare immutable `user_id` once recorded; refuse missing/different IDs and revoke the refused credential. Learn existing links through the authenticated device-account route. Username fallback exists only where no ID was recorded | `rpc.go` (`sameAccount`), `engine.go` (`sync`), `TestSignInUsesImmutableAccountID`, `TestLegacyLinkLearnsItsAccountBeforeSignedOut` |
 | Concurrent server changes beneath a locally deleted folder | Send the observed workspace `head`; a 409 preserves state and pulls again next pass. Never retry a conflict without the condition; legacy fallback requires a missing account route and retains the feed check | `api.go` (`TrashFolder`), `push.go` (`deletes`), `TestFolderTrashRefusesAChangeAfterItsFeedCheck`, `TestFolderTrashOnlyFallsBackOnOlderServer` |
@@ -111,6 +120,9 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
   certificate (503), therefore makes every renewal an Unlink and Link again, which drops the
   workspace bindings (files stay). An older core cannot read a keyring item that holds a pin:
   downgrading needs a sign-in.
+- **A self-hosted look-alike under another domain** (`krotri-app.example`) is not refused; the
+  sign-in page opens in the browser, whose address bar is the last check.
+- **An app given a file through the portal keeps what it read.**
 - **The large-delete guard is a threshold**, not a guarantee: smaller deletes go through.
 - **Older-server compatibility is weaker.** Without a recorded immutable ID, Sign in again compares the saved username; a pre-0.7 link with neither identity remains refused. On a server missing the account route, a folder delete uses the existing feed check, which cannot close the last request window. Upgrade the server and let a valid linked client sync before relying on the new identity and atomic-delete protections.
 - **CodeQL scans the Swift, C# and C++ shells only after merge** (push to `main`, weekly), so a

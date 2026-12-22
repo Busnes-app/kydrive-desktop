@@ -53,9 +53,11 @@ systemctl --user enable --now kydrive-sync
 kydrive-desktop
 ```
 
-`-DKY_BRAND=krotri` (the default) builds Krotri Drive, which links to `drive.krotri.app` without
-asking. `-DKY_BRAND=ky` builds KyDrive for a self-hosted server: it asks for the address. Build the
-core to match with `go build -tags ky`, which changes only the name in its messages. Both use the
+`-DKY_BRAND=krotri` (the default) builds Krotri Drive, which offers Krotri Account
+(`drive.krotri.app`) first and a self-hosted server second. `-DKY_BRAND=ky` builds KyDrive, which
+only asks for an address. Build the core to match with `go build -tags ky`, which changes only the
+name in its messages. The tag `httpsonly`, which the Flatpak uses, also leaves out plain http to a
+server on the same machine; without it that works, for development. Both use the
 same application ID, binaries, keyring service and folders, so install one or the other. To test
 the Krotri build against staging, start it with `KROTRI_DOMAIN=staging.krotri.app`; domains outside
 `krotri.app` are ignored.

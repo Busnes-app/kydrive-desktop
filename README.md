@@ -44,9 +44,8 @@ Download a package from [GitHub Releases](https://github.com/Busnes-app/kydrive-
 Service keyring; macOS uses Keychain and Windows uses Credential Manager.
 
 - **Linux (desktop and phone):** `flatpak install --user KyDrive-linux.flatpak`; the KDE runtime comes from Flathub.
-  The bundle does not update itself: install the next release's bundle the same way. Krotri Drive
-  for Linux links to `drive.krotri.app`; for your own server build the KyDrive variant
-  ([Linux app](docs/BUILDING.md#linux-app)).
+  The bundle does not update itself: install the next release's bundle the same way. Link with
+  your Krotri Account, or choose **Use a self-hosted server** and enter its address.
 - **macOS 13+:** unzip `KyDrive-macos.zip`, move `KyDrive.app` to Applications and open it. A
   release that ships `KyDrive-macos-unsigned.zip` instead is not Developer ID signed: macOS
   blocks the first launch until you choose **Open Anyway** in System Settings → Privacy & Security.
@@ -63,7 +62,7 @@ attestation names the tagged commit, and how to rebuild the core and compare has
 
 ### First-run verification
 
-1. Start the native app and link it to your own HTTPS drive origin.
+1. Start the native app and link it to your own HTTPS drive origin (on Linux: **Use a self-hosted server**).
 2. Complete sign-in in the browser and approve the computer. Choose workspaces to sync.
 3. Create a disposable file locally and confirm it appears on the server; edit it on the server and confirm the local update. Test offline/reconnect and a deliberate conflict before relying on synchronization.
 4. Review conflicts and `~/KyDrive/Unsynced/`. It preserves pending uploads in the handled revocation/access-loss paths, but it is not an independent backup or protection from disk loss.

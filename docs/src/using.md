@@ -2,7 +2,7 @@
 
 ## Add or switch accounts
 
-Use **Add account**, enter the KyDrive address (Krotri Drive for Linux already knows it), and approve the link in your browser. Accounts on the same server stay separate, including accounts for different organizations. Select an account in **Accounts** before choosing its workspaces, pausing it, opening its folder or unlinking it. Every linked account continues syncing while another is selected.
+Use **Add account**, enter the KyDrive address (on Linux, choose **Sign in with Krotri Account** or **Use a self-hosted server** first), and approve the link in your browser. Accounts on the same server stay separate, including accounts for different organizations. Select an account in **Accounts** before choosing its workspaces, pausing it, opening its folder or unlinking it. Every linked account continues syncing while another is selected.
 
 Your original installation keeps `~/KyDrive` and its existing workspace choices. Added accounts use separate folders under `~/KyDrive Accounts`, named by an opaque account identifier. Use **Open folder** for the selected account. Its `Unsynced` folder keeps edits that never uploaded.
 
@@ -11,6 +11,20 @@ Existing origin-keyed credentials migrate automatically once the server confirms
 ## Everyday work
 
 Open files under the chosen workspace in `~/KyDrive` with your normal applications. Offline work uploads when connectivity returns. macOS scans local changes at startup and every ten minutes; Linux and Windows also scan after filesystem activity. Server changes are polled. Check status before shutting down when you need a change to be durable on the server. Workspaces sync; individually shared files under Shared with me do not.
+
+## Browse files on Linux
+
+Under **Files**, choose a workspace to see its folders and files on this device. It works offline. Each item says whether it is synced, waiting to upload or download, only on this device because you can only read the workspace, or not synced because the server does not accept its name.
+
+- Tap a file to open it in the system's app for it, or a folder to enter it. Edits you save there sync.
+- The search field filters the open folder by name. **Sort** orders it by name, newest or largest.
+- **Add files** copies files into the open folder.
+- An item's menu has **Open**, **Share with another app**, **Rename**, **Move** and **Delete**. A share gives the other app a read-only view of that one file.
+- **Delete** asks first. The item goes to the server's trash for everyone in the workspace; restore it in the web app. Anything in it that never uploaded moves to `Unsynced`.
+
+New folders and the trash are not in this app; make a folder in `~/KyDrive` or the web app.
+
+Encrypted workspaces are listed but cannot be chosen: this app cannot read or sync them yet. Use Krotri Drive in your browser for them.
 
 ## On a Linux phone
 
