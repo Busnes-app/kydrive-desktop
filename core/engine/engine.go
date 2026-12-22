@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -107,19 +108,27 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 	if err != nil {
 		return err
 	}
+	// A leaving workspace chosen again keeps its folder and binding.
+	leaving, err := e.DB.Leaving()
+	if err != nil {
+		return err
+	}
+	for _, w := range leaving {
+		if slices.Contains(ids, w.ID) {
+			if err := e.DB.SetLeaving(w.ID, false); err != nil {
+				return err
+			}
+			current = append(current, w)
+		}
+	}
 	taken := []string{Unsynced}
 	for _, w := range current {
 		if !slices.Contains(ids, w.ID) {
-			if err := e.evict(w, ""); err != nil {
+			if err := e.leave(w); err != nil {
 				if e.canceled() != nil {
 					return e.canceled()
 				}
-				// What could not go stays on disk, no longer synced, rather than everything
-				// already removed coming back with a snapshot.
-				e.warn("Some files of %s could not be removed and were left in %s: %v", w.Name, w.Dir, err)
-			}
-			if err := e.DB.DropWorkspace(w.ID); err != nil {
-				return err
+				e.warn("%s is not removed from this computer yet; %s tries again: %v", w.Name, brand.Name, err)
 			}
 			continue
 		}
@@ -245,6 +254,18 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		return err
 	}
 	var failed error
+	leaving, err := e.DB.Leaving()
+	if err != nil {
+		return err
+	}
+	for _, w := range leaving {
+		if err := e.leave(w); err != nil {
+			if c := e.canceled(); c != nil {
+				return c
+			}
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+		}
+	}
 	for _, w := range ws {
 		if err := e.canceled(); err != nil {
 			return err
@@ -435,12 +456,13 @@ func (e *Engine) fail(err error) error {
 	return ErrRevoked
 }
 
-// Wipe evicts every workspace: unuploaded edits move to Unsynced/, the rest is deleted.
+// Wipe evicts every workspace, leaving ones too: unuploaded edits move to Unsynced/, the rest
+// is deleted.
 func (e *Engine) Wipe() error {
 	if err := e.checkRoot(); err != nil {
 		return err
 	}
-	ws, err := e.DB.Workspaces()
+	ws, err := e.DB.Bindings()
 	if err != nil {
 		return err
 	}
@@ -615,15 +637,121 @@ func (e *Engine) unsynced(w Workspace, p, r string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	dst, err := freePath(dst)
+	for {
+		dst, err := freePath(dst)
+		if err != nil {
+			return err
+		}
+		if err := renameNew(p, dst); errors.Is(err, fs.ErrExist) {
+			continue // taken since freePath looked
+		} else if err != nil {
+			return err
+		}
+		rd, _ := filepath.Rel(e.Root, dst)
+		return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", "never uploaded; kept here")
+	}
+}
+
+// renameNew moves src to dst only while nothing is at dst: a hard link, then the removal of
+// src, so a file that appears at dst meanwhile is never replaced. Where links do not work (some
+// file systems) it falls back to a rename after a check.
+func renameNew(src, dst string) error {
+	err := os.Link(src, dst)
+	switch {
+	case err == nil:
+		return os.Remove(src)
+	case errors.Is(err, fs.ErrExist) || !missing(dst):
+		return fs.ErrExist
+	}
+	return os.Rename(src, dst)
+}
+
+// testBeforePutBack, set only by tests, runs between the check that a real path is free and
+// the put back (a file saved there meanwhile).
+var testBeforePutBack func()
+
+// keepLeftover moves a file named like an aside but without a record (left by a core that kept
+// none) to Unsynced/<workspace folder>/<its folder>/recovered-<n>, with its type's extension
+// when its content tells it, and lists it: it may hold the only copy of an edit.
+func (e *Engine) keepLeftover(w Workspace, p, rel string) error {
+	dir := filepath.Join(e.Root, Unsynced, w.Dir, filepath.FromSlash(path.Dir(rel)))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	ext := sniffExt(p)
+	for n := 1; ; n++ {
+		dst := filepath.Join(dir, fmt.Sprintf("recovered-%d%s", n, ext))
+		if err := renameNew(p, dst); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		rd, _ := filepath.Rel(e.Root, dst)
+		e.warn("%s, left by an interrupted removal, was kept as %s", rel, filepath.ToSlash(rd))
+		return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", "left by an interrupted removal; its name is unknown; kept here")
+	}
+}
+
+// sniffExt names the extension of p's content type, or "" when it cannot be told.
+func sniffExt(p string) string {
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b := make([]byte, 512)
+	n, _ := io.ReadFull(f, b)
+	t, _, _ := strings.Cut(http.DetectContentType(b[:n]), ";")
+	return map[string]string{
+		"application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
+		"image/webp": ".webp", "image/bmp": ".bmp", "application/zip": ".zip",
+		"application/x-gzip": ".gz", "video/mp4": ".mp4", "audio/mpeg": ".mp3",
+		"audio/wave": ".wav", "text/html": ".html", "text/xml": ".xml", "text/plain": ".txt",
+	}[t]
+}
+
+// leave evicts an unchosen workspace and drops its binding. What could not go stays on disk,
+// no longer synced, rather than everything already removed coming back with a snapshot; but
+// while a copy a crash left aside is neither back under its name nor in Unsynced/ (its name
+// taken, Unsynced/ not writable), the binding and that record stay, marked leaving, and each
+// pass tries again: without the record the copy would keep an ignored name for good.
+func (e *Engine) leave(w Workspace) error {
+	err := e.recoverAsides(w)
+	if err == nil {
+		err = e.evict(w, "")
+	}
+	if err != nil {
+		if c := e.canceled(); c != nil {
+			return c
+		}
+		asides, aerr := e.DB.Asides(w.ID)
+		if aerr != nil || len(asides) > 0 {
+			return errors.Join(err, aerr, e.DB.SetLeaving(w.ID, true))
+		}
+		e.warn("Some files of %s could not be removed and were left in %s: %v", w.Name, w.Dir, err)
+	}
+	return e.DB.DropWorkspace(w.ID)
+}
+
+// Release drops every binding and keeps the files where they are (an unlink that keeps them, a
+// new link). A copy a crash left aside is first put back under its name, or into Unsynced/;
+// a binding whose aside cannot be recovered yet stays, so a later Release tries again.
+func (e *Engine) Release() error {
+	ws, err := e.DB.Bindings()
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(p, dst); err != nil {
-		return err
+	var failed error
+	for _, w := range ws {
+		if err := e.recoverAsides(w); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+			continue
+		}
+		if err := e.DB.DropWorkspace(w.ID); err != nil {
+			return err
+		}
 	}
-	rd, _ := filepath.Rel(e.Root, dst)
-	return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", "never uploaded; kept here")
+	return failed
 }
 
 // testAfterAside, set only by tests, runs right after a copy is moved aside (a crash there).
@@ -655,7 +783,22 @@ func (e *Engine) recoverAsides(w Workspace) error {
 		case !fi.Mode().IsRegular():
 			continue
 		default:
-			if p, perr := e.abs(w, r); perr == nil && missing(p) && os.Rename(aside, p) == nil {
+			p, perr := e.abs(w, r)
+			var pfi fs.FileInfo
+			if perr == nil {
+				pfi, _ = os.Lstat(p)
+			}
+			if pfi != nil && os.SameFile(fi, pfi) {
+				// Linked back before a crash: only the aside name is left to go.
+				if err := os.Remove(aside); err != nil {
+					return err
+				}
+			} else if perr == nil && pfi == nil && func() bool {
+				if testBeforePutBack != nil {
+					testBeforePutBack()
+				}
+				return renameNew(aside, p) == nil
+			}() {
 				e.warn("%s was put back after an interrupted removal", r)
 			} else if err := e.unsynced(w, aside, r); err != nil {
 				return err

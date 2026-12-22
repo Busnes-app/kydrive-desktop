@@ -209,14 +209,10 @@ func (c *Core) Link(in LinkArgs, _ *struct{}) error {
 			return err
 		}
 	}
-	previous, err := d.db.Workspaces()
-	if err != nil {
-		return err
-	}
-	for _, w := range previous {
-		if err := d.db.DropWorkspace(w.ID); err != nil {
-			return err
-		}
+	// Kept files must be back under their names first (a crash's asides), or this link fails.
+	if err := d.engine().Release(); err != nil {
+		d.revoke(server, tok)
+		return errors.New("files from the previous link are not all back under their names yet; link again once they are: " + err.Error())
 	}
 	return d.activate(server, name, tok)
 }
@@ -467,14 +463,8 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 		if err := d.engine().StartWipe(); err != nil {
 			wiped = errors.New("unlinked, but files from this computer are not all removed yet; " + brand.Name + " removes them once no app is using them, and linking waits until then: " + err.Error())
 		}
-	} else {
-		ws, err := d.db.Workspaces()
-		for _, w := range ws {
-			err = errors.Join(err, d.db.DropWorkspace(w.ID))
-		}
-		if err != nil {
-			return err
-		}
+	} else if err := d.engine().Release(); err != nil {
+		wiped = errors.New("unlinked, but some files are not back under their names yet; " + brand.Name + " tries again at the next link: " + err.Error())
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

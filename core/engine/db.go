@@ -121,8 +121,34 @@ func (d *DB) Set(key, value string) error {
 	return err
 }
 
+// Workspaces lists the chosen workspaces.
 func (d *DB) Workspaces() ([]Workspace, error) {
-	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,allow_deletes FROM workspaces ORDER BY dir`)
+	return d.workspaces(`WHERE id NOT IN (SELECT substr(key,9) FROM config WHERE substr(key,1,8)='leaving:')`)
+}
+
+// Leaving lists unchosen workspaces whose binding stays until a copy a crash left aside is
+// back under its name or in Unsynced/.
+func (d *DB) Leaving() ([]Workspace, error) {
+	return d.workspaces(`WHERE id IN (SELECT substr(key,9) FROM config WHERE substr(key,1,8)='leaving:')`)
+}
+
+// Bindings lists every workspace binding, chosen or leaving.
+func (d *DB) Bindings() ([]Workspace, error) { return d.workspaces("") }
+
+// leavingKey marks an unchosen workspace that is still leaving (Leaving).
+func leavingKey(id string) string { return "leaving:" + id }
+
+// SetLeaving marks workspace as leaving, or chosen again.
+func (d *DB) SetLeaving(workspace string, leaving bool) error {
+	if leaving {
+		return d.Set(leavingKey(workspace), "1")
+	}
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, leavingKey(workspace))
+	return err
+}
+
+func (d *DB) workspaces(where string) ([]Workspace, error) {
+	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,allow_deletes FROM workspaces ` + where + ` ORDER BY dir`)
 	if err != nil {
 		return nil, err
 	}
@@ -152,8 +178,9 @@ func (d *DB) DropWorkspace(id string) error {
 			return err
 		}
 	}
-	// What a crash left moved aside goes with the binding, as its files do.
-	if _, err := d.db.Exec(`DELETE FROM config WHERE substr(key,1,length(?))=?`, asideKey(id, ""), asideKey(id, "")); err != nil {
+	// What a crash left moved aside goes with the binding, as its files do; callers drop a
+	// binding only once its asides are recovered (Engine.leave), or the files stay in place.
+	if _, err := d.db.Exec(`DELETE FROM config WHERE substr(key,1,length(?))=? OR key=?`, asideKey(id, ""), asideKey(id, ""), leavingKey(id)); err != nil {
 		return err
 	}
 	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)

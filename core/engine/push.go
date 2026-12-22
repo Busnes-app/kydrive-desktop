@@ -34,6 +34,7 @@ func (n entry) dir() bool { return n.fi.IsDir() }
 func (e *Engine) scan(w Workspace) ([]entry, error) {
 	root := e.dir(w)
 	var out []entry
+	var leftovers [][2]string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err := e.canceled(); err != nil {
 			return err
@@ -45,6 +46,14 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 			return err
 		}
 		if p == root {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), asidePrefix) && d.Type().IsRegular() {
+			// Recorded asides were put back before the scan; one left here has no record.
+			rel, _ := filepath.Rel(root, p)
+			if e.DB.Get(asideKey(w.ID, filepath.ToSlash(rel))) == "" {
+				leftovers = append(leftovers, [2]string{p, filepath.ToSlash(rel)})
+			}
 			return nil
 		}
 		if ignored(d.Name()) || !(d.IsDir() || d.Type().IsRegular()) {
@@ -64,6 +73,11 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		out = append(out, entry{filepath.ToSlash(rel), p, fi, inode(p, fi), ctime(p, fi)})
 		return nil
 	})
+	for _, l := range leftovers {
+		if err == nil {
+			err = e.keepLeftover(w, l[0], l[1])
+		}
+	}
 	return out, err
 }
 

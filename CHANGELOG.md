@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A synced copy that an interrupted removal (a crash or a forced quit while a workspace was being removed) left with a `.kydrive-aside-…` name gets its real name back at the next pass, or is kept in `Unsynced/` under its real path if that name is taken; before, it could upload under the aside name while the real file read as deleted. Such names are never uploaded.
+- A synced copy that an interrupted removal (a crash or a forced quit while a workspace was being removed) left with a `.kydrive-aside-…` name gets its real name back at the next pass, or is kept in `Unsynced/` under its real path if that name is taken; before, it could upload under the aside name while the real file read as deleted. Such names are never uploaded. One left by an earlier version, without a record, is moved once to `Unsynced/` as `recovered-1` (with its file type's extension when it can be told) and listed. Putting a copy back never replaces a file saved at that name meanwhile. A workspace that is unchosen while such a copy can go nowhere yet stays listed as leaving until a later pass has kept it.
 
 ## 0.7.3 — 2026-12-21
 
