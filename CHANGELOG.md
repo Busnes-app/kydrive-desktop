@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- A workspace the server stops listing is no longer removed at once. The core first asks for the list again; if the workspace is still missing, syncing for it pauses and every file stays. Only if it is still missing 15 minutes later are its synced copies removed (edits that never uploaded still go to `Unsynced/`). If it is listed again first, syncing resumes. The same applies to the server refusing a workspace's changes. The pause survives a restart. A revoke from the server, with or without wipe, still acts at once. No account, key or configuration change; the state database gains a `lost_since:<workspace>` entry while a workspace is paused.
+- A workspace the server stops listing is no longer removed at once. If a second list also leaves it out, syncing for it pauses, every file stays, and the app shows that access is being checked, with how many local edits have not uploaded. Its synced copies are removed only after the core has counted 15 minutes (plus up to 2 random minutes) of absence, and only if the list still leaves it out and the workspace itself refuses KyDrive's own answer. A timeout, a server error, a proxy's 404 or a different account answering keeps everything. Edits that never uploaded still go to `Unsynced/`. A successful request to the workspace ends the pause. The count uses the computer's monotonic clock, at most 90 seconds per pass: setting the clock or sleeping does not shorten it, and it survives a restart. A revoke from the server, with or without wipe, still acts at once. A server whose change feed has gone back (restored from a backup) now gets a fresh snapshot, keeping local edits. No account, key or configuration change; the state database gains a `lost:<workspace>` entry while a workspace is paused.
+- Going back to an older release brings back immediate removal of a workspace that is missing from one list.
 
 ## 0.7.3 — 2026-12-21
 

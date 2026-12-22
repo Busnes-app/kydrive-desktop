@@ -14,7 +14,18 @@ public sealed record DriveAccount(string ID, string Server, string User, string 
     public string Label => User + " — " + Server + (string.IsNullOrEmpty(OrgID) ? "" : " — " + OrgID);
 }
 
-public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes);
+// AccessCheck: paused while access is checked, every file kept; Unuploaded: edits waiting.
+public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0)
+{
+    // What a paused workspace shows, so it is never taken for a synced one.
+    public string AccessCheckText() =>
+        $"Access to {Name} is being checked; syncing is paused and its files are kept." + Unuploaded switch
+        {
+            0 => "",
+            1 => " 1 file added or edited here has not uploaded.",
+            var n => $" {n} files added or edited here have not uploaded.",
+        };
+}
 
 public sealed record Choice(string ID, string Name, string Kind, string Role, bool Chosen);
 

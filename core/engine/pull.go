@@ -25,7 +25,9 @@ var errSnapshot = errors.New("unknown folder; snapshot needed")
 
 // pull applies the workspace's change feed from its cursor up to head.
 func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
-	if w.Cursor < 0 {
+	// A head below the cursor is a server restored from an earlier state: its feed cannot say
+	// what went, so a snapshot does. Not a restore (the cursor stays), so local edits are kept.
+	if w.Cursor < 0 || head < w.Cursor {
 		return e.snapshot(ctx, w)
 	}
 	retries, err := e.DB.Retries(w.ID)

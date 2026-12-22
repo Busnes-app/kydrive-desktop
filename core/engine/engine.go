@@ -8,16 +8,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,9 @@ type Engine struct {
 	Now      func() time.Time
 	Context  context.Context // cancellation for local work, including a resumed wipe
 	Memory   *Memory         // kept by the daemon across passes; nil in tests that need none
+
+	// Clock is monotonic time, for the lost-access count; nil counts from the process start.
+	Clock func() time.Duration
 
 	// Unsettled is set by a pass that skipped a file still being written.
 	Unsettled bool
@@ -246,7 +250,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 	if err != nil {
 		return err
 	}
-	// One second list per pass confirms every workspace the first one, or a refusal, said is gone.
+	// A second list, read at most once a pass and only when a decision needs it.
 	again := sync.OnceValues(func() ([]api.Workspace, error) { return e.API.Workspaces(ctx) })
 	var failed error
 	for _, w := range ws {
@@ -254,12 +258,19 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			return err
 		}
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
-		if i < 0 {
+		if _, marked := e.DB.lostMark(w.ID); i < 0 || marked {
+			// Left out of the list, or suspected lost: access is checked before anything syncs.
 			// A file that cannot go yet keeps the binding for the next pass, not the others.
-			if err := e.suspect(w, again, false); err != nil {
+			ok, err := e.checkAccess(ctx, w, i >= 0, again, local)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
 			}
-			continue
+			if !ok {
+				continue
+			}
 		}
 		// The workspace folder moved elsewhere with a link (a Windows junction) left in its place:
 		// nothing syncs through it, or what the scan cannot see would be trashed.
@@ -285,18 +296,13 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			}
 		}
 		err := e.pull(ctx, w, list[i].Head)
-		// Only KyDrive's own answer (a JSON error) means lost access; a proxy's page does not.
-		if ae := (*api.Error)(nil); errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) && ae.Code != "" {
+		if refused(err) {
 			if err := e.suspect(w, again, true); err != nil {
 				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
 			}
 			continue
 		}
 		if err != nil {
-			return err
-		}
-		// Only a pull that succeeds ends a suspicion: a list alone may still disagree with itself.
-		if err := e.regained(w); err != nil {
 			return err
 		}
 		if !local {
@@ -324,8 +330,8 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 	return failed
 }
 
-// readerEdits lists files added or edited in a reader workspace, once each: they never upload.
-func (e *Engine) readerEdits(w Workspace) error {
+// edits calls each with every file added or edited here since the last sync.
+func (e *Engine) edits(w Workspace, each func(rel string) error) error {
 	entries, err := e.scan(w)
 	if err != nil {
 		return err
@@ -353,11 +359,19 @@ func (e *Engine) readerEdits(w Workspace) error {
 		if err := e.canceled(); err != nil {
 			return err
 		}
-		if err := e.DB.AddIssueOnce(w.ID, n.rel, "readonly", "read-only workspace; not uploaded"); err != nil {
+		if err := each(n.rel); err != nil {
 			return err
 		}
 	}
-	if err := e.canceled(); err != nil {
+	return e.canceled()
+}
+
+// readerEdits lists files added or edited in a reader workspace, once each: they never upload.
+func (e *Engine) readerEdits(w Workspace) error {
+	err := e.edits(w, func(rel string) error {
+		return e.DB.AddIssueOnce(w.ID, rel, "readonly", "read-only workspace; not uploaded")
+	})
+	if err != nil {
 		return err
 	}
 	// A synced copy deleted here comes back with a restore snapshot: kept as a pending
@@ -486,61 +500,211 @@ func (e *Engine) ResumeWipe() error {
 	return e.DB.Set(wipeKey, "")
 }
 
-// LostAfter is how long a workspace must stay missing from the server's list before its
-// synced copies are removed. Until then it is only suspected lost: it does not sync, and every
-// file stays where it is. A refusal (KyDrive's own 403/404) counts only while a second list
-// also leaves the workspace out. A revoke, with or without wipe, acts at once (fail).
+// LostAfter is how long a workspace must stay lost, counted as below, before its synced copies
+// are removed. Until then it is only suspected lost: it neither pulls nor pushes, and every
+// file stays. A revoke, with or without wipe, and an unchoose act at once.
 const LostAfter = 15 * time.Minute
 
-// lostKey records, in config, when workspace id was first found missing from a confirming
-// list (Unix seconds). It survives a restart, and goes with the binding (DropWorkspace).
-func lostKey(id string) string { return "lost_since:" + id }
+// lostSpread bounds a random wait added to LostAfter for each suspicion, so the computers that
+// lost the same workspace do not all ask at once.
+const lostSpread = 2 * time.Minute
 
-// suspect handles a sign that access to w is gone: the pass's list left it out, or the server
-// refused its feed. A second list must leave it out too; the first time it does, the moment is
-// recorded and the workspace pauses. Only LostAfter later, still left out, is it lost.
-func (e *Engine) suspect(w Workspace, again func() ([]api.Workspace, error), refused bool) error {
+// countCap is the most one pass adds to the count: a poll interval (45 s) and some. Time
+// asleep, a core that was not running and a clock set forward never count for more.
+const countCap = 90 * time.Second
+
+// lostKey holds, in config, the lostMark of a workspace suspected lost. It survives a restart
+// and goes with the binding (DropWorkspace).
+func lostKey(id string) string { return "lost:" + id }
+
+// lostMark is how long a workspace has been counted lost. The count is of monotonic time
+// between passes that found it lost, never the wall clock, so setting the clock changes nothing.
+type lostMark struct {
+	Counted    time.Duration `json:"counted"`
+	Spread     time.Duration `json:"spread"`     // this suspicion's random part of the wait
+	Unuploaded int           `json:"unuploaded"` // files added or edited here, for the status
+}
+
+// lostMark reads workspace id's mark; one that cannot be read counts from zero.
+func (d *DB) lostMark(id string) (m lostMark, marked bool) {
+	v := d.Get(lostKey(id))
+	if v == "" {
+		return m, false
+	}
+	json.Unmarshal([]byte(v), &m)
+	return m, true
+}
+
+func (d *DB) putMark(id string, m lostMark) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return d.Set(lostKey(id), string(b))
+}
+
+// AccessCheck reports whether workspace id is paused while its access is checked, and how many
+// files added or edited here wait to upload (as of its last full pass).
+func (d *DB) AccessCheck(id string) (checking bool, unuploaded int) {
+	m, marked := d.lostMark(id)
+	return marked, m.Unuploaded
+}
+
+func (e *Engine) clock() time.Duration {
+	if e.Clock != nil {
+		return e.Clock()
+	}
+	return time.Since(started)
+}
+
+var started = time.Now()
+
+// refused reports KyDrive's own refusal (a JSON 403/404); a proxy's page or any other failure
+// is not one.
+func refused(err error) bool {
+	ae := (*api.Error)(nil)
+	return errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) && ae.Code != ""
+}
+
+// errStillListed reports a workspace that refuses its feed while the server still lists it.
+var errStillListed = errors.New("the server refused this workspace but still lists it; syncing it is paused while access is checked")
+
+// suspect handles a first sign that access to w is gone: the pass's list left it out, or the
+// server refused its feed. A second list must leave it out too; then it is marked, which
+// pauses it and starts the count.
+func (e *Engine) suspect(w Workspace, again func() ([]api.Workspace, error), refusal bool) error {
 	list, err := again()
 	if err != nil {
 		return err // nothing is decided without a second answer
 	}
 	if slices.ContainsFunc(list, func(s api.Workspace) bool { return s.ID == w.ID }) {
-		// Listed again: not lost, and it syncs next pass. A refusal of a listed workspace is
-		// reported, so a pause that lasts is seen.
-		if refused {
-			return errors.New("the server refused this workspace but still lists it; syncing it waits for the next pass")
+		// Listed again: it syncs next pass. A refusal of a listed workspace is reported.
+		if refusal {
+			return errStillListed
 		}
 		return nil
 	}
-	now := e.Now().Unix()
-	since, err := strconv.ParseInt(e.DB.Get(lostKey(w.ID)), 10, 64)
-	if err != nil || since <= 0 || since > now {
-		// First seen now (an unreadable or future mark starts over: the clock moved back).
-		if err := e.DB.Set(lostKey(w.ID), strconv.FormatInt(now, 10)); err != nil {
-			return err
-		}
-		e.warn("%s is no longer listed by the server. Its syncing is paused and its files are kept; if it is still missing in %d minutes, its synced copies are removed", w.Name, int(LostAfter/time.Minute))
-		return nil
+	m := lostMark{Spread: rand.N(lostSpread), Unuploaded: e.unuploaded(w)}
+	if err := e.DB.putMark(w.ID, m); err != nil {
+		return err
 	}
-	if now-since < int64(LostAfter/time.Second) {
-		return nil
-	}
-	return e.lose(w)
+	e.Memory.uncount(w.ID)
+	e.Memory.since(w.ID, e.clock())
+	e.warn("%s is no longer listed by the server. Its syncing is paused and its files are kept while access is checked; if access stays gone for %d minutes, its synced copies are removed", w.Name, int(LostAfter/time.Minute))
+	return nil
 }
 
-// regained clears the mark of a workspace whose feed was read again.
-func (e *Engine) regained(w Workspace) error {
-	if e.DB.Get(lostKey(w.ID)) == "" {
-		return nil
+// checkAccess decides about a workspace the pass's list left out or that is suspected lost; ok
+// means it is not suspected (any longer) and syncs this pass.
+func (e *Engine) checkAccess(ctx context.Context, w Workspace, listed bool, again func() ([]api.Workspace, error), local bool) (ok bool, err error) {
+	m, marked := e.DB.lostMark(w.ID)
+	if !marked {
+		return false, e.suspect(w, again, false)
 	}
+	var answer error
+	if listed {
+		// Only a successful request to the workspace itself ends a suspicion, never a list.
+		if answer = e.probe(ctx, w); answer == nil {
+			return true, e.regained(w)
+		}
+		if !refused(answer) {
+			return false, answer
+		}
+	}
+	if d, ok := e.Memory.since(w.ID, e.clock()); ok {
+		m.Counted += min(max(d, 0), countCap)
+	}
+	if local {
+		m.Unuploaded = e.unuploaded(w)
+	}
+	if m.Counted < LostAfter+m.Spread {
+		if err := e.DB.putMark(w.ID, m); err != nil {
+			return false, err
+		}
+		if listed {
+			return false, errStillListed
+		}
+		return false, nil
+	}
+	// The bound: a second list must leave it out, and the workspace itself refuse.
+	list, err := again()
+	if err == nil && slices.ContainsFunc(list, func(s api.Workspace) bool { return s.ID == w.ID }) {
+		m.Spread += rand.N(lostSpread) // asked again after a while, not every pass
+		err = errStillListed
+		if !listed {
+			err = nil
+		}
+	}
+	if err != nil {
+		return false, errors.Join(err, e.DB.putMark(w.ID, m))
+	}
+	if err := e.DB.putMark(w.ID, m); err != nil {
+		return false, err
+	}
+	if !listed {
+		answer = e.probe(ctx, w)
+	}
+	if answer == nil {
+		// The workspace answers: its files stay, and the list is asked afresh next pass.
+		return false, e.regained(w)
+	}
+	if !refused(answer) {
+		return false, answer
+	}
+	if err := e.sameAccount(ctx); err != nil {
+		return false, err
+	}
+	return false, e.lose(w)
+}
+
+// probe asks the workspace itself, signed in: its feed from the cursor, or the first page of
+// its snapshot before it has one. A 410 answers too: the feed is there, the cursor too old.
+func (e *Engine) probe(ctx context.Context, w Workspace) error {
+	var err error
+	if w.Cursor < 0 {
+		_, err = e.API.Snapshot(ctx, w.ID, "")
+	} else if _, err = e.API.Changes(ctx, w.ID, w.Cursor); api.Status(err) == 410 {
+		err = nil
+	}
+	return err
+}
+
+// sameAccount checks that the server refusing a workspace is still the one this computer
+// signed in to, as the same account; a lookup that fails decides nothing.
+func (e *Engine) sameAccount(ctx context.Context) error {
+	a, err := e.API.DeviceAccount(ctx)
+	if api.Status(err) == 404 && e.DB.Get("issuer") == "" {
+		return nil // an older server, which has no account route
+	}
+	if err != nil {
+		return err
+	}
+	if held := e.DB.Get("issuer"); held != "" && (held != a.Issuer || e.DB.Get("sub") != a.Sub || e.DB.Get("org_id") != a.OrgID) ||
+		held == "" && e.DB.Get("user_id") != "" && e.DB.Get("user_id") != a.UserID {
+		return errors.New(brand.Name + " returned a different account identity; files are kept")
+	}
+	return nil
+}
+
+// unuploaded counts files added or edited here since the last sync, for the status.
+func (e *Engine) unuploaded(w Workspace) int {
+	n := 0
+	e.edits(w, func(string) error { n++; return nil })
+	return n
+}
+
+// regained clears the mark of a workspace that answered again.
+func (e *Engine) regained(w Workspace) error {
+	e.Memory.uncount(w.ID)
 	if err := e.DB.Set(lostKey(w.ID), ""); err != nil {
 		return err
 	}
-	e.warn("%s is listed by the server again; syncing resumed", w.Name)
+	e.warn("%s answered the server's access check; its files are kept and its syncing resumes", w.Name)
 	return nil
 }
 
 func (e *Engine) lose(w Workspace) error {
+	e.Memory.uncount(w.ID)
 	if err := e.evict(w, ""); err != nil {
 		return err
 	}

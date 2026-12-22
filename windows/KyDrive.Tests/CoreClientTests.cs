@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace KyDrive.Tests;
 
 public class CoreClientTests
@@ -91,6 +93,16 @@ public class CoreClientTests
         Assert.True(s.Linked);
         Assert.Equal("idle", s.State);
         Assert.Equal(3, Assert.Single(s.Workspaces!).HeldDeletes);
+    }
+
+    [Fact]
+    public async Task PausedWorkspaceSaysSo()
+    {
+        using var core = new FakeCore();
+        core.Status = JsonNode.Parse("""{"Linked":true,"State":"idle","Workspaces":[{"ID":"w1","Name":"Docs","Dir":"Docs","HeldDeletes":0,"AccessCheck":true,"Unuploaded":2}]}""")!;
+        var w = Assert.Single((await new CoreClient(core.Path).Status()).Workspaces!);
+        Assert.True(w.AccessCheck);
+        Assert.Equal("Access to Docs is being checked; syncing is paused and its files are kept. 2 files added or edited here have not uploaded.", w.AccessCheckText());
     }
 
     [Fact]

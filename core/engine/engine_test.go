@@ -47,6 +47,7 @@ type env struct {
 	e    *Engine
 	ws   string
 	root string
+	mono time.Duration // the engine's monotonic clock once counting() gave it one
 }
 
 // via sends the engine's requests to front (a test proxy) while they stay addressed, and
@@ -410,12 +411,12 @@ func TestLostAccessKeepsUnsynced(t *testing.T) {
 	v.write("edited.txt", "my edit")
 	v.write("a/new.txt", "new work")
 	v.r.DropAccess(t, v.ws)
+	v.counting()
 	v.sync() // suspected: nothing goes yet
 	if !v.exists("edited.txt") {
 		t.Fatal("removed at the first sign")
 	}
-	v.later(LostAfter)
-	v.sync()
+	v.passes(LostAfter + lostSpread + time.Minute)
 	if v.exists("") {
 		t.Fatalf("workspace folder still here: %v", tree(t, v.path("")))
 	}
