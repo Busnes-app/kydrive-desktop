@@ -318,7 +318,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			if !local {
 				continue
 			}
-			if err := e.deletes(ctx, w, nil, true); err != nil {
+			if err := e.deletes(ctx, w, nil, true, &waits{}); err != nil {
 				return err
 			}
 			if w, err = e.workspace(w.ID); err != nil {
@@ -405,6 +405,9 @@ func (e *Engine) readerEdits(w Workspace) error {
 		return e.DB.AddIssueOnce(w.ID, rel, "readonly", "read-only workspace; not uploaded")
 	})
 	if err != nil {
+		return err
+	}
+	if _, err := e.DB.SetWaiting(w.ID, nil, ""); err != nil { // a reader has nothing to send
 		return err
 	}
 	// A synced copy deleted here comes back with a restore snapshot: kept as a pending
@@ -705,7 +708,7 @@ func (e *Engine) checkAccess(ctx context.Context, w Workspace, listed bool, agai
 func (e *Engine) probe(ctx context.Context, w Workspace) (probeAnswer, error) {
 	if w.Cursor >= 0 {
 		_, err := e.API.Changes(ctx, w.ID, w.Cursor)
-		if ae := (*api.Error)(nil); !errors.As(err, &ae) || !ae.CursorExpired() {
+		if !cursorExpired(err) {
 			return answerOf(err), err
 		}
 	}

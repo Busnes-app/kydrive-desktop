@@ -83,7 +83,7 @@ func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
 	}
 	for w.Cursor != head {
 		ch, err := e.API.Changes(ctx, w.ID, w.Cursor)
-		if api.Status(err) == 410 {
+		if cursorExpired(err) {
 			return e.snapshot(ctx, w)
 		}
 		if err != nil {
@@ -117,6 +117,13 @@ func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
 	return nil
 }
 
+// cursorExpired reports KyDrive's own answer that the feed no longer reaches back to the
+// cursor. Any other 410 (a proxy's page) says nothing about the feed and is an error.
+func cursorExpired(err error) bool {
+	ae := (*api.Error)(nil)
+	return errors.As(err, &ae) && ae.CursorExpired()
+}
+
 func rank(c api.Change) int {
 	switch {
 	case c.Removed:
@@ -143,12 +150,16 @@ func (e *Engine) apply(ctx context.Context, w Workspace, c api.Change) error {
 		if err != nil || it == nil {
 			return cmpErr(err, errSnapshot)
 		}
-		if e.echo(w, it, c.Folder.Parent, c.Folder.Name, 0, "") {
-			return nil
+		if same, err := e.echo(w, it, c.Folder.Parent, c.Folder.Name, 0, ""); err != nil || same {
+			return err
 		}
 		return e.upsertFolder(w, *c.Folder)
 	case c.File != nil:
-		if it, err := e.DB.Item(c.ID); err != nil || e.echo(w, it, c.File.Parent, c.File.Name, c.File.Revision, c.File.Digest) {
+		it, err := e.DB.Item(c.ID)
+		if err != nil {
+			return err
+		}
+		if same, err := e.echo(w, it, c.File.Parent, c.File.Name, c.File.Revision, c.File.Digest); err != nil || same {
 			return err
 		}
 		return e.retryLater(ctx, w, *c.File, e.upsertFile(ctx, w, *c.File))
@@ -159,14 +170,21 @@ func (e *Engine) apply(ctx context.Context, w Workspace, c api.Change) error {
 // echo reports a feed entry the record already holds while the local copy is missing: the
 // server has nothing new (often this computer's own upload or folder coming back), so the
 // missing copy is a local move or delete for the push to send. Pulling it back would undo it.
-// A snapshot still restores missing copies.
-func (e *Engine) echo(w Workspace, old *Item, parent, name string, rev int64, digest string) bool {
+// A snapshot still restores missing copies. The server has shown the item, so it no longer
+// waits (Item.HeadBack) and the push may send that move or delete.
+func (e *Engine) echo(w Workspace, old *Item, parent, name string, rev int64, digest string) (bool, error) {
 	if old == nil || old.Workspace != w.ID || old.State != "synced" || old.Parent != parent || old.Name != name ||
 		old.Revision != rev || old.Digest != digest {
-		return false
+		return false, nil
 	}
-	p, err := e.abs(w, old.Path)
-	return err == nil && missing(p)
+	if p, err := e.abs(w, old.Path); err != nil || !missing(p) {
+		return false, nil
+	}
+	if !old.HeadBack {
+		return true, nil
+	}
+	old.HeadBack = false
+	return true, e.DB.PutItem(*old)
 }
 
 // removeLater keeps a server removal that cannot finish here (a file open elsewhere, no
@@ -239,7 +257,10 @@ func (e *Engine) snapshot(ctx context.Context, w Workspace) error {
 			return false, nil
 		}
 		it, err := e.DB.Item(id)
-		return err == nil && e.echo(w, it, parent, name, rev, digest), err
+		if err != nil {
+			return false, err
+		}
+		return e.echo(w, it, parent, name, rev, digest)
 	}
 	var folders []api.Folder
 	var files []api.File
@@ -770,7 +791,7 @@ func (e *Engine) keep(it Item) error {
 
 // download fetches f into a temporary file beside its destination, checks it against the
 // server's digest, and renames it into place only if the destination is still free or still
-// the unchanged copy of f.
+// the unchanged copy of f, and mayDelete lets f replace that copy.
 func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel string) error {
 	p, err := e.abs(w, rel)
 	if err != nil {
@@ -838,6 +859,10 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		// Never opened unless a regular file: a FIFO put there would block the hash.
 		if old == nil || old.Path != rel || old.State != "synced" || !fi.Mode().IsRegular() || !e.sameContent(p, old.Digest) {
 			_, err := e.DB.AddRetry(w.ID, f) // changed meanwhile; the next pass decides again
+			return err
+		}
+		if f.Digest != old.Digest && !mayDelete(deleteFacts{Cause: causeReplaced, HeadBack: old.HeadBack}) {
+			_, err := e.DB.AddRetry(w.ID, f) // back meanwhile; the next pass keeps it in Unsynced/
 			return err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {

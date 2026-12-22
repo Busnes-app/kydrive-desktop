@@ -217,6 +217,9 @@ func (d *DB) DropWorkspace(id string) error {
 	if err := errors.Join(d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
+	if _, err := d.SetWaiting(id, nil, ""); err != nil {
+		return err
+	}
 	_, err := d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
 	return err
 }
@@ -390,6 +393,43 @@ func (d *DB) AddIssueOnce(workspace, path, kind, detail string) error {
 		WHERE NOT EXISTS (SELECT 1 FROM issues WHERE workspace=? AND path=? AND kind=?)`,
 		workspace, path, kind, detail, time.Now().Unix(), workspace, path, kind)
 	return err
+}
+
+// SetWaiting makes paths the workspace's issues of kind waiting and returns the new ones; what
+// no longer waits leaves the list.
+func (d *DB) SetWaiting(workspace string, paths []string, detail string) (added []string, err error) {
+	rows, err := d.db.Query(`SELECT path FROM issues WHERE workspace=? AND kind='waiting'`, workspace)
+	if err != nil {
+		return nil, err
+	}
+	listed := map[string]bool{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		listed[p] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		if !listed[p] {
+			if err := d.AddIssue(workspace, p, "waiting", detail); err != nil {
+				return added, err
+			}
+			added = append(added, p)
+		}
+		delete(listed, p)
+	}
+	for p := range listed {
+		if _, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND kind='waiting' AND path=?`, workspace, p); err != nil {
+			return added, err
+		}
+	}
+	return added, nil
 }
 
 func (d *DB) Issues() ([]Issue, error) {

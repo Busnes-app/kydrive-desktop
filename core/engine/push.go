@@ -81,11 +81,54 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 	return out, err
 }
 
+// waits collects what a push leaves alone: an item the server has not shown since its head
+// went back (Item.HeadBack), whose recorded revision may name other content there, and what
+// was moved or made under a folder that waits. A pull settles them.
+type waits struct {
+	moved map[string]bool // by item ID: moved here, the move not sent
+	dirs  map[string]bool // by local path: folders below which nothing is new on the server; true if listed
+	paths []string        // to show as waiting
+}
+
+const waitingWhy = "waiting: the server went back to an earlier state and this item is not settled with it yet; nothing is sent for it until then"
+
+// holds reports that the entry n waits. it is its record, m the item moved to it, each nil
+// when there is none.
+func (ws *waits) holds(e *Engine, n entry, it, m *Item) bool {
+	listed, under := ws.dirs[path.Dir(n.rel)]
+	if !(it != nil && it.HeadBack || m != nil && m.HeadBack || it == nil && under) {
+		return false
+	}
+	if m != nil {
+		ws.moved[m.ID] = true
+	}
+	if !listed && (it == nil || !n.dir() && e.changed(*it, n.p, n.fi) && !(n.fi.Mode().IsRegular() && e.sameContent(n.p, it.Digest))) {
+		ws.paths = append(ws.paths, n.rel)
+		listed = true
+	}
+	if n.dir() {
+		ws.dirs[n.rel] = listed
+	}
+	return true
+}
+
 // push sends local changes, parents first: moves, new folders, new files and versions, then
-// deletes.
+// deletes. What waits (waits) is neither sent nor deleted, and listed.
 func (e *Engine) push(ctx context.Context, w Workspace) error {
+	ws := &waits{moved: map[string]bool{}, dirs: map[string]bool{}}
+	if err := e.pushAll(ctx, w, ws); err != nil {
+		return err
+	}
+	added, err := e.DB.SetWaiting(w.ID, ws.paths, waitingWhy)
+	for _, rel := range added {
+		e.warn("%s in %s waits: the server went back to an earlier state and has not settled it yet", rel, w.Name)
+	}
+	return err
+}
+
+func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 	if _, err := os.Lstat(e.dir(w)); errors.Is(err, fs.ErrNotExist) {
-		return e.deletes(ctx, w, nil, true)
+		return e.deletes(ctx, w, nil, true, ws)
 	}
 	entries, err := e.scan(w)
 	if err != nil {
@@ -103,20 +146,25 @@ func (e *Engine) push(ctx context.Context, w Workspace) error {
 		if err != nil {
 			return err
 		}
-		if it == nil {
-			if m, ok := gone[n.inode]; ok && n.dir() == (m.Kind == "folder") &&
-				(n.dir() || (n.fi.Size() == m.LocalSize && n.fi.ModTime().UnixNano() == m.LocalMtime)) {
-				err := e.move(ctx, w, n, m)
-				if err == nil {
-					if gone, err = e.gone(w, entries); err != nil {
-						return err
-					}
-					continue
-				}
-				// Not movable: it becomes a create here and a delete below.
-				if err := e.itemErr(w, n.rel, err); err != nil {
+		var from *Item
+		if m, ok := gone[n.inode]; it == nil && ok && n.dir() == (m.Kind == "folder") &&
+			(n.dir() || (n.fi.Size() == m.LocalSize && n.fi.ModTime().UnixNano() == m.LocalMtime)) {
+			from = &m
+		}
+		if ws.holds(e, n, it, from) {
+			continue
+		}
+		if from != nil {
+			err := e.move(ctx, w, n, *from)
+			if err == nil {
+				if gone, err = e.gone(w, entries); err != nil {
 					return err
 				}
+				continue
+			}
+			// Not movable: it becomes a create here and a delete below.
+			if err := e.itemErr(w, n.rel, err); err != nil {
+				return err
 			}
 		}
 		switch {
@@ -141,7 +189,7 @@ func (e *Engine) push(ctx context.Context, w Workspace) error {
 			return err
 		}
 	}
-	return e.deletes(ctx, w, entries, false)
+	return e.deletes(ctx, w, entries, false, ws)
 }
 
 // sameCopy reports a changed file whose content is still the synced one, recording its new
@@ -365,7 +413,9 @@ func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
 
 // deletes trashes synced items that vanished locally. A pass that would remove more than half
 // of a workspace and more than 20 items, or the whole workspace folder, waits for the user.
-func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, folderGone bool) error {
+// An item that waits is not trashed, nor is a folder it is recorded in, which would take it
+// along; the rest of that folder goes one by one.
+func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, folderGone bool, ws *waits) error {
 	at := map[string]bool{}
 	for _, n := range entries {
 		if err := e.canceled(); err != nil {
@@ -377,8 +427,19 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	if err != nil {
 		return err
 	}
+	stays := map[string]bool{} // by recorded path: what waits and every folder above it
+	for _, it := range items {
+		if it.HeadBack || ws.moved[it.ID] {
+			for p := it.Path; p != "." && !stays[p]; p = path.Dir(p) {
+				stays[p] = true
+			}
+		}
+	}
+	under := func(dirs []string, p string) bool {
+		return slices.ContainsFunc(dirs, func(d string) bool { return strings.HasPrefix(p, d+"/") })
+	}
 	var top []Item
-	var aliased []string
+	var aliased, moved, listed []string
 	count, total := 0, 0
 	for _, it := range items {
 		if err := e.canceled(); err != nil {
@@ -392,7 +453,14 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		if it.State != "synced" || (ok && dir == (it.Kind == "folder")) {
 			continue
 		}
-		if slices.ContainsFunc(aliased, func(a string) bool { return strings.HasPrefix(it.Path, a+"/") }) {
+		if under(aliased, it.Path) {
+			continue
+		}
+		if under(moved, it.Path) {
+			continue
+		}
+		if ws.moved[it.ID] {
+			moved = append(moved, it.Path) // not deleted: its new place waits, with all in it
 			continue
 		}
 		if ok && it.Kind == "folder" && finderAlias(filepath.Join(e.dir(w), filepath.FromSlash(it.Path))) {
@@ -420,11 +488,18 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 				continue
 			}
 		}
+		if stays[it.Path] {
+			if !under(listed, it.Path) {
+				listed = append(listed, it.Path)
+			}
+			continue
+		}
 		count++
 		if len(top) == 0 || !strings.HasPrefix(it.Path, top[len(top)-1].Path+"/") {
 			top = append(top, it)
 		}
 	}
+	ws.paths = append(ws.paths, listed...)
 	if err := e.canceled(); err != nil {
 		return err
 	}
@@ -513,7 +588,7 @@ func (e *Engine) changedUnder(ctx context.Context, w Workspace, items, top []Ite
 	busy := map[string]bool{}
 	for after := w.Cursor; len(under) > 0; {
 		ch, err := e.API.Changes(ctx, w.ID, after)
-		if api.Status(err) == 410 {
+		if cursorExpired(err) {
 			for _, t := range under {
 				if err := e.canceled(); err != nil {
 					return nil, err

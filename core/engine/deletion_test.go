@@ -11,11 +11,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/Busnes-app/kydrive-desktop/core/api"
 )
 
 // all matches every value of a field in a mayDeleteYes row.
@@ -319,9 +323,12 @@ func TestHeadBackDeletesNothing(t *testing.T) {
 }
 
 // headBack makes the next list report the workspace's head as 0, once per Store(true).
-func (v *env) headBack() *atomic.Bool {
+func (v *env) headBack() *atomic.Bool { return v.headBackFront(nil) }
+
+// headBackFront is headBack behind a proxy that answers what handle takes.
+func (v *env) headBackFront(handle func(w http.ResponseWriter, r *http.Request) bool) *atomic.Bool {
 	back := new(atomic.Bool)
-	v.frontLists(nil, func(list []map[string]any) []map[string]any {
+	v.frontLists(handle, func(list []map[string]any) []map[string]any {
 		if back.Swap(false) {
 			for _, m := range list {
 				if m["id"] == v.ws {
@@ -504,5 +511,313 @@ func TestHeadBackSnapshotCutOff(t *testing.T) {
 	}
 	if v.e.DB.Get(headBackKey(v.ws)) != "" {
 		t.Fatal("an unchoose left the snapshot due")
+	}
+}
+
+// A copy that comes back to its place while the restored server's version downloads is not
+// overwritten: the next pass keeps it in Unsynced/. Fake only, as above.
+func TestHeadBackCopyPutBackDuringDownload(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, map[string]string{"a.txt": "here"})
+	away := filepath.Join(t.TempDir(), "a.txt")
+	var once sync.Once
+	back := v.headBackFront(func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/download") {
+			once.Do(func() {
+				if err := os.Rename(away, v.path("a.txt")); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		return false
+	})
+	f.restoreFile(t, v.ws, "a.txt", "server", 0)
+	if err := os.Rename(v.path("a.txt"), away); err != nil {
+		t.Fatal(err)
+	}
+	back.Store(true)
+	v.sync()
+	if v.read("a.txt") != "here" {
+		t.Fatal("the copy put back during the download was overwritten")
+	}
+	v.restart()
+	v.sync()
+	if v.kept("a.txt") != "here" || v.read("a.txt") != "server" {
+		t.Fatalf("not settled: %q in Unsynced/, %q in place", v.kept("a.txt"), v.read("a.txt"))
+	}
+}
+
+// waiting lists the paths shown as waiting.
+func (v *env) waiting() []string {
+	v.t.Helper()
+	issues, err := v.e.DB.Issues()
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	var out []string
+	for _, i := range issues {
+		if i.Kind == "waiting" {
+			out = append(out, i.Path)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Nothing is sent for an item the server has not shown since its head went back: the revision
+// recorded here may name other content there. An edit, a delete, a rename and a folder wait,
+// listed, until a pull settles the item. Fake only, as above.
+func TestHeadBackSendsNothingForWhatWaits(t *testing.T) {
+	type tc struct {
+		change  func(t *testing.T, v *env)
+		waiting []string
+		server  map[string]string // while it waits; "" is not there
+		after   map[string]string // here and on the server once settled
+		kept    map[string]string
+	}
+	rename := func(from, to string) func(*testing.T, *env) {
+		return func(t *testing.T, v *env) {
+			if err := os.Rename(v.path(from), v.path(to)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	remove := func(rel string) func(*testing.T, *env) {
+		return func(t *testing.T, v *env) {
+			if err := os.RemoveAll(v.path(rel)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, c := range map[string]tc{
+		"edit": {
+			change: func(t *testing.T, v *env) { v.write("d/a.txt", "edited here") }, waiting: []string{"d/a.txt"},
+			server: map[string]string{"d/a.txt": "server"},
+			after:  map[string]string{"d/a.txt": "server", "d/ok.txt": "ok"},
+			kept:   map[string]string{"d/a.txt": "edited here"},
+		},
+		"delete": {
+			change: remove("d/a.txt"), waiting: []string{"d/a.txt"},
+			server: map[string]string{"d/a.txt": "server"},
+			after:  map[string]string{"d/a.txt": "server", "d/ok.txt": "ok"},
+		},
+		"rename": {
+			change: rename("d/a.txt", "d/b.txt"), waiting: []string{"d/b.txt"},
+			server: map[string]string{"d/a.txt": "server", "d/b.txt": ""},
+			after:  map[string]string{"d/a.txt": "server", "d/b.txt": "here", "d/ok.txt": "ok"},
+		},
+		"delete its folder": {
+			change: remove("d"), waiting: []string{"d"},
+			server: map[string]string{"d/a.txt": "server", "d/ok.txt": ""},
+			after:  map[string]string{"d/a.txt": "server", "d/ok.txt": ""},
+		},
+		"rename its folder": {
+			change: rename("d", "e"), // the folder itself was confirmed
+			server: map[string]string{"e/a.txt": "server", "e/ok.txt": "ok"},
+			after:  map[string]string{"e/a.txt": "server", "e/ok.txt": "ok", "d/a.txt": ""},
+			kept:   map[string]string{"e/a.txt": "here"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			v := setupOn(t, f, map[string]string{"d/a.txt": "here", "d/ok.txt": "ok"})
+			back := v.headBack()
+			v.e.Memory = NewMemory() // the retry backs off: pulls leave it to the pushes
+			f.restoreFile(t, v.ws, "d/a.txt", "server", 0)
+			dir := filepath.Join(v.root, Unsynced)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			readOnly(t, dir)
+			back.Store(true)
+			v.sync()
+			v.sync() // the retry fails once, so it backs off
+			if v.read("d/a.txt") != "here" {
+				t.Fatal("the copy was overwritten")
+			}
+			if len(v.waiting()) != 0 {
+				t.Fatal("an unchanged copy is listed as waiting to be sent")
+			}
+			c.change(t, v)
+			for range 2 {
+				v.sync()
+				for rel, want := range c.server {
+					if got, ok := f.Read(t, v.ws, rel); string(got) != want || ok != (want != "") {
+						t.Fatalf("%s on the server while it waits: %q %v, want %q", rel, got, ok, want)
+					}
+				}
+				if got := v.waiting(); !slices.Equal(got, c.waiting) {
+					t.Fatalf("listed as waiting: %q, want %q", got, c.waiting)
+				}
+			}
+			os.Chmod(dir, 0o755)
+			for range 2 {
+				v.restart()
+				v.sync()
+			}
+			for rel, want := range c.after {
+				got, ok := f.Read(t, v.ws, rel)
+				if string(got) != want || ok != (want != "") || v.exists(rel) != ok || ok && v.read(rel) != want {
+					t.Fatalf("%s once settled: %q %v on the server, here %v, want %q", rel, got, ok, v.exists(rel), want)
+				}
+			}
+			for rel, want := range c.kept {
+				if v.kept(rel) != want {
+					t.Fatalf("%s in Unsynced/: %q, want %q", rel, v.kept(rel), want)
+				}
+			}
+			if got := v.waiting(); len(got) != 0 {
+				t.Fatalf("still listed as waiting: %q", got)
+			}
+		})
+	}
+}
+
+// The notice that something waits goes when the workspace is no longer chosen or only read.
+func TestHeadBackWaitingEnds(t *testing.T) {
+	for _, reader := range []bool{false, true} {
+		f := newFake(t)
+		v := setupOn(t, f, map[string]string{"a.txt": "here"})
+		role := "editor"
+		v.frontLists(nil, func(list []map[string]any) []map[string]any {
+			for _, m := range list {
+				m["role"] = role
+				if role == "editor" {
+					m["head"] = 0
+				}
+			}
+			return list
+		})
+		f.restoreFile(t, v.ws, "a.txt", "server", 0)
+		dir := filepath.Join(v.root, Unsynced)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		readOnly(t, dir)
+		v.write("a.txt", "edited here")
+		v.sync()
+		if got := v.waiting(); !slices.Equal(got, []string{"a.txt"}) {
+			t.Fatalf("listed as waiting: %q", got)
+		}
+		if reader {
+			role = "reader"
+			v.sync()
+		} else {
+			os.Chmod(dir, 0o755)
+			if err := v.e.Choose(context.Background(), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := v.waiting(); len(got) != 0 {
+			t.Fatalf("reader %v: still listed as waiting: %q", reader, got)
+		}
+	}
+}
+
+// A folder the restored server has under another name, which cannot move there yet, waits
+// with everything moved into it or renamed with it: none of it is trashed on the server.
+func TestHeadBackFolderWaits(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, map[string]string{"d/x.txt": "x", "top.txt": "top", "other/y.txt": "y"})
+	back := v.headBack()
+	f.mu.Lock()
+	f.find(v.ws, "d").name = "z" // no feed entry, as a restored server has it
+	f.mu.Unlock()
+	v.write("z", "in the way")
+	now := time.Now()
+	if err := os.Chtimes(v.path("z"), now, now); err != nil {
+		t.Fatal(err)
+	}
+	v.e.Settle = time.Hour // z is still being written: not sent, so it stays in the way
+	back.Store(true)
+	v.sync()
+	for _, m := range [][2]string{{"top.txt", "d/top.txt"}, {"other", "d/other"}, {"d", "e"}} {
+		if err := os.Rename(v.path(m[0]), v.path(m[1])); err != nil {
+			t.Fatal(err)
+		}
+		switch m[0] {
+		case "other":
+			v.write("d/new.txt", "new")
+		case "d":
+			v.write("e/x.txt", "x edited") // no longer recognised as d/x.txt moved
+		}
+		v.sync()
+		got := f.Paths(t, v.ws)
+		slices.Sort(got)
+		if want := []string{"other/y.txt", "top.txt", "z/x.txt"}; !slices.Equal(got, want) {
+			t.Fatalf("after moving %s: the server has %q, want %q", m[0], got, want)
+		}
+		if len(v.waiting()) == 0 {
+			t.Fatalf("after moving %s: nothing is listed as waiting", m[0])
+		}
+	}
+	if err := os.Remove(v.path("z")); err != nil {
+		t.Fatal(err)
+	}
+	v.e.Settle = 0
+	for range 3 {
+		v.restart()
+		v.sync()
+	}
+	for rel, want := range map[string]string{"e/x.txt": "x edited", "e/top.txt": "top", "e/other/y.txt": "y", "e/new.txt": "new"} {
+		if v.read(rel) != want || v.remote(rel) != want {
+			t.Fatalf("%s did not settle", rel)
+		}
+	}
+	if got := v.waiting(); len(got) != 0 {
+		t.Fatalf("still listed as waiting: %q", got)
+	}
+}
+
+// A file and a folder deleted here, which the restored server still has as recorded, are
+// confirmed by its snapshot: the delete is sent.
+func TestHeadBackConfirmsADeletedCopy(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "a", "d/x.txt": "x", "b.txt": "b"})
+	back := v.headBack()
+	for _, rel := range []string{"a.txt", "d"} {
+		if err := os.RemoveAll(v.path(rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back.Store(true)
+	v.sync()
+	if got := v.r.Paths(t, v.ws); !slices.Equal(got, []string{"b.txt"}) {
+		t.Fatalf("the server has %q, want only b.txt", got)
+	}
+	if v.exists("a.txt") || v.exists("d") || len(v.waiting()) != 0 {
+		t.Fatal("the deletes were undone or wait")
+	}
+}
+
+// A 410 that is not KyDrive's own (a proxy's) is an error of the pass: no snapshot, and
+// nothing here or in the record changes.
+func TestPlainGoneTakesNoSnapshot(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "a", "b.txt": "b"})
+	var on atomic.Bool
+	var snapshots atomic.Int32
+	v.frontLists(func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/snapshot") {
+			snapshots.Add(1)
+		}
+		if on.Load() && strings.HasSuffix(r.URL.Path, "/changes") {
+			http.Error(w, "gone", http.StatusGone)
+			return true
+		}
+		return false
+	}, nil)
+	before, _ := v.e.workspace(v.ws)
+	v.r.Remove(t, v.ws, "b.txt")
+	on.Store(true)
+	if err := v.e.Sync(context.Background()); api.Status(err) != http.StatusGone {
+		t.Fatalf("the pass ended with %v", err)
+	}
+	after, _ := v.e.workspace(v.ws)
+	if snapshots.Load() != 0 || !v.exists("b.txt") || after != before {
+		t.Fatalf("%d snapshots, b.txt here %v, record %+v, was %+v", snapshots.Load(), v.exists("b.txt"), after, before)
+	}
+	on.Store(false)
+	v.sync()
+	if v.exists("b.txt") || snapshots.Load() != 0 {
+		t.Fatal("the feed did not go on")
 	}
 }
