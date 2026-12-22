@@ -74,7 +74,8 @@ jobs:
             mkdir -p "$d/src"
             git -C .. archive HEAD | tar -x -C "$d/src"
             for t in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64; do
-              (cd "$d/src/core" && CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath -ldflags=-buildid= -o "$d/kydrive-sync-${t/\//-}" ./cmd/kydrive-sync)
+              tags=; [ "${t%/*}" != linux ] || tags=httpsonly # as the Flatpak manifest builds it
+              (cd "$d/src/core" && CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -tags="$tags" -trimpath -ldflags=-buildid= -o "$d/kydrive-sync-${t/\//-}" ./cmd/kydrive-sync)
               go version -m "$d/kydrive-sync-${t/\//-}" | grep -Eq 'DefaultGODEBUG=([^,]*,)*fips140=on(,|$)'
             done
           done
@@ -87,6 +88,9 @@ jobs:
       # The self-hosted Ky build differs only in the names users see (core/brand).
       - name: Ky brand build
         run: go vet -tags ky ./... && go test -tags ky ./brand ./link ./cmd/kydrive-sync
+      # The Flatpak's core has no plain-http path at all, not even to loopback.
+      - name: The packaged Linux core is https only
+        run: go vet -tags httpsonly ./... && go test -tags httpsonly -run 'HTTPSOnly|SelfHosted' -v ./cmd/kydrive-sync
       # Known vulnerabilities in the toolchain and dependencies the core links. The Go
       # version comes from core/go.mod, so a stale go line fails here, not after a release.
       - name: govulncheck
@@ -145,7 +149,13 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: timeout 120 bash scripts/smoke.sh "$RUNNER_TEMP/kydrive-server" "$RUNNER_TEMP/kydrive-sync"
 
+  # Once per brand: names, theme, sign-in choices and icon differ (linux/AGENTS.md).
   linux-shell:
+    name: Linux shell (${{ matrix.brand }})
+    strategy:
+      fail-fast: false
+      matrix:
+        brand: [krotri, ky]
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -163,22 +173,31 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript \
             qml6-module-org-kde-kirigami dbus-daemon
-      - run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKY_BRAND=${{ matrix.brand }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure --parallel 4
-      # The self-hosted build: its names, theme, address field and icon.
-      - name: Ky brand build
-        run: |
-          cmake -B build-ky -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKY_BRAND=ky
-          cmake --build build-ky
-          ctest --test-dir build-ky --output-on-failure --parallel 4
 
+  # Both brands build with scripts/flatpak.sh. Releases publish the Krotri bundle only; the Ky one
+  # is an artifact under another file name, which the release job does not collect.
   flatpak:
+    name: Flatpak (${{ matrix.brand }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - brand: krotri
+            file: KyDrive-linux.flatpak
+            artifact: kydrive-linux-flatpak
+          - brand: ky
+            file: KyDrive-linux-ky.flatpak
+            artifact: kydrive-linux-ky-flatpak
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: scripts/check-no-binaries.sh
       - name: Brand output matches assets/brand-build.json
         run: python3 -I scripts/brand.py --check
@@ -192,17 +211,18 @@ jobs:
         run: |
           flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak --user install -y --noninteractive flathub org.kde.Platform//6.11 org.kde.Sdk//6.11 org.freedesktop.Sdk.Extension.golang//25.08
-      - name: Build
-        run: flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=repo build-flatpak linux/packaging/flatpak/com.kysecurity.drive.yml
-      - name: Both binaries are in the bundle
-        run: test -x build-flatpak/files/bin/kydrive-sync && test -x build-flatpak/files/bin/kydrive-desktop
       # A single-file bundle; installing it pulls the KDE runtime from Flathub.
-      - name: Bundle
-        run: flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo KyDrive-linux.flatpak com.kysecurity.drive
+      - name: Build the bundle
+        env:
+          KY_BRAND: ${{ matrix.brand }}
+          FILE: ${{ matrix.file }}
+        run: scripts/flatpak.sh "$FILE"
+      - name: Both binaries are in the bundle
+        run: test -x build-flatpak/app/files/bin/kydrive-sync && test -x build-flatpak/app/files/bin/kydrive-desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kydrive-linux-flatpak
-          path: KyDrive-linux.flatpak
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.file }}
           if-no-files-found: error
 
   macos-shell:
