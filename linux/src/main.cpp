@@ -2,6 +2,9 @@
 #include "Autostart.h"
 #include "Brand.h"
 #include "CoreClient.h"
+#include "Device.h"
+#include "FileBrowser.h"
+#include "Portal.h"
 
 #include <KDBusService>
 #include <KLocalizedQmlContext>
@@ -51,10 +54,14 @@ int main(int argc, char* argv[])
 
     CoreClient core(CoreClient::defaultSocketPath(), QStringLiteral(KYDRIVE_SYNC_PATH));
     loadBundledFonts();
+    Portal portal;
+    FileBrowser files(&core, &portal);
     QQmlApplicationEngine engine;
     KLocalization::setupLocalizedContext(&engine);
     engine.rootContext()->setContextProperty(QStringLiteral("Core"), &core);
     engine.rootContext()->setContextProperty(QStringLiteral("brandName"), QStringLiteral(KY_BRAND_NAME));
+    engine.rootContext()->setContextProperty(QStringLiteral("deviceWord"), deviceWord());
+    engine.rootContext()->setContextProperty(QStringLiteral("Files"), &files);
     engine.rootContext()->setContextProperty(QStringLiteral("legal"), legalFooter());
     QSettings settings;
     Appearance appearance(&settings);

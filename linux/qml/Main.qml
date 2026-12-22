@@ -3,7 +3,7 @@ import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// The app window: link this computer, then choose workspaces, answer held deletes, see
+// The app window: link this device, then choose workspaces, answer held deletes, see
 // conflicts and unlink. Everything shown comes from the core (Core = CoreClient).
 Kirigami.ApplicationWindow {
     id: root
@@ -17,18 +17,48 @@ Kirigami.ApplicationWindow {
     readonly property bool linked: Core.status.Linked === true
     // Before the first link there is nothing to list or add to: the link form does it.
     readonly property bool hasAccounts: Core.accounts.length > 0 || linked || signedOut || addingAccount
+    // Krotri build: the second choice, the form for someone's own server, is open.
+    property bool selfHosted: false
     // The server a link goes to without asking: a revoked account's own (the core restores its
-    // link there), else the Krotri build's. Empty in the Ky build, which asks.
+    // link there), else the Krotri build's. Empty where the form asks: the Ky build, and
+    // "Use a self-hosted server" in the Krotri one.
     readonly property string fixedServer: Core.hostedServer === "" ? ""
-        : !addingAccount && Core.status.State === "revoked" && Core.status.Server ? Core.status.Server : Core.hostedServer
-    // KyDrive stopped accepting this computer's credential: sign in again to the same account.
+        : restoring ? Core.status.Server : selfHosted ? "" : Core.hostedServer
+    readonly property bool restoring: Core.hostedServer !== "" && !addingAccount && Core.status.State === "revoked" && !!Core.status.Server
+    // Encrypted workspaces can be read only in the browser.
+    readonly property var encrypted: linked ? Core.workspaces.filter(w => w.Encrypted) : []
+    // KyDrive stopped accepting this device's credential: sign in again to the same account.
     readonly property bool signedOut: Core.status.State === "signed_out" && !!Core.status.Server
 
     Connections {
         target: Core
-        function onLinkingChanged() { if (!Core.linking && Core.error === "") root.addingAccount = false }
+        function onLinkingChanged() { if (!Core.linking && Core.error === "") { root.addingAccount = false; root.selfHosted = false } }
+        // The files in view belong to the account that was selected.
+        function onAccountIDChanged() { root.closeFiles() }
     }
-    onLinkedChanged: if (linked) Core.loadWorkspaces()
+    // The file browser covers the page while it is open; closing it shows the page as it was.
+    function showFiles(workspace) {
+        Files.open(workspace.ID)
+        filesPage.workspaceName = workspace.Name
+        filesPage.active = true
+    }
+    function closeFiles() {
+        filesPage.active = false
+        Files.close()
+    }
+    pageStack.visible: !filesPage.active
+    Loader {
+        id: filesPage
+        property string workspaceName
+        anchors.fill: parent
+        active: false
+        sourceComponent: FilesPage {
+            ky: root.ky
+            workspaceName: filesPage.workspaceName
+            onFinished: Qt.callLater(root.closeFiles)
+        }
+    }
+    onLinkedChanged: if (linked) Core.loadWorkspaces(); else closeFiles()
     function showAppearance() {
         appearanceDialog.open()
     }
@@ -120,7 +150,7 @@ Kirigami.ApplicationWindow {
 
     pageStack.initialPage: Kirigami.ScrollablePage {
         id: page
-        title: root.linked || root.signedOut ? Core.status.Server : i18n("Link this computer")
+        title: root.linked || root.signedOut ? Core.status.Server : i18n("Link this %1", deviceWord)
         background: Rectangle { color: theme.bg }
         Component.onCompleted: theme.paint(Kirigami.Theme, () => theme.bg)
 
@@ -211,7 +241,7 @@ Kirigami.ApplicationWindow {
                 visible: root.hasAccounts
                 text: root.addingAccount ? i18n("Cancel adding account") : i18n("Add account")
                 enabled: !Core.linking
-                onClicked: root.addingAccount = !root.addingAccount
+                onClicked: { root.selfHosted = false; root.addingAccount = !root.addingAccount }
             }
             // The page head: the linked server (or the link step) and the connection state.
             ColumnLayout {
@@ -219,7 +249,7 @@ Kirigami.ApplicationWindow {
                 spacing: Kirigami.Units.smallSpacing * 2
                 Controls.Label {
                     Layout.fillWidth: true
-                    text: root.linked || root.signedOut ? (Core.status.Server || "") : i18n("Link this computer")
+                    text: root.linked || root.signedOut ? (Core.status.Server || "") : i18n("Link this %1", deviceWord)
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     font.pixelSize: theme.typeTitle
@@ -268,7 +298,7 @@ Kirigami.ApplicationWindow {
                     theme: root.ky
                     kind: "warning"
                     visible: modelData.HeldDeletes > 0
-                    text: i18n("%1 items were deleted from %2 on this computer.", modelData.HeldDeletes, modelData.Name)
+                    text: i18n("%1 items were deleted from %2 on this %3.", modelData.HeldDeletes, modelData.Name, deviceWord)
                     KyButton {
                         theme: root.ky
                         kind: "danger"
@@ -305,7 +335,7 @@ Kirigami.ApplicationWindow {
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.typeBody
                     color: theme.inkStrong
-                    text: i18n("%1 no longer accepts this computer's sign-in. Sign in again with the same account to keep syncing your workspaces.", brandName)
+                    text: i18n("%1 no longer accepts this %2's sign-in. Sign in again with the same account to keep syncing your workspaces.", brandName, deviceWord)
                 }
                 ButtonRow {
                     Layout.topMargin: Kirigami.Units.gridUnit
@@ -329,6 +359,18 @@ Kirigami.ApplicationWindow {
             Card {
                 theme: root.ky
                 visible: root.addingAccount || (!root.linked && !root.signedOut)
+                Controls.Label {
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: Kirigami.Units.gridUnit
+                    visible: Core.hostedServer !== ""
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    font.pixelSize: theme.typeBody
+                    color: theme.inkStrong
+                    text: root.restoring ? i18n("This %1 was revoked. Link it again to %2 with the same account to keep syncing.", deviceWord, Core.status.Server)
+                        : root.selfHosted ? i18n("For a server you or your organisation runs. You sign in on that server's own page.")
+                        : i18n("Your browser opens to sign in with your Krotri Account and to approve this %1.", deviceWord)
+                }
                 // Each label sits above its full-width field.
                 FieldLabel { theme: root.ky; visible: server.visible; text: i18n("%1 address", brandName) }
                 KyField {
@@ -338,15 +380,16 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     Accessible.name: i18n("%1 address", brandName)
                     placeholderText: "https://drive.example.com"
+                    inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     enabled: !Core.linking
                 }
-                FieldLabel { theme: root.ky; text: i18n("Computer name"); Layout.topMargin: server.visible ? Kirigami.Units.gridUnit : 0 }
+                FieldLabel { theme: root.ky; text: i18n("Name of this %1", deviceWord); Layout.topMargin: server.visible ? Kirigami.Units.gridUnit : 0 }
                 KyField {
                     id: deviceName
                     theme: root.ky
                     Layout.fillWidth: true
-                    Accessible.name: i18n("Computer name")
-                    placeholderText: i18n("This computer's name")
+                    Accessible.name: i18n("Name of this %1", deviceWord)
+                    placeholderText: i18n("This %1's own name", deviceWord)
                     enabled: !Core.linking
                 }
                 ButtonRow {
@@ -354,13 +397,22 @@ Kirigami.ApplicationWindow {
                     KyButton {
                         theme: root.ky
                         kind: "primary"
-                        text: Core.linking ? i18n("Waiting for approval in your browser…") : i18n("Link")
+                        text: Core.linking ? i18n("Waiting for approval in your browser…")
+                            : Core.hostedServer !== "" && !root.selfHosted && !root.restoring ? i18n("Sign in with Krotri Account") : i18n("Link")
                         readonly property string target: root.fixedServer || server.text
                         enabled: !Core.linking && target !== ""
                         onClicked: {
-                            if (root.addingAccount) Core.addAccount(target, deviceName.text)
-                            else Core.link(target, deviceName.text)
+                            const typed = Core.hostedServer !== "" && root.fixedServer === ""
+                            if (root.addingAccount) Core.addAccount(target, deviceName.text, typed)
+                            else Core.link(target, deviceName.text, typed)
                         }
+                    }
+                    // The quieter second choice, and the way back.
+                    KyButton {
+                        theme: root.ky
+                        visible: Core.hostedServer !== "" && !root.restoring && !Core.linking
+                        text: root.selfHosted ? i18n("Use Krotri Account instead") : i18n("Use a self-hosted server")
+                        onClicked: { Core.clearError(); root.selfHosted = !root.selfHosted }
                     }
                     KyButton {
                         theme: root.ky
@@ -371,11 +423,34 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            // The way into each synced workspace's files.
+            ColumnLayout {
+                visible: root.linked && files.count > 0
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing * 2
+                SectionTitle { theme: root.ky; text: i18n("Files") }
+                Card {
+                    theme: root.ky
+                    padding: 0
+                    Repeater {
+                        id: files
+                        model: root.linked ? (Core.status.Workspaces || []) : []
+                        delegate: ActionRow {
+                            required property var modelData
+                            theme: root.ky
+                            icon.name: "folder-symbolic"
+                            text: modelData.Name
+                            onClicked: root.showFiles(modelData)
+                        }
+                    }
+                }
+            }
+
             ColumnLayout {
                 visible: root.linked
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing * 2
-                SectionTitle { theme: root.ky; text: i18n("Workspaces on this computer") }
+                SectionTitle { theme: root.ky; text: i18n("Workspaces on this %1", deviceWord) }
                 Card {
                     theme: root.ky
                     padding: 0
@@ -401,18 +476,20 @@ Kirigami.ApplicationWindow {
                                     Layout.fillHeight: true
                                     Accessible.name: modelData.Name
                                     checked: modelData.Chosen
+                                    // Nothing in an encrypted one can sync; one chosen before can still go.
+                                    enabled: modelData.Encrypted !== true || modelData.Chosen
                                 }
                                 Controls.Label {
                                     id: name
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
                                     verticalAlignment: Text.AlignVCenter
-                                    text: modelData.Name
+                                    text: modelData.Encrypted ? i18n("%1 (encrypted: not supported here)", modelData.Name) : modelData.Name
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     font.pixelSize: theme.typeBody
-                                    color: theme.inkStrong
-                                    TapHandler { onTapped: box.toggle() } // the whole row is the target
+                                    color: box.enabled ? theme.inkStrong : theme.ink
+                                    TapHandler { enabled: box.enabled; onTapped: box.toggle() } // the whole row is the target
                                 }
                             }
                         }
@@ -424,10 +501,18 @@ Kirigami.ApplicationWindow {
                         spacing: Kirigami.Units.gridUnit * 0.75
                         Controls.Label {
                             Layout.fillWidth: true
+                            visible: root.encrypted.length > 0
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: theme.typeBody
+                            color: theme.inkStrong
+                            text: i18n("This app cannot read or sync encrypted files yet. Use %1 in your browser for them.", brandName)
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
                             wrapMode: Text.WordWrap
                             font.pixelSize: theme.typeMeta
                             color: theme.ink
-                            text: i18n("Unchecking a workspace removes its files from this computer. Edits that never uploaded are kept in the Unsynced folder.")
+                            text: i18n("Unchecking a workspace removes its files from this %1. Edits that never uploaded are kept in the Unsynced folder.", deviceWord)
                         }
                         ButtonRow {
                             KyButton {
@@ -577,47 +662,6 @@ Kirigami.ApplicationWindow {
         columnSpacing: Kirigami.Units.smallSpacing * 2
         rowSpacing: 8
     }
-    // An action as a touch row; a checkable one says On or Off.
-    component ActionRow: Controls.AbstractButton {
-        id: row
-        required property QtObject theme
-        Layout.fillWidth: true
-        implicitHeight: 48
-        leftPadding: 16
-        rightPadding: 16
-        Accessible.role: checkable ? Accessible.CheckBox : Accessible.Button
-        Accessible.name: text
-        contentItem: RowLayout {
-            spacing: 12
-            Kirigami.Icon {
-                implicitWidth: 20
-                implicitHeight: 20
-                source: row.icon.name
-                isMask: true
-                color: row.icon.color.a > 0 ? row.icon.color : row.theme.ink
-            }
-            Controls.Label {
-                Layout.fillWidth: true
-                text: row.text
-                elide: Text.ElideRight
-                font.pixelSize: row.theme.typeBody
-                color: row.icon.color.a > 0 ? row.icon.color : row.theme.inkStrong
-            }
-            Controls.Label {
-                visible: row.checkable
-                text: row.checked ? i18n("On") : i18n("Off")
-                font.pixelSize: row.theme.typeBody
-                font.weight: row.checked ? Font.DemiBold : Font.Normal
-                color: row.checked ? row.theme.inkStrong : row.theme.ink
-            }
-        }
-        background: Rectangle {
-            radius: row.theme.radius
-            color: row.down || row.hovered ? Qt.tint(row.theme.panel, Qt.alpha(row.theme.inkStrong, 0.06)) : "transparent"
-            border.width: row.visualFocus ? 2 : 0
-            border.color: row.theme.accent
-        }
-    }
     // A link of the legal footer.
     component LegalLink: Controls.AbstractButton {
         id: link
@@ -643,13 +687,6 @@ Kirigami.ApplicationWindow {
             border.color: link.theme.accent
         }
         HoverHandler { cursorShape: Qt.PointingHandCursor }
-    }
-    // A 1px line between rows.
-    component Hairline: Rectangle {
-        required property QtObject theme
-        width: parent ? parent.width : 0
-        implicitHeight: 1
-        color: theme.line
     }
     // A flat card: the panel, a 1px line and ky-ui's radius, no shadow.
     component Card: Rectangle {
@@ -678,7 +715,7 @@ Kirigami.ApplicationWindow {
     KyDialog {
         id: unlinkDialog
         theme: root.ky
-        title: i18n("Unlink this computer?")
+        title: i18n("Unlink this %1?", deviceWord)
         onOpened: removeFiles.checked = false // removing files is chosen afresh each time
         buttons: [
             KyButton {
@@ -701,7 +738,7 @@ Kirigami.ApplicationWindow {
             wrapMode: Text.WordWrap
             font.pixelSize: theme.typeBody
             color: theme.inkStrong
-            text: i18n("%1 stops syncing and this computer is revoked on the server.", brandName)
+            text: i18n("%1 stops syncing and this %2 is revoked on the server.", brandName, deviceWord)
         }
         RowLayout {
             Layout.fillWidth: true
@@ -719,7 +756,7 @@ Kirigami.ApplicationWindow {
                 wrapMode: Text.WordWrap
                 font.pixelSize: theme.typeBody
                 color: theme.inkStrong
-                text: i18n("Also remove %1 files from this computer (unuploaded edits are kept in Unsynced)", brandName)
+                text: i18n("Also remove %1 files from this %2 (unuploaded edits are kept in Unsynced)", brandName, deviceWord)
                 TapHandler { onTapped: removeFiles.toggle() }
             }
         }

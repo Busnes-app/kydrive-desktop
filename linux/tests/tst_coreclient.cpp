@@ -39,6 +39,24 @@ private slots:
 #endif
     }
 
+    // The core sees a typed name as a browser would: lower case, ASCII, one kind of dot.
+    void asciiAddress()
+    {
+        const QHash<QString, QString> cases{
+            {QStringLiteral(" https://Drive.Example.com "), QStringLiteral("https://drive.example.com")},
+            {QStringLiteral("drive.example.com:8443"), QStringLiteral("https://drive.example.com:8443")},
+            {QStringLiteral("https://ｋrotri。app"), QStringLiteral("https://krotri.app")},
+            {QStringLiteral("https://krotri%2Eapp"), QStringLiteral("https://krotri.app")},
+            {QStringLiteral("krotri.app."), QStringLiteral("https://krotri.app.")}, // the core drops the dot
+            {QStringLiteral("https://кrotri.app"), QStringLiteral("https://xn--rotri-txe.app")}, // another server
+            {QStringLiteral("https://bücher.example"), QStringLiteral("https://xn--bcher-kva.example")},
+            {QStringLiteral("http://localhost:1"), QStringLiteral("http://localhost:1")},
+            {QStringLiteral("not an address"), QStringLiteral("not an address")},
+            {QString(), QString()}};
+        for (auto it = cases.begin(); it != cases.end(); ++it)
+            QCOMPARE(CoreClient::asciiAddress(it.key()), it.value());
+    }
+
     void addingAccountResetsNotificationCursor()
     {
         QTemporaryDir dir;

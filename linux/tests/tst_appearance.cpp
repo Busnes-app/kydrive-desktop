@@ -1,4 +1,5 @@
 #include "Appearance.h"
+#include "Device.h"
 #include "Brand.h"
 
 #include <QGuiApplication>
@@ -113,6 +114,16 @@ private slots:
         QFETCH(QString, pair);
         QFETCH(QString, mode);
         QCOMPARE(migrateTheme(saved), (ThemeChoice{pair, mode}));
+    }
+
+    // "phone" and "computer" only when the desktop and the screen agree.
+    void namesTheDevice()
+    {
+        QCOMPARE(deviceWord(true, {360, 720}), QStringLiteral("phone"));
+        QCOMPARE(deviceWord(true, {720, 360}), QStringLiteral("phone"));
+        QCOMPARE(deviceWord(true, {1920, 1080}), QStringLiteral("device")); // a tablet, or at a monitor
+        QCOMPARE(deviceWord(false, {1280, 800}), QStringLiteral("computer"));
+        QCOMPARE(deviceWord(false, {360, 720}), QStringLiteral("device"));
     }
 
     // A legacy "theme" is migrated once and removed; the new keys win from then on.

@@ -1,0 +1,129 @@
+#include "FileBrowser.h"
+#include "CoreClient.h"
+#include "Portal.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+
+FileBrowser::FileBrowser(CoreClient* core, Portal* portal, QObject* parent)
+    : QObject(parent)
+    , m_core(core)
+    , m_portal(portal)
+{
+    // Every pass may have changed the folder or what is uploaded.
+    connect(m_core, &CoreClient::statusChanged, this, [this] {
+        const QVariantMap s = m_core->status();
+        const QString pass = s.value(QStringLiteral("State")).toString() + QLatin1Char(' ') + s.value(QStringLiteral("LastSync")).toString();
+        if (pass != std::exchange(m_pass, pass) && !m_workspace.isEmpty())
+            reload();
+    });
+}
+
+void FileBrowser::open(const QString& workspace, const QString& path)
+{
+    ++m_folder;
+    m_workspace = workspace;
+    m_path = path;
+    m_entries.clear();
+    m_readOnly = false;
+    m_loading = !workspace.isEmpty();
+    m_error.clear();
+    m_notice.clear();
+    m_busy = 0;
+    emit folderChanged();
+    emit entriesChanged();
+    emit stateChanged();
+    reload();
+}
+
+void FileBrowser::close()
+{
+    open({});
+}
+
+void FileBrowser::reload()
+{
+    if (m_workspace.isEmpty())
+        return;
+    m_core->call(QStringLiteral("Files"), {{QStringLiteral("Workspace"), m_workspace}, {QStringLiteral("Path"), m_path}},
+                 [this, folder = m_folder](const QJsonValue& result, const QString& error) {
+                     if (folder != m_folder)
+                         return;
+                     m_loading = false;
+                     m_error = error;
+                     const QVariantList entries = result[QStringLiteral("Entries")].toArray().toVariantList();
+                     const bool readOnly = result[QStringLiteral("ReadOnly")].toBool();
+                     if (error.isEmpty() && (entries != m_entries || readOnly != m_readOnly)) {
+                         m_entries = entries;
+                         m_readOnly = readOnly;
+                         emit entriesChanged();
+                     }
+                     emit stateChanged();
+                 });
+}
+
+void FileBrowser::setNotice(const QString& notice)
+{
+    if (notice != m_notice) {
+        m_notice = notice;
+        emit stateChanged();
+    }
+}
+
+void FileBrowser::change(const QString& method, const QVariantMap& params)
+{
+    QVariantMap in = params;
+    in.insert(QStringLiteral("Workspace"), m_workspace);
+    ++m_busy;
+    emit stateChanged();
+    m_core->call(method, in, [this, folder = m_folder](const QJsonValue&, const QString& error) {
+        if (folder != m_folder)
+            return;
+        --m_busy;
+        if (!error.isEmpty())
+            m_notice = error;
+        emit stateChanged();
+        reload();
+    });
+}
+
+void FileBrowser::move(const QString& path, const QString& to)
+{
+    setNotice({});
+    change(QStringLiteral("MoveFile"), {{QStringLiteral("Path"), path}, {QStringLiteral("To"), to}});
+}
+
+void FileBrowser::remove(const QString& path)
+{
+    setNotice({});
+    change(QStringLiteral("DeleteFile"), {{QStringLiteral("Path"), path}});
+}
+
+void FileBrowser::add()
+{
+    setNotice({});
+    m_portal->chooseFiles(tr("Add files"), [this, folder = m_folder](const QStringList& paths, const QString& error) {
+        if (folder != m_folder)
+            return; // the user went elsewhere: nothing lands in a folder they did not choose
+        setNotice(error);
+        for (const QString& p : paths)
+            change(QStringLiteral("AddFile"), {{QStringLiteral("Path"), m_path}, {QStringLiteral("Source"), p}});
+    });
+}
+
+void FileBrowser::show(const QString& path, bool ask)
+{
+    setNotice({});
+    m_core->call(QStringLiteral("FilePath"), {{QStringLiteral("Workspace"), m_workspace}, {QStringLiteral("Path"), path}},
+                 [this, ask, folder = m_folder](const QJsonValue& result, const QString& error) {
+                     if (folder != m_folder)
+                         return;
+                     if (!error.isEmpty())
+                         return setNotice(error);
+                     // A shared file is handed over to read; an opened one may be edited and saved.
+                     m_portal->openFile(result.toString(), ask, !ask && !m_readOnly, [this, folder](const QString& failed) {
+                         if (folder == m_folder && !failed.isEmpty())
+                             setNotice(failed);
+                     });
+                 });
+}

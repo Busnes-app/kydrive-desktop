@@ -27,6 +27,19 @@ public:
     QJsonArray accounts;
     QJsonObject addedAccount;
     QString addError;
+    QJsonObject files; // Core.Files answers, by path
+    QHash<QString, QString> errors; // by method
+    bool answerFiles = true; // false leaves a folder loading
+    QString filePath; // Core.FilePath's answer
+
+    // The parameters of the last call of a method.
+    QJsonObject last(const QString& method) const
+    {
+        for (qsizetype i = requests.size() - 1; i >= 0; --i)
+            if (requests[i][QStringLiteral("method")].toString() == method)
+                return requests[i][QStringLiteral("params")].toArray().first().toObject();
+        return {};
+    }
     qint64 activityId = 7;
     QString activityMessage = QStringLiteral("Lost access to Docs");
     QJsonObject status{{QStringLiteral("Linked"), true}, {QStringLiteral("State"), QStringLiteral("idle")}};
@@ -52,11 +65,17 @@ private:
             result = workspaces;
         else if (method == QStringLiteral("Core.Activity"))
             result = QJsonArray{QJsonObject{{QStringLiteral("ID"), activityId}, {QStringLiteral("Level"), QStringLiteral("warn")}, {QStringLiteral("Message"), activityMessage}}};
+        else if (method == QStringLiteral("Core.Files")) {
+            if (!answerFiles)
+                return;
+            result = files[req[QStringLiteral("params")].toArray().first().toObject()[QStringLiteral("Path")].toString()];
+        } else if (method == QStringLiteral("Core.FilePath"))
+            result = filePath;
         else if (method == QStringLiteral("Core.Link")) {
             m_held = QJsonObject{{QStringLiteral("id"), req[QStringLiteral("id")]}, {QStringLiteral("result"), QJsonObject{}}, {QStringLiteral("error"), QJsonValue::Null}};
             return;
         }
-        s->write(QJsonDocument(QJsonObject{{QStringLiteral("id"), req[QStringLiteral("id")]}, {QStringLiteral("result"), result}, {QStringLiteral("error"), method == QStringLiteral("Core.AddAccount") && !addError.isEmpty() ? QJsonValue(addError) : QJsonValue(QJsonValue::Null)}}).toJson(QJsonDocument::Compact) + '\n');
+        s->write(QJsonDocument(QJsonObject{{QStringLiteral("id"), req[QStringLiteral("id")]}, {QStringLiteral("result"), result}, {QStringLiteral("error"), method == QStringLiteral("Core.AddAccount") && !addError.isEmpty() ? QJsonValue(addError) : errors.contains(method) ? QJsonValue(errors[method]) : QJsonValue(QJsonValue::Null)}}).toJson(QJsonDocument::Compact) + '\n');
         if (!m_held.isEmpty() && method == QStringLiteral("Core.Status")) {
             s->write(QJsonDocument(m_held).toJson(QJsonDocument::Compact) + '\n');
             m_held = {};

@@ -259,9 +259,21 @@ void CoreClient::loadWorkspaces()
          }));
 }
 
-void CoreClient::link(const QString& server, const QString& name)
+QString CoreClient::asciiAddress(const QString& typed)
 {
-    waitForBrowser(QStringLiteral("Link"), {{QStringLiteral("Server"), server}, {QStringLiteral("Name"), name}});
+    const QString trimmed = typed.trimmed();
+    const QUrl url(trimmed.contains(QLatin1String("://")) ? trimmed : QStringLiteral("https://") + trimmed);
+    return url.isValid() && !url.host().isEmpty() ? url.toString(QUrl::FullyEncoded) : trimmed;
+}
+
+static QVariantMap linkParams(const QString& server, const QString& name, bool selfHosted)
+{
+    return {{QStringLiteral("Server"), selfHosted ? CoreClient::asciiAddress(server) : server}, {QStringLiteral("Name"), name}, {QStringLiteral("SelfHosted"), selfHosted}};
+}
+
+void CoreClient::link(const QString& server, const QString& name, bool selfHosted)
+{
+    waitForBrowser(QStringLiteral("Link"), linkParams(server, name, selfHosted));
 }
 
 void CoreClient::signIn()
@@ -329,7 +341,10 @@ void CoreClient::openInBrowser()
 void CoreClient::selectAccount(const QString& id)
 {
     if (m_linking) return;
+    const bool other = m_accountID != id;
     m_accountID = id;
+    if (other)
+        emit accountIDChanged();
     m_workspaces.clear(); m_conflicts.clear(); m_status.clear();
     m_lastActivity = -1;
     emit workspacesChanged(); emit conflictsChanged(); emit statusChanged(); emit accountsChanged();
@@ -337,7 +352,7 @@ void CoreClient::selectAccount(const QString& id)
     if (!id.isEmpty()) loadWorkspaces();
 }
 
-void CoreClient::addAccount(const QString& server, const QString& name)
+void CoreClient::addAccount(const QString& server, const QString& name, bool selfHosted)
 {
-    waitForBrowser(QStringLiteral("AddAccount"), {{QStringLiteral("Server"), server}, {QStringLiteral("Name"), name}});
+    waitForBrowser(QStringLiteral("AddAccount"), linkParams(server, name, selfHosted));
 }

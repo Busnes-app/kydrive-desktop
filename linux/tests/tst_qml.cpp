@@ -2,7 +2,10 @@
 #include "Autostart.h"
 #include "Brand.h"
 #include "CoreClient.h"
+#include "Device.h"
 #include "FakeCore.h"
+#include "FileBrowser.h"
+#include "Portal.h"
 
 #include <KLocalizedQmlContext>
 #include <KLocalizedString>
@@ -48,6 +51,21 @@ public:
     QNetworkAccessManager* create(QObject* parent) override { return new RecordingNam(&requests, parent); }
 };
 
+// Records what the app asks of the desktop, and answers at once.
+class FakePortal : public Portal
+{
+public:
+    QStringList opened; // "path ask writable"
+    QStringList chosen;
+    QString error;
+    void openFile(const QString& path, bool ask, bool writable, std::function<void(const QString&)> done) override
+    {
+        opened << QStringLiteral("%1 %2 %3").arg(path).arg(ask).arg(writable);
+        done(error);
+    }
+    void chooseFiles(const QString&, std::function<void(const QStringList&, const QString&)> done) override { done(chosen, {}); }
+};
+
 // Loads the real Main.qml against a fake core and fails on any QML warning. With
 // KYDRIVE_SHOT_DIR set it also saves each state as a PNG: 1280x800, and the phone sizes.
 class TestQml : public QObject
@@ -60,6 +78,8 @@ private:
     Autostart m_autostart{m_settingsDir.filePath(QStringLiteral("autostart/com.kysecurity.drive.desktop")), QStringLiteral("kydrive-desktop"), false};
     QStringList m_warnings;
     QSize m_size; // the window's, when a test sets one
+    QString m_device = QStringLiteral("computer");
+    FakePortal m_portal;
 
     void save(QQuickWindow* window, const QString& shot)
     {
@@ -80,6 +100,8 @@ private:
         KLocalization::setupLocalizedContext(&engine);
         engine.rootContext()->setContextProperty(QStringLiteral("Core"), &client);
         engine.rootContext()->setContextProperty(QStringLiteral("brandName"), QStringLiteral(KY_BRAND_NAME));
+        engine.rootContext()->setContextProperty(QStringLiteral("deviceWord"), m_device);
+        engine.rootContext()->setContextProperty(QStringLiteral("Files"), new FileBrowser(&client, &m_portal, &engine));
         engine.rootContext()->setContextProperty(QStringLiteral("legal"), legalFooter());
         engine.rootContext()->setContextProperty(QStringLiteral("Appearance"), &m_appearance);
         engine.rootContext()->setContextProperty(QStringLiteral("Autostart"), &m_autostart);
@@ -99,6 +121,11 @@ private:
         if (!QTest::qWaitForWindowExposed(window))
             return nullptr;
         QTest::qWait(500);
+        // A busy compositor may map the window at its own size after the resize above.
+        for (int i = 0; i < 10 && !m_size.isEmpty() && window->size() != m_size; ++i) {
+            window->resize(m_size);
+            QTest::qWait(200);
+        }
         if (!m_warnings.isEmpty())
             qWarning() << m_warnings;
         save(window, shot);
@@ -123,6 +150,10 @@ private slots:
     void cleanup()
     {
         m_size = QSize();
+        m_device = QStringLiteral("computer");
+        m_portal.opened.clear();
+        m_portal.chosen.clear();
+        m_portal.error.clear();
         m_appearance.setPair(defaultPair());
         m_appearance.setMode(QStringLiteral("system"));
     }
@@ -161,7 +192,8 @@ private slots:
             todo << current->childItems();
             if (current->property("placeholderText").toString() == QStringLiteral("https://drive.example.com"))
                 current->setProperty("text", QStringLiteral("https://drive.example.com"));
-            if (current->property("text").toString() == QStringLiteral("Link") && current->metaObject()->indexOfSignal("clicked()") >= 0)
+            const QString text = current->property("text").toString();
+            if (current->isVisible() && (text == QStringLiteral("Link") || text == QStringLiteral("Sign in with Krotri Account")) && current->metaObject()->indexOfSignal("clicked()") >= 0)
                 button = current;
         }
         QVERIFY(button);
@@ -207,7 +239,7 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(button(QStringLiteral("Add account")), "clicked"));
         QVERIFY(root->property("addingAccount").toBool());
         core.addError = QStringLiteral("approval refused");
-        auto* link = button(QStringLiteral("Link")); QVERIFY(link);
+        auto* link = button(KY_KROTRI ? QStringLiteral("Sign in with Krotri Account") : QStringLiteral("Link")); QVERIFY(link);
         for (int attempt = 1; attempt <= 2; ++attempt) {
             QTRY_VERIFY(link->property("enabled").toBool());
             QVERIFY(QMetaObject::invokeMethod(link, "clicked"));
@@ -340,6 +372,7 @@ private slots:
         QFETCH(QString, state);
         QFETCH(QString, mode);
         m_size = size;
+        m_device = QStringLiteral("phone");
         m_appearance.setMode(mode);
         QTemporaryDir dir;
         FakeCore core(dir.filePath(QStringLiteral("s")));
@@ -368,9 +401,14 @@ private slots:
             expected << QStringLiteral("Open folder") << QStringLiteral("Open in browser") << QStringLiteral("Pause") << QStringLiteral("Unlink…")
                      << QStringLiteral("Apply") << QStringLiteral("Add account") << QStringLiteral("Restore them");
         else
-            expected << (state == QLatin1String("signed_out") ? QStringLiteral("Sign in again") : QStringLiteral("Link"));
+            expected << (state == QLatin1String("signed_out") ? QStringLiteral("Sign in again")
+                         : KY_KROTRI && state == QLatin1String("unlinked") ? QStringLiteral("Sign in with Krotri Account") : QStringLiteral("Link"));
         for (const QString& text : expected)
             QVERIFY2(control(window, text), qPrintable(QStringLiteral("not on the page: ") + text));
+        // Nothing on a phone calls it a computer.
+        for (QQuickItem* item : visibleItems(window))
+            for (const char* p : {"text", "placeholderText"})
+                QVERIFY2(!item->property(p).toString().contains(QStringLiteral("computer"), Qt::CaseInsensitive), qPrintable(item->property(p).toString()));
 
         // The end of the page, then each dialog.
         QQuickItem* flick = flickable(window);
@@ -421,7 +459,7 @@ private slots:
         QTest::qWait(100);
         QQuickItem* field = nullptr;
         for (QQuickItem* item : visibleItems(window))
-            if (item->property("placeholderText").toString() == QStringLiteral("This computer's name"))
+            if (item->property("placeholderText").toString() == QStringLiteral("This computer's own name"))
                 field = item;
         QVERIFY(field);
         window->requestActivate();
@@ -437,11 +475,12 @@ private slots:
         save(window, QStringLiteral("phone-keyboard"));
     }
 
-    // Krotri links to its own server without asking and shows the legal links; Ky asks for the
-    // address and has no hosted service's links to show.
+    // Krotri offers its own sign-in first, a self-hosted server second, and shows the legal
+    // links; Ky asks for the address and has no hosted service's links to show.
     void brandSignIn()
     {
         m_size = QSize(360, 720);
+        m_device = QStringLiteral("phone");
         QTemporaryDir dir;
         FakeCore core(dir.filePath(QStringLiteral("s")));
         core.status = {{QStringLiteral("Linked"), false}, {QStringLiteral("State"), QStringLiteral("unlinked")}};
@@ -450,6 +489,7 @@ private slots:
         QQmlApplicationEngine engine;
         QVERIFY(render(engine, client, QStringLiteral("phone-sign-in")));
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        QTRY_COMPARE(window->size(), m_size);
         QQuickItem* address = nullptr;
         QQuickItem* line = nullptr;
         for (QQuickItem* item : visibleItems(window)) {
@@ -460,9 +500,9 @@ private slots:
         }
         QVERIFY(line);
         QCOMPARE(line->property("lineCount").toInt(), 1);
-        QQuickItem* link = control(window, QStringLiteral("Link"));
-        QVERIFY(link);
 #if KY_KROTRI
+        QQuickItem* link = control(window, QStringLiteral("Sign in with Krotri Account"));
+        QVERIFY(link);
         QCOMPARE(line->property("text").toString(), QStringLiteral("Krotri, built on Ky\u00a0Technologies."));
         QVERIFY(!address);
         QQuickItem* eula = control(window, QStringLiteral("EULA"));
@@ -475,14 +515,313 @@ private slots:
         QVERIFY(link->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(link, "clicked"));
         QTRY_VERIFY(core.methods.contains(QStringLiteral("Core.Link")));
-        for (const QJsonObject& req : std::as_const(core.requests))
-            if (req.value(QStringLiteral("method")) == QStringLiteral("Core.Link"))
-                QCOMPARE(req.value(QStringLiteral("params")).toArray().first().toObject().value(QStringLiteral("Server")).toString(), QStringLiteral("https://drive.krotri.app"));
+        QCOMPARE(core.last(QStringLiteral("Core.Link"))[QStringLiteral("Server")].toString(), QStringLiteral("https://drive.krotri.app"));
+        QVERIFY(!core.last(QStringLiteral("Core.Link"))[QStringLiteral("SelfHosted")].toBool());
+        QTRY_VERIFY(!client.linking());
+
+        // The second choice asks for an address; the core judges it, told that it was typed.
+        QVERIFY(!control(window, QStringLiteral("Link")));
+        QVERIFY(QMetaObject::invokeMethod(control(window, QStringLiteral("Use a self-hosted server")), "click"));
+        QVERIFY(!control(window, QStringLiteral("Sign in with Krotri Account")));
+        for (QQuickItem* item : visibleItems(window))
+            if (item->property("placeholderText").toString() == QStringLiteral("https://drive.example.com"))
+                address = item;
+        QVERIFY(address);
+        QQuickItem* own = control(window, QStringLiteral("Link"));
+        QVERIFY(own && !own->isEnabled());
+        save(window, QStringLiteral("phone-self-hosted"));
+        checkFits(window, QStringLiteral("self-hosted"));
+        address->setProperty("text", QStringLiteral("https://Drive.\uFF4Brotri.app"));
+        core.methods.clear();
+        core.errors[QStringLiteral("Core.AddAccount")] = QStringLiteral("this address signs in with Krotri Account; use Krotri Account instead");
+        window->setProperty("addingAccount", true); // the fake answers this one with an error
+        QVERIFY(QMetaObject::invokeMethod(own, "click"));
+        QTRY_VERIFY(core.methods.contains(QStringLiteral("Core.AddAccount")));
+        QCOMPARE(core.last(QStringLiteral("Core.AddAccount"))[QStringLiteral("Server")].toString(), QStringLiteral("https://drive.krotri.app"));
+        QVERIFY(core.last(QStringLiteral("Core.AddAccount"))[QStringLiteral("SelfHosted")].toBool());
+        QTRY_COMPARE(client.error(), core.errors[QStringLiteral("Core.AddAccount")]);
+        QTest::qWait(100);
+        save(window, QStringLiteral("phone-self-hosted-refused"));
+        QVERIFY(address->isVisible()); // the form and what was typed stay
+        QVERIFY(QMetaObject::invokeMethod(control(window, QStringLiteral("Use Krotri Account instead")), "click"));
+        QVERIFY(control(window, QStringLiteral("Sign in with Krotri Account")));
+        QCOMPARE(client.error(), QString());
 #else
+        QQuickItem* link = control(window, QStringLiteral("Link"));
+        QVERIFY(link);
+        QVERIFY(!control(window, QStringLiteral("Use a self-hosted server")));
         QVERIFY(address);
         QVERIFY(!control(window, QStringLiteral("EULA")));
         QVERIFY(!link->isEnabled()); // no address yet
 #endif
+    }
+
+private:
+    static QJsonObject entry(const QString& path, const QString& state, qint64 size = -1)
+    {
+        return {{QStringLiteral("Name"), path.section(QLatin1Char('/'), -1)}, {QStringLiteral("Path"), path}, {QStringLiteral("Folder"), size < 0},
+                {QStringLiteral("Size"), qMax<qint64>(size, 0)}, {QStringLiteral("Modified"), 1790000000 + size}, {QStringLiteral("State"), state}};
+    }
+    static QJsonObject folder(const QJsonArray& entries, bool readOnly = false)
+    {
+        return {{QStringLiteral("ReadOnly"), readOnly}, {QStringLiteral("Entries"), entries}};
+    }
+    static void fillFiles(FakeCore& core)
+    {
+        fillLinked(core);
+        core.accounts = {QJsonObject{{QStringLiteral("ID"), QStringLiteral("one")}, {QStringLiteral("User"), QStringLiteral("alexandra@example.com")}, {QStringLiteral("Server"), QStringLiteral("https://drive.example.com")}}};
+        core.status[QStringLiteral("Workspaces")] = QJsonArray{QJsonObject{{QStringLiteral("ID"), QStringLiteral("w1")}, {QStringLiteral("Name"), QStringLiteral("Team Docs")}}};
+        core.files = {
+            {QString(), folder({entry(QStringLiteral("Board"), QStringLiteral("waiting")), entry(QStringLiteral("Archive"), QStringLiteral("synced")),
+                                entry(QStringLiteral("Budget 2027.xlsx"), QStringLiteral("synced"), 48213), entry(QStringLiteral("Annual report with a really rather long name, final version 3.pdf"), QStringLiteral("download"), 5242880),
+                                entry(QStringLiteral("Meeting notes.md"), QStringLiteral("waiting"), 812), entry(QStringLiteral("<b>bold</b><img src='http://x.invalid/i'>.txt"), QStringLiteral("synced"), 3),
+                                entry(QStringLiteral("bad name?.txt"), QStringLiteral("refused"), 10)})},
+            {QStringLiteral("Board"), folder({entry(QStringLiteral("Board/minutes.txt"), QStringLiteral("waiting"), 99)})},
+            {QStringLiteral("Archive"), folder({})}};
+    }
+
+    // The names on the file page, in order.
+    static QStringList names(QQuickWindow* window)
+    {
+        QStringList out;
+        QList<QQuickItem*> rows;
+        for (QQuickItem* item : visibleItems(window))
+            if (item->property("modelData").toMap().contains(QStringLiteral("State")) && item->property("here").isValid())
+                rows << item;
+        std::sort(rows.begin(), rows.end(), [](QQuickItem* a, QQuickItem* b) { return a->y() < b->y(); });
+        for (QQuickItem* r : std::as_const(rows))
+            out << r->property("modelData").toMap().value(QStringLiteral("Name")).toString();
+        return out;
+    }
+    static QQuickItem* row(QQuickWindow* window, const QString& name)
+    {
+        for (QQuickItem* item : visibleItems(window))
+            if (item->property("here").isValid() && item->property("modelData").toMap().value(QStringLiteral("Name")).toString() == name)
+                return item;
+        return nullptr;
+    }
+    static bool shows(QQuickWindow* window, const QString& part)
+    {
+        for (QQuickItem* item : visibleItems(window))
+            if (item->property("text").toString().contains(part))
+                return true;
+        return false;
+    }
+    // Clicks as a finger would, and lets a dialog or page settle.
+    static bool click(QQuickItem* item)
+    {
+        const bool ok = item && item->isEnabled() && QMetaObject::invokeMethod(item, "click");
+        QTest::qWait(400);
+        return ok;
+    }
+
+private slots:
+    void files_data()
+    {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<QString>("mode");
+        for (const char* mode : {"light", "dark"}) {
+            QTest::addRow("portrait %s", mode) << QSize(360, 720) << QString::fromLatin1(mode);
+            QTest::addRow("landscape %s", mode) << QSize(720, 360) << QString::fromLatin1(mode);
+            QTest::addRow("desktop %s", mode) << QSize(1280, 800) << QString::fromLatin1(mode);
+        }
+    }
+
+    // The file browser on each screen: into a folder and back, search, sort, and every action.
+    void files()
+    {
+        QFETCH(QSize, size);
+        QFETCH(QString, mode);
+        m_size = size;
+        m_device = size.width() < 1000 ? QStringLiteral("phone") : QStringLiteral("computer");
+        m_appearance.setMode(mode);
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("s")));
+        fillFiles(core);
+        core.filePath = QStringLiteral("/sync/Budget 2027.xlsx");
+        CoreClient client(dir.filePath(QStringLiteral("s")), QString());
+        QQmlApplicationEngine engine;
+        RecordingFactory nam;
+        engine.setNetworkAccessManagerFactory(&nam);
+        const QString shot = QStringLiteral("files-%1x%2-%3").arg(size.width()).arg(size.height()).arg(mode);
+        QVERIFY(render(engine, client, shot + QStringLiteral("-main")));
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        QTRY_COMPARE(window->size(), size);
+        const bool compact = size.width() < 450 || size.height() < 450;
+
+        QTRY_VERIFY(control(window, QStringLiteral("Team Docs")));
+        core.answerFiles = false;
+        QVERIFY(click(control(window, QStringLiteral("Team Docs"))));
+        QTRY_VERIFY(shows(window, QStringLiteral("Loading…")));
+        save(window, shot + QStringLiteral("-loading"));
+        core.answerFiles = true;
+        QVERIFY(QMetaObject::invokeMethod(engine.rootContext()->contextProperty(QStringLiteral("Files")).value<QObject*>(), "reload"));
+        // Folders first, then by name.
+        const QStringList byName{QStringLiteral("Archive"), QStringLiteral("Board")};
+        QTRY_COMPARE(names(window).mid(0, 2), byName);
+        QTest::qWait(200);
+        if (compact)
+            checkFits(window, shot);
+        save(window, shot);
+        QVERIFY(nam.requests.isEmpty()); // a name is never markup
+
+        // One still on the server has nothing to open; the rest say where they stand.
+        if (QQuickItem* later = row(window, QStringLiteral("Annual report with a really rather long name, final version 3.pdf")))
+            QVERIFY(!later->isEnabled());
+        QVERIFY(shows(window, QStringLiteral("Has changes to upload")));
+
+        // Search, in this folder only.
+        QQuickItem* search = nullptr;
+        for (QQuickItem* item : visibleItems(window))
+            if (item->property("placeholderText").toString() == QStringLiteral("Search this folder"))
+                search = item;
+        QVERIFY(search);
+        search->setProperty("text", QStringLiteral("BUDGET"));
+        QTRY_COMPARE(names(window), QStringList{QStringLiteral("Budget 2027.xlsx")});
+        QVERIFY(click(row(window, QStringLiteral("Budget 2027.xlsx"))));
+        QTRY_COMPARE(m_portal.opened, QStringList{QStringLiteral("/sync/Budget 2027.xlsx 0 1")});
+        QCOMPARE(core.last(QStringLiteral("Core.FilePath"))[QStringLiteral("Path")].toString(), QStringLiteral("Budget 2027.xlsx"));
+
+        // Its menu: share, rename, delete.
+        const QString menu = QStringLiteral("Actions for Budget 2027.xlsx");
+        QVERIFY(click(control(window, menu)));
+        if (compact)
+            checkFits(window, shot + QStringLiteral(" menu"));
+        save(window, shot + QStringLiteral("-menu"));
+        QVERIFY(click(control(window, QStringLiteral("Share with another app…"))));
+        QTRY_COMPARE(m_portal.opened.value(1), QStringLiteral("/sync/Budget 2027.xlsx 1 0")); // the app list, read only
+        QVERIFY(click(control(window, menu)));
+        QVERIFY(click(control(window, QStringLiteral("Rename…"))));
+        QQuickItem* name = window->activeFocusItem();
+        QVERIFY(name);
+        QCOMPARE(name->property("text").toString(), QStringLiteral("Budget 2027.xlsx"));
+        QCOMPARE(name->property("selectedText").toString(), QStringLiteral("Budget 2027"));
+        QVERIFY(!control(window, QStringLiteral("Rename"))->isEnabled()); // nothing changed yet
+        if (compact)
+            checkFits(window, shot + QStringLiteral(" rename"));
+        save(window, shot + QStringLiteral("-rename"));
+        name->setProperty("text", QStringLiteral("Budget 2028.xlsx"));
+        QVERIFY(click(control(window, QStringLiteral("Rename"))));
+        QTRY_COMPARE(core.last(QStringLiteral("Core.MoveFile"))[QStringLiteral("To")].toString(), QStringLiteral("Budget 2028.xlsx"));
+        QVERIFY(click(control(window, menu)));
+        QVERIFY(click(control(window, QStringLiteral("Delete…"))));
+        QVERIFY(shows(window, QStringLiteral("trash on the server")));
+        QVERIFY(!core.methods.contains(QStringLiteral("Core.DeleteFile"))); // asked first
+        if (compact)
+            checkFits(window, shot + QStringLiteral(" delete"));
+        save(window, shot + QStringLiteral("-delete"));
+        core.errors[QStringLiteral("Core.DeleteFile")] = QStringLiteral("it is no longer on this device");
+        QVERIFY(click(control(window, QStringLiteral("Delete"))));
+        QTRY_COMPARE(core.last(QStringLiteral("Core.DeleteFile"))[QStringLiteral("Path")].toString(), QStringLiteral("Budget 2027.xlsx"));
+        QTRY_VERIFY(shows(window, QStringLiteral("it is no longer on this device"))); // a refusal is shown
+        QVERIFY(click(control(window, QStringLiteral("Close"))));
+
+        // Move it into Archive, which is empty.
+        QVERIFY(click(control(window, menu)));
+        QVERIFY(click(control(window, QStringLiteral("Move…"))));
+        QQuickItem* here = control(window, QStringLiteral("Move here"));
+        QVERIFY(here && !here->isEnabled()); // it is here already
+        QVERIFY(!control(window, QStringLiteral("Add files")));
+        QVERIFY(click(row(window, QStringLiteral("Archive"))));
+        QTRY_VERIFY(shows(window, QStringLiteral("This folder is empty.")));
+        if (compact)
+            checkFits(window, shot + QStringLiteral(" move"));
+        save(window, shot + QStringLiteral("-move"));
+        QVERIFY(click(control(window, QStringLiteral("Move here"))));
+        QTRY_COMPARE(core.last(QStringLiteral("Core.MoveFile"))[QStringLiteral("To")].toString(), QStringLiteral("Archive/Budget 2027.xlsx"));
+        save(window, shot + QStringLiteral("-empty"));
+
+        // Add from the desktop's file dialog into the folder in view; a name search finds nothing.
+        m_portal.chosen = QStringList{QStringLiteral("/doc/a.jpg"), QStringLiteral("/doc/b.jpg")};
+        QVERIFY(click(control(window, QStringLiteral("Add files"))));
+        QTRY_COMPARE(core.methods.count(QStringLiteral("Core.AddFile")), 2);
+        QCOMPARE(core.last(QStringLiteral("Core.AddFile"))[QStringLiteral("Path")].toString(), QStringLiteral("Archive"));
+        QCOMPARE(core.last(QStringLiteral("Core.AddFile"))[QStringLiteral("Source")].toString(), QStringLiteral("/doc/b.jpg"));
+        search->setProperty("text", QStringLiteral("zzz"));
+        QTRY_VERIFY(shows(window, QStringLiteral("Nothing here is named “zzz”.")));
+
+        // Back up; by size; an error can be retried; back out to the main page.
+        QVERIFY(click(control(window, QStringLiteral("Back"))));
+        QTRY_COMPARE(names(window).mid(0, 2), byName);
+        QVERIFY(click(control(window, QStringLiteral("Sort"))));
+        QVERIFY(click(control(window, QStringLiteral("Largest first"))));
+        save(window, shot + QStringLiteral("-sort"));
+        QVERIFY(click(control(window, QStringLiteral("Close"))));
+        QTRY_COMPARE(names(window).value(2), QStringLiteral("Annual report with a really rather long name, final version 3.pdf"));
+        core.status[QStringLiteral("State")] = QStringLiteral("error");
+        core.errors[QStringLiteral("Core.Files")] = QStringLiteral("it is no longer on this device");
+        client.refresh();
+        QTRY_VERIFY(shows(window, QStringLiteral("is not syncing right now")));
+        save(window, shot + QStringLiteral("-offline"));
+        QVERIFY(click(row(window, QStringLiteral("Archive"))));
+        QTRY_VERIFY(control(window, QStringLiteral("Try again")));
+        save(window, shot + QStringLiteral("-error"));
+        core.errors.clear();
+        QVERIFY(click(control(window, QStringLiteral("Try again"))));
+        QTRY_VERIFY(shows(window, QStringLiteral("This folder is empty.")));
+        QVERIFY(click(control(window, QStringLiteral("Back"))));
+        QVERIFY(click(control(window, QStringLiteral("Back"))));
+        QTRY_VERIFY(control(window, QStringLiteral("Add account")));
+        QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
+    }
+
+    // In a workspace this account only reads there is nothing to change, and another account's
+    // selection closes the page.
+    void filesReadOnlyAndAccountChange()
+    {
+        m_size = QSize(360, 720);
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("s")));
+        fillFiles(core);
+        core.accounts.append(QJsonObject{{QStringLiteral("ID"), QStringLiteral("two")}});
+        core.files[QString()] = folder({entry(QStringLiteral("Shared"), QStringLiteral("synced")), entry(QStringLiteral("mine.txt"), QStringLiteral("readonly"), 4)}, true);
+        CoreClient client(dir.filePath(QStringLiteral("s")), QString());
+        QQmlApplicationEngine engine;
+        QVERIFY(render(engine, client, QStringLiteral("files-reader-main")));
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        QTRY_VERIFY(control(window, QStringLiteral("Team Docs")));
+        QVERIFY(click(control(window, QStringLiteral("Team Docs"))));
+        QTRY_VERIFY(row(window, QStringLiteral("mine.txt")));
+        save(window, QStringLiteral("files-reader"));
+        QVERIFY(!control(window, QStringLiteral("Add files")));
+        QVERIFY(!control(window, QStringLiteral("Actions for Shared")));
+        QVERIFY(click(control(window, QStringLiteral("Actions for mine.txt"))));
+        QVERIFY(control(window, QStringLiteral("Open")));
+        for (const char* change : {"Rename…", "Move…", "Delete…"})
+            QVERIFY(!control(window, QString::fromUtf8(change)));
+        QVERIFY(click(control(window, QStringLiteral("Close"))));
+        client.selectAccount(QStringLiteral("two"));
+        QTRY_VERIFY(!row(window, QStringLiteral("mine.txt")));
+        QTRY_VERIFY(control(window, QStringLiteral("Add account")));
+        QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
+    }
+
+    // An encrypted workspace says that it is not supported and cannot be chosen.
+    void encryptedWorkspace()
+    {
+        m_size = QSize(360, 720);
+        m_device = QStringLiteral("phone");
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("s")));
+        fillLinked(core);
+        core.accounts = {QJsonObject{{QStringLiteral("ID"), QStringLiteral("one")}}};
+        core.workspaces = {QJsonObject{{QStringLiteral("ID"), QStringLiteral("v")}, {QStringLiteral("Name"), QStringLiteral("Sealed")}, {QStringLiteral("Encrypted"), true}, {QStringLiteral("Chosen"), false}}};
+        CoreClient client(dir.filePath(QStringLiteral("s")), QString());
+        QQmlApplicationEngine engine;
+        QVERIFY(render(engine, client, QStringLiteral("phone-encrypted")));
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        QTRY_COMPARE(window->size(), m_size);
+        QTRY_VERIFY(shows(window, QStringLiteral("Sealed (encrypted: not supported here)")));
+        QVERIFY(shows(window, QStringLiteral("cannot read or sync encrypted files yet")));
+        for (QQuickItem* item : visibleItems(window))
+            if (item->property("checkState").isValid() && item->property("modelData").isNull())
+                QVERIFY(!item->isEnabled() || item->property("text").toString() == QStringLiteral("Start at login"));
+        checkFits(window, QStringLiteral("encrypted"));
+        QQuickItem* flick = flickable(window);
+        flick->setProperty("contentY", 420);
+        QTest::qWait(100);
+        save(window, QStringLiteral("phone-encrypted-list"));
+        QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
     }
 
 private:

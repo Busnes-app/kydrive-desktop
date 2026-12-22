@@ -13,39 +13,6 @@ KyDialog {
         onClicked: dialog.close()
     }
 
-    // Radios mark the choice in the accent, as ky-ui's do.
-    component AccentRadio: Controls.RadioButton {
-        id: radio
-        leftPadding: 0   // the circle lines up with the labels above
-        Layout.fillWidth: true
-        Layout.minimumHeight: dialog.theme.compact ? dialog.theme.controlHeight : 28
-        contentItem: Controls.Label {
-            leftPadding: radio.indicator.width + 10
-            text: radio.text
-            verticalAlignment: Text.AlignVCenter
-            font.pixelSize: dialog.theme.typeBody
-            color: dialog.theme.inkStrong
-        }
-        indicator: Rectangle {
-            implicitWidth: 18
-            implicitHeight: 18
-            x: radio.leftPadding
-            y: radio.topPadding + (radio.availableHeight - height) / 2
-            radius: width / 2
-            color: dialog.theme.panel
-            border.width: radio.checked ? 2 : 1
-            border.color: radio.checked || radio.visualFocus ? dialog.theme.accent : dialog.theme.ink
-            Rectangle {
-                anchors.centerIn: parent
-                width: 8
-                height: 8
-                radius: 4
-                color: dialog.theme.accent
-                visible: radio.checked
-            }
-        }
-    }
-
     // A control's label, above the control.
     component FieldLabel: Controls.Label {
         Layout.fillWidth: true
@@ -65,7 +32,8 @@ KyDialog {
         uniformCellWidths: true
         Repeater {
             model: Appearance.pairs
-            AccentRadio {
+            KyRadio {
+                theme: dialog.theme
                 required property var modelData
                 text: modelData.name
                 checked: Appearance.pair === modelData.id
@@ -74,17 +42,20 @@ KyDialog {
         }
     }
     FieldLabel { text: i18n("Light or dark"); Layout.topMargin: Kirigami.Units.gridUnit * 1.25 }
-    AccentRadio {
+    KyRadio {
+        theme: dialog.theme
         text: i18n("Match system")
         checked: Appearance.mode === "system"
         onToggled: Appearance.mode = "system"
     }
-    AccentRadio {
+    KyRadio {
+        theme: dialog.theme
         text: i18n("Light")
         checked: Appearance.mode === "light"
         onToggled: Appearance.mode = "light"
     }
-    AccentRadio {
+    KyRadio {
+        theme: dialog.theme
         text: i18n("Dark")
         checked: Appearance.mode === "dark"
         onToggled: Appearance.mode = "dark"

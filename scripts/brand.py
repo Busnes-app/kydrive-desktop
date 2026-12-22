@@ -35,9 +35,9 @@ files = {
 # Packaging fields: (file, pattern, replacement), each pattern matching exactly once.
 fields = [
     ("linux/packaging/com.kysecurity.drive.desktop", r"(?m)^Name=.*$", f"Name={name}"),
-    ("linux/packaging/com.kysecurity.drive.desktop", r"(?m)^Comment=.*$", f"Comment=Keep {name} workspaces in a folder on this computer"),
+    ("linux/packaging/com.kysecurity.drive.desktop", r"(?m)^Comment=.*$", f"Comment=Keep {name} workspaces in a folder on this device"),
     ("linux/packaging/com.kysecurity.drive.metainfo.xml", r"(?m)^  <name>.*</name>$", f"  <name>{name}</name>"),
-    ("linux/packaging/com.kysecurity.drive.metainfo.xml", r"<summary>.*</summary>", f"<summary>Keep {name} workspaces in a folder on this computer</summary>"),
+    ("linux/packaging/com.kysecurity.drive.metainfo.xml", r"<summary>.*</summary>", f"<summary>Keep {name} workspaces in a folder on this device</summary>"),
     ("linux/packaging/com.kysecurity.drive.metainfo.xml", r"<p>.*? keeps the workspaces you choose from your .*? server in", f"<p>{name} keeps the workspaces you choose from your {name} server in"),
     ("linux/packaging/kydrive-sync.service.in", r"(?m)^Description=.*$", f"Description={name} sync core"),
     ("macos/packaging/Info.plist", r"(<key>CFBundleName</key>\s*<string>)[^<]*", rf"\g<1>{name}"),

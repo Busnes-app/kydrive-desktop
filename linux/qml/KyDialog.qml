@@ -13,6 +13,7 @@ Kirigami.Dialog {
     // ky-ui's card padding, so the content never touches the dialog's edge.
     padding: theme.compact ? 16 : Kirigami.Units.gridUnit * 1.5
     preferredWidth: Math.min(Kirigami.Units.gridUnit * 22, (parent ? parent.width : 400) - 24)
+    maximumWidth: preferredWidth // long text wraps instead of widening it
     // A popup takes neither the window's painted Theme nor its palette.
     palette.window: theme.panel
     palette.windowText: theme.inkStrong
@@ -46,6 +47,7 @@ Kirigami.Dialog {
             Controls.Label {
                 Layout.fillWidth: true
                 text: dialog.title
+                textFormat: Text.PlainText // it may be a file's name
                 wrapMode: Text.Wrap
                 font.pixelSize: dialog.theme.typeSection
                 font.weight: Font.DemiBold
@@ -68,10 +70,15 @@ Kirigami.Dialog {
         rightPadding: dialog.padding
         topPadding: 8
         bottomPadding: dialog.padding
-        contentItem: RowLayout {
-            id: buttonRow
-            spacing: Kirigami.Units.smallSpacing * 2
-            layoutDirection: Qt.RightToLeft // the first button sits rightmost
+        contentItem: Item {
+            implicitHeight: buttonRow.implicitHeight
+            RowLayout {
+                id: buttonRow
+                anchors.right: parent.right
+                width: dialog.theme.compact ? parent.width : implicitWidth
+                spacing: Kirigami.Units.smallSpacing * 2
+                layoutDirection: Qt.RightToLeft // the first button sits rightmost
+            }
         }
     }
 
