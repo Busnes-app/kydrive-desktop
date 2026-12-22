@@ -205,6 +205,19 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            // A workspace suspected lost: paused with its files kept, never taken for a synced one.
+            Repeater {
+                model: root.linked ? (Core.status.Workspaces || []) : []
+                delegate: Banner {
+                    required property var modelData
+                    theme: root.ky
+                    kind: "warning"
+                    visible: modelData.AccessCheck === true
+                    text: i18n("Access to %1 is being checked; syncing is paused and its files are kept.", modelData.Name)
+                          + (modelData.Unuploaded > 0 ? " " + i18np("1 file added or edited here has not uploaded.", "%1 files added or edited here have not uploaded.", modelData.Unuploaded) : "")
+                }
+            }
+
             // Signed out: the browser signs in to the same account; the workspaces stay.
             Card {
                 theme: root.ky

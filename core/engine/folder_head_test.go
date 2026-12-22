@@ -61,6 +61,9 @@ func TestFolderTrashWorksWithOlderStrictServer(t *testing.T) {
 		transport = http.DefaultTransport
 	}
 	v.e.API.HTTP = &http.Client{Transport: interceptTrash(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/drive/device" { // the older server has no device-account route
+			return &http.Response{StatusCode: 404, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`404 page not found`))}, nil
+		}
 		if r.Method == "PUT" && strings.Contains(r.URL.Path, "/folders/") && strings.HasSuffix(r.URL.Path, "/trash") {
 			b, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(b))

@@ -57,6 +57,10 @@ func newFake(t *testing.T) *fake {
 	f := &fake{names: map[string]string{}, access: map[string]bool{}, items: map[string]*fitem{}, sessions: map[string]*fsession{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/drive/workspaces", f.workspaces)
+	// As the server's handleDeviceAccount: a local account's ID and name.
+	mux.HandleFunc("GET /api/drive/device", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, map[string]string{"user_id": "u-fake", "user": "tester"})
+	})
 	mux.HandleFunc("GET /api/drive/workspaces/{id}/changes", f.changes)
 	mux.HandleFunc("GET /api/drive/workspaces/{id}/snapshot", f.snapshot)
 	mux.HandleFunc("GET /api/drive/files/{id}/download", f.download)
@@ -160,7 +164,7 @@ func (f *fake) changes(w http.ResponseWriter, r *http.Request) {
 	}
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	if after < f.floor {
-		reply(w, 410, map[string]string{"error": "Gone"})
+		reply(w, 410, map[string]string{"error": "Change cursor expired; take a new snapshot"}) // as the server's driveError
 		return
 	}
 	out, seen, next := []map[string]any{}, map[string]bool{}, after

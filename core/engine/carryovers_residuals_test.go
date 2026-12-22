@@ -92,7 +92,7 @@ func TestCarryoverCancelDuringDirectorySweep(t *testing.T) {
 	defer cancel()
 	progress := &cancelAfterProgress{Context: ctx, cancel: cancel, progressed: func() bool { return missing(v.path("Top/c")) }}
 	v.e.Context = progress
-	err = v.e.evict(ws[0], "Top")
+	err = v.e.evict(ws[0], "Top", deleteFacts{Cause: causeFeed})
 	if !progress.triggered || !errors.Is(err, context.Canceled) {
 		t.Errorf("sweep ignored cancellation after first directory: triggered=%v err=%v", progress.triggered, err)
 	}
@@ -136,7 +136,7 @@ func TestCarryoverCancelDuringDeleteClassification(t *testing.T) {
 		return slices.ContainsFunc(issues, func(i Issue) bool { return i.Path == "a" && i.Kind == "skipped" })
 	}}
 	v.e.Context = progress
-	err = v.e.deletes(progress, ws[0], entries, false)
+	err = v.e.deletes(progress, ws[0], entries, false, &waits{})
 	if !progress.triggered || !errors.Is(err, context.Canceled) {
 		t.Errorf("classification ignored cancellation after first item: triggered=%v err=%v", progress.triggered, err)
 	}
