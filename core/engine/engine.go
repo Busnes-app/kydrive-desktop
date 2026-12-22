@@ -595,11 +595,11 @@ func (e *Engine) clock() time.Duration {
 
 var started = time.Now()
 
-// refused reports KyDrive's own refusal (a JSON 403/404); a proxy's page or any other failure
-// is not one.
+// refused reports KyDrive's own refusal of a workspace; a proxy's page, a gateway's JSON error
+// or any other failure is not one.
 func refused(err error) bool {
 	ae := (*api.Error)(nil)
-	return errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) && ae.Code != ""
+	return errors.As(err, &ae) && ae.WorkspaceDenied()
 }
 
 // errStillListed reports a workspace that refuses its feed while the server still lists it.
