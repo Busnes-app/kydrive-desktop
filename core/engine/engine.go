@@ -53,9 +53,6 @@ type Engine struct {
 	// Clock is monotonic time, for the lost-access count; nil counts from the process start.
 	Clock func() time.Duration
 
-	// headBack is set while a pull found the head below the cursor (mayDelete).
-	headBack bool
-
 	// Unsettled is set by a pass that skipped a file still being written.
 	Unsettled bool
 }
@@ -802,11 +799,6 @@ func (e *Engine) lose(w Workspace, f deleteFacts) error {
 // synced, unchanged copy to Unsynced/<workspace folder>/rel. Synced copies are deleted only
 // when mayDelete(f) says so; otherwise they move to Unsynced/ too.
 func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
-	del := mayDelete(f)
-	why := neverWhy
-	if f.HeadBack {
-		why = headBackWhy
-	}
 	top, err := e.abs(w, rel)
 	if err != nil {
 		e.warn("Kept %s on disk: %v", rel, err)
@@ -845,7 +837,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 			return nil
 		}
 		// One file that cannot go (open elsewhere, no permission) does not keep the rest.
-		failed = errors.Join(failed, e.evictFile(w, p, d, del, why, waiting))
+		failed = errors.Join(failed, e.evictFile(w, p, d, f, neverWhy, waiting))
 		return nil
 	})
 	if err = errors.Join(err, failed); err != nil {
@@ -866,10 +858,12 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 const (
 	neverWhy    = "never uploaded; kept here"
 	headBackWhy = "not on the server since it went back to an earlier state; kept here"
-	olderWhy    = "newer than the server's copy since it went back to an earlier state; kept here"
+	differsWhy  = "differs from the server's copy since it went back to an earlier state; kept here"
 )
 
-func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, del bool, why string, waiting map[string]string) error {
+// evictFile is evict for the one file at p. A copy the server has not shown since it went back
+// is kept, whatever the evict's own facts say of the head.
+func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, why string, waiting map[string]string) error {
 	r, _ := filepath.Rel(e.dir(w), p)
 	r = filepath.ToSlash(r)
 	fi, err := os.Lstat(p)
@@ -889,7 +883,16 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, del bool, why s
 	}
 	// Each file's record goes with it, so a partial evict leaves no record of a file that is
 	// gone, which the next push would read as a local delete.
-	if it, _ := e.DB.ItemAt(w.ID, r); del && it != nil && it.State == "synced" && fi.Mode().IsRegular() {
+	it, err := e.DB.ItemAt(w.ID, r)
+	if err != nil {
+		return err
+	}
+	if it != nil && it.HeadBack && !f.HeadBack {
+		if f.HeadBack = true; !mayDelete(f) {
+			why = headBackWhy
+		}
+	}
+	if mayDelete(f) && it != nil && it.State == "synced" && fi.Mode().IsRegular() {
 		// Moved aside first, the copy deleted is the one checked: an editor's save landing at
 		// p after the check is never deleted.
 		// Not a .tmp name: one left by a crash is kept like any unsynced file, never discarded.
@@ -956,28 +959,6 @@ func (e *Engine) unsynced(w Workspace, p, r, why string) error {
 		rd, _ := filepath.Rel(e.Root, dst)
 		return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", why)
 	}
-}
-
-// renameNew moves src to dst only while nothing is at dst: a hard link, then the removal of
-// src, so a file that appears at dst meanwhile is never replaced. Where links do not work (some
-// file systems), and for anything but a regular file (macOS would link a symlink's target), it
-// falls back to a rename after a check.
-func renameNew(src, dst string) error {
-	fi, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
-	if fi.Mode().IsRegular() {
-		if err := os.Link(src, dst); err == nil {
-			return os.Remove(src)
-		} else if errors.Is(err, fs.ErrExist) {
-			return fs.ErrExist
-		}
-	}
-	if !missing(dst) {
-		return fs.ErrExist
-	}
-	return os.Rename(src, dst)
 }
 
 // putBack returns an aside to its real path p, never replacing what is there.

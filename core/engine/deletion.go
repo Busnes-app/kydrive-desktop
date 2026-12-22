@@ -10,8 +10,8 @@ package engine
 //   - a wipe this computer recorded (the server revoked it with wipe, or the user unlinked it
 //     removing files);
 //   - a move, a removal in the feed, an item missing from a snapshot, or a synced copy replaced
-//     by an older server version, unless the head went back (a server restored from an
-//     earlier state);
+//     by the server's version, unless the head went back (a server restored from an earlier
+//     state) and has not confirmed the copy since;
 //   - lost access: both lists of the pass leave the workspace out, the workspace itself refuses
 //     (KyDrive's own JSON 403/404), the server confirms this computer's recorded account, and
 //     LostAfter plus the spread has been counted, with the head not gone back.
@@ -21,7 +21,7 @@ func mayDelete(f deleteFacts) bool {
 		return true
 	case causeWipe:
 		return f.Wipe
-	case causeMoved, causeFeed, causeSnapshot, causeOlder:
+	case causeMoved, causeFeed, causeSnapshot, causeReplaced:
 		return !f.HeadBack
 	case causeLost:
 		return f.First == listAbsent && f.Second == listAbsent && f.Probe == probeRefused &&
@@ -37,7 +37,7 @@ type deleteFacts struct {
 	Probe         probeAnswer
 	Identity      identity
 	Counted       bool // LostAfter plus the spread counted while lost
-	HeadBack      bool // the pull found the head below the cursor
+	HeadBack      bool // the head is below the cursor, or the file's record says it was (Item.HeadBack)
 	Wipe          bool // a wipe is recorded (config wipe)
 }
 
@@ -51,7 +51,7 @@ const (
 	causeFeed                        // the feed removed the item
 	causeSnapshot                    // a snapshot no longer has the item
 	causeLost                        // access to the workspace is gone
-	causeOlder                       // the server's version is older than the synced copy
+	causeReplaced                    // the server has another version of the synced copy
 	causeCount
 )
 

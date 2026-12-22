@@ -181,6 +181,35 @@ func TestAsideNameTakenByALink(t *testing.T) {
 	}
 }
 
+// A file that can be linked but not removed where it is (a read-only folder) stays there alone:
+// tries that fail leave no copies behind, and the one that works makes one. An unconfirmed lost
+// access deletes nothing, so it moves straight to Unsynced/.
+func TestFailedMoveLeavesNoCopy(t *testing.T) {
+	v := setup(t, map[string]string{"d/x.txt": "x"})
+	readOnly(t, v.path("d"))
+	w, err := v.e.workspace(v.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := v.e.evict(w, "d", deleteFacts{Cause: causeLost}); err == nil {
+			t.Fatal("the file moved out of a read-only folder")
+		}
+	}
+	if left, _ := os.ReadDir(filepath.Join(v.root, Unsynced, "Docs", "d")); len(left) != 0 || v.read("d/x.txt") != "x" {
+		t.Fatalf("failed moves left %v", left)
+	}
+	if err := os.Chmod(v.path("d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.evict(w, "d", deleteFacts{Cause: causeLost}); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(v.root, Unsynced, "Docs", "d")); len(left) != 1 || v.kept("d/x.txt") != "x" || v.exists("d/x.txt") {
+		t.Fatalf("after the move: %v", left)
+	}
+}
+
 // A link moves as a link: a hard link would make its target the thing kept.
 func TestRenameNewMovesALinkItself(t *testing.T) {
 	dir := t.TempDir()

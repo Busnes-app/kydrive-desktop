@@ -27,10 +27,19 @@ var errSnapshot = errors.New("unknown folder; snapshot needed")
 func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
 	// A head below the cursor is a server restored from an earlier state: its feed cannot say
 	// what went, so a snapshot does. Not a restore (the cursor stays), so local edits are kept.
-	if w.Cursor < 0 || head < w.Cursor {
-		// Nothing this snapshot finds missing is deleted here (mayDelete): it is kept in Unsynced/.
-		e.headBack = w.Cursor >= 0
-		defer func() { e.headBack = false }()
+	// One cut off is taken again, wherever the head is by then.
+	if head < w.Cursor || e.DB.Get(headBackKey(w.ID)) != "" {
+		// Nothing this snapshot finds missing or different is deleted here (mayDelete): it is
+		// kept in Unsynced/. What cannot go there yet keeps its mark for the retries.
+		if err := e.DB.StartHeadBack(w.ID); err != nil {
+			return err
+		}
+		if err := e.snapshot(ctx, w); err != nil {
+			return err
+		}
+		return e.DB.EndHeadBack(w.ID)
+	}
+	if w.Cursor < 0 {
 		return e.snapshot(ctx, w)
 	}
 	retries, err := e.DB.Retries(w.ID)
@@ -511,7 +520,7 @@ func (e *Engine) occupied(w Workspace, id, rel string) (bool, error) {
 	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() || e.changed(*o, p, fi) || !e.sameContent(p, o.Digest) {
 		return true, fmt.Errorf("%s has changes here and waits to move first", rel)
 	}
-	return false, e.evict(w, rel, deleteFacts{Cause: causeMoved, HeadBack: e.headBack})
+	return false, e.evict(w, rel, deleteFacts{Cause: causeMoved})
 }
 
 // aside moves the folder recorded at rel to a placeholder name when that folder itself waits
@@ -701,6 +710,7 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 	fi, err := os.Lstat(p)
 	if err == nil {
 		id, ct := inode(p, fi), ctime(p, fi)
+		replaced := deleteFacts{Cause: causeReplaced, HeadBack: old != nil && old.HeadBack}
 		switch {
 		case !fi.Mode().IsRegular():
 			// A folder, link or special file (never opened: a FIFO would block) has the name.
@@ -715,14 +725,13 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 			it := fileItem(w, f, rel)
 			it.LocalSize, it.LocalMtime, it.LocalInode, it.LocalCtime = old.LocalSize, old.LocalMtime, old.LocalInode, old.LocalCtime
 			return e.keep(it)
-		case old != nil && old.State == "synced" && f.Revision < old.Revision &&
-			!mayDelete(deleteFacts{Cause: causeOlder, HeadBack: e.headBack}):
-			// The server went back to an earlier state: the newer copy here is not overwritten
-			// with its older version, but kept in Unsynced/ with a notice.
-			e.warn("%s on the server is older than the copy here since it went back to an earlier state; the copy here was kept in %s", rel, path.Join(Unsynced, w.Dir))
-			if err := e.evictFile(w, p, fs.FileInfoToDirEntry(fi), false, olderWhy, nil); err != nil {
+		case old != nil && old.State == "synced" && f.Digest != old.Digest && !mayDelete(replaced):
+			// The server went back to an earlier state: the copy here is not overwritten with
+			// its version, whatever the revisions say, but kept in Unsynced/ with a notice.
+			if err := e.evictFile(w, p, fs.FileInfoToDirEntry(fi), replaced, differsWhy, nil); err != nil {
 				return err
 			}
+			e.warn("%s on the server differs from the copy here since it went back to an earlier state; the copy here was kept in %s", rel, path.Join(Unsynced, w.Dir))
 		case old != nil && old.State == "synced" && e.sameContent(p, old.Digest):
 			// The synced copy, by content: an edit written in place that kept the size and
 			// mtime is not replaced, and a copy back from another disk (new file IDs) is.
@@ -845,8 +854,11 @@ func (e *Engine) remove(w Workspace, it Item, cause deleteCause) error {
 	if it.State == "skipped" {
 		return e.DB.DropTree(w.ID, it.Path)
 	}
-	if e.headBack {
+	if err := e.evict(w, it.Path, deleteFacts{Cause: cause}); err != nil {
+		return err
+	}
+	if it.HeadBack {
 		e.warn("%s is not on the server since it went back to an earlier state; it was kept in %s", it.Path, Unsynced)
 	}
-	return e.evict(w, it.Path, deleteFacts{Cause: cause, HeadBack: e.headBack})
+	return nil
 }
