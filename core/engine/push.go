@@ -96,7 +96,7 @@ type waits struct {
 	dirs  map[string]bool   // by local path: folders below which nothing is new on the server; true if listed
 	paths []string          // to show as waiting
 	held  map[string]string // by real path: an aside that cannot go back (Engine.held)
-	root  uint64            // the workspace folder's inode or file ID as the scan began
+	root  string            // the workspace folder as the scan began (folderID)
 }
 
 const waitingWhy = "waiting: the server went back to an earlier state and this item is not settled with it yet; nothing is sent for it until then"
@@ -152,7 +152,7 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 	if err != nil {
 		return err
 	}
-	ws.root = inode(e.dir(w), fi)
+	ws.root = folderID(e.dir(w), fi)
 	entries, err := e.scan(w)
 	if err != nil {
 		return err

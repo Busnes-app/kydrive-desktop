@@ -228,7 +228,7 @@ func (d *DB) DropWorkspace(id string) error {
 	return err
 }
 
-// folderKey holds, in config, the inode or file ID of the folder in which workspace's records
+// folderKey holds, in config, the ID (folderID) of the folder in which workspace's records
 // were last all found (sight).
 func folderKey(workspace string) string { return "folder:" + workspace }
 

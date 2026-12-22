@@ -292,7 +292,7 @@ func TestSightOfAPath(t *testing.T) {
 	v := setup(t, fewFiles)
 	ws, _ := v.e.DB.Workspaces()
 	items, _ := v.e.DB.Items(v.ws)
-	see := v.e.sight(ws[0], 1, items)
+	see := v.e.sight(ws[0], "1", items)
 	check := func(p string, want bool) {
 		t.Helper()
 		if gone, other, err := see.gone(p); gone != want || other || err != nil {
@@ -306,7 +306,7 @@ func TestSightOfAPath(t *testing.T) {
 	check("a/1.txt", false) // listed a moment ago
 	os.RemoveAll(v.path("c"))
 	v.write("c", "a file")
-	see = v.e.sight(ws[0], 1, items)
+	see = v.e.sight(ws[0], "1", items)
 	check("c/3.txt", true)
 	check("a/1.txt", true)
 }

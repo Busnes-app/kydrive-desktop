@@ -19,7 +19,7 @@ import (
 type sight struct {
 	e       *Engine
 	w       Workspace
-	root    uint64                 // the workspace folder's inode or file ID as the scan began
+	root    string                 // the workspace folder as the scan began (folderID)
 	id      string                 // the one its records were last all found in; "" is not known
 	folders map[string]Item        // synced folders by path
 	lists   map[string]*folderList // read once each, by folder path
@@ -30,7 +30,18 @@ type folderList struct {
 	other bool // not the folder that was synced
 }
 
-func (e *Engine) sight(w Workspace, root uint64, items []Item) *sight {
+// folderID names the folder at p: its inode or file ID, and when it was made, since a disk can
+// give a new folder the number of one just removed, and another disk can use the same one. ""
+// is not known.
+func folderID(p string, fi fs.FileInfo) string {
+	id := inode(p, fi)
+	if id == 0 {
+		return ""
+	}
+	return strconv.FormatUint(id, 10) + "-" + strconv.FormatInt(birth(p, fi), 10)
+}
+
+func (e *Engine) sight(w Workspace, root string, items []Item) *sight {
 	s := &sight{e: e, w: w, root: root, id: e.DB.Get(folderKey(w.ID)), folders: map[string]Item{}, lists: map[string]*folderList{}}
 	for _, it := range items {
 		if it.Kind == "folder" && it.State == "synced" {
@@ -45,7 +56,7 @@ func (s *sight) path(rel string) string { return filepath.Join(s.e.dir(s.w), fil
 // still fails unless the workspace folder is the one the scan began in.
 func (s *sight) still() error {
 	fi, err := os.Lstat(s.path(""))
-	if err != nil || s.root == 0 || inode(s.path(""), fi) != s.root {
+	if err != nil || s.root == "" || folderID(s.path(""), fi) != s.root {
 		return fmt.Errorf("its folder went away while it was read, as when a disk is disconnected. Nothing was deleted from %s", brand.Name)
 	}
 	return nil
@@ -70,10 +81,9 @@ func (s *sight) list(rel string) (*folderList, error) {
 		l.names[d.Name()] = d.Type()
 		empty = empty && ignored(d.Name())
 	}
-	id := inode(s.path(rel), fi)
 	if rel == "" {
-		l.other = s.id != "" && s.id != strconv.FormatUint(id, 10)
-	} else if it := s.folders[rel]; it.LocalInode != 0 && it.LocalInode != id {
+		l.other = s.id != "" && s.id != folderID(s.path(""), fi)
+	} else if it := s.folders[rel]; it.LocalInode != 0 && it.LocalInode != inode(s.path(rel), fi) {
 		// Another folder with other files in it is how some apps save a document that is a
 		// folder. An empty one can be the mount point of a disk that is not there.
 		l.other = empty
@@ -110,8 +120,8 @@ func (s *sight) gone(rel string) (gone, other bool, err error) {
 
 // record keeps which folders hold the synced items, after a scan that missed none of them.
 func (s *sight) record(entries []entry) error {
-	if id := strconv.FormatUint(s.root, 10); s.root != 0 && s.id != id {
-		if err := s.e.DB.Set(folderKey(s.w.ID), id); err != nil {
+	if s.root != "" && s.id != s.root {
+		if err := s.e.DB.Set(folderKey(s.w.ID), s.root); err != nil {
 			return err
 		}
 	}
