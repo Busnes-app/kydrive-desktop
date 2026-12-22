@@ -16,8 +16,26 @@ const double = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x02"
 
 // onMac makes the engine treat AppleDouble files as it does on macOS, or as elsewhere.
 func onMac(t *testing.T, mac bool) {
+	t.Helper()
+	keepsAttributes(t)
 	aliases = mac
 	t.Cleanup(func() { aliases = runtime.GOOS == "darwin" })
+}
+
+// keepsAttributes skips a test that writes such files by hand on a disk where macOS does so
+// itself, and changes or removes them (TestAppleDoubleOnItsDisk is for that).
+func keepsAttributes(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	p := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("xattr", "-w", "com.busnes.test", "tag", p).Run(); err == nil && !missing(filepath.Join(filepath.Dir(p), "._x")) {
+		t.Skip("macOS keeps its own AppleDouble files on this disk")
+	}
 }
 
 func (v *env) onServer(want ...string) {
