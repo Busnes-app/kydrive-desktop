@@ -114,8 +114,10 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
   workspace bindings (files stay). An older core cannot read a keyring item that holds a pin:
   downgrading needs a sign-in.
 - **The large-delete guard is a threshold**, not a guarantee: smaller deletes go through, unless the folder is not the one that was synced.
-- **Synced files on a disconnected disk stay when access to their workspace ends.** The app then
-  forgets the workspace; only an ordered removal waits for the disk
+- **Synced files can stay on a disconnected disk when access to their workspace ends.** The removal
+  waits while the whole sync folder is away. If only the workspace folder or a folder in it is, or
+  the sync folder can be made again where the disk was mounted, the app forgets the workspace; only
+  an ordered removal waits then too
   ([#87](https://github.com/Busnes-app/kydrive-desktop/issues/87)).
 - **A change by somebody else that this computer has not downloaded yet goes to the trash with its
   folder** when that folder is deleted here, and the app does not say so. The file, with the change,

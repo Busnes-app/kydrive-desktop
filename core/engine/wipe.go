@@ -26,10 +26,7 @@ func errLink(p string) error {
 // be told. It never records which folder that is; only a pass does. Until the first pass has found
 // every item, that is the folder the pass made itself (madeKey).
 func (e *Engine) openSynced(w Workspace) (root, dir *os.Root, err error) {
-	want := e.DB.Get(folderKey(w.ID))
-	if want == "" {
-		want = e.DB.Get(madeKey(w.ID))
-	}
+	want := e.folderOf(w)
 	root, dir, err = e.openFolder(w)
 	ok := false
 	if err == nil {
@@ -49,6 +46,14 @@ func (e *Engine) openSynced(w Workspace) (root, dir *os.Root, err error) {
 	}
 	closeAll(root, dir)
 	return nil, nil, err
+}
+
+// folderOf is the ID of the folder w was synced in, "" if none is recorded.
+func (e *Engine) folderOf(w Workspace) string {
+	if id := e.DB.Get(folderKey(w.ID)); id != "" {
+		return id
+	}
+	return e.DB.Get(madeKey(w.ID))
 }
 
 // certain reports whether a folderID can tell a folder from every other. One without the time it
