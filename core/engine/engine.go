@@ -412,6 +412,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 				if err := e.DB.AskedIn(w.ID, id); err != nil {
 					return err
 				}
+				w.Asked.Root = id // or the pull puts off what changed there (unanswered), and the push trashes it unseen
 			}
 		}
 		w.reader = list[i].Role == "reader"
