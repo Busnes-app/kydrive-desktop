@@ -3,8 +3,11 @@ package engine
 import (
 	"cmp"
 	crand "crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -310,7 +313,7 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 	} else if other, err := r.other(sub, rel); err != nil || other {
 		sub.Close()
 		if other {
-			r.e.warn("%s was left as it is: it is not the folder that was synced", path.Join(r.w.Dir, rel))
+			r.e.warn("%s was left as it is: it is not known to be the folder that was synced", path.Join(r.w.Dir, rel))
 			r.keep(rel)
 		}
 		return err
@@ -320,8 +323,9 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 }
 
 // other reports, when the whole workspace goes, that the open folder sub at rel is another one than
-// was synced there. One without a recorded ID is taken for the synced one: what is deleted in it
-// has the synced content. In a removal of the server's, unanswered has looked.
+// was synced there, or that this cannot be told: a core up to v0.7.3 recorded none for the workspace
+// folder, and the first pass that finds every item does. In a removal of the server's, unanswered has
+// looked.
 func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 	if !r.whole {
 		return false, nil
@@ -335,7 +339,7 @@ func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 		want = syncedID(it)
 	}
 	if want == "" {
-		return false, nil
+		return true, nil
 	}
 	ok, err := is(sub, want)
 	return err == nil && !ok, err
@@ -392,8 +396,8 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	}
 	// Finish this one file even if canceled; the next one stops.
 	// Hashed too: an edit written in place that kept the size and mtime is kept.
-	if e.same(dir, aside, it.Digest) {
-		err = dir.Remove(aside)
+	if same, derr := r.discard(dir, aside, rel, it.Digest, why); same {
+		err = derr
 	} else if err = r.unsynced(dir, aside, rel, why); err != nil && putBack(dir, aside, name) == nil {
 		// Not kept: back under its own name, where the user left it.
 		return errors.Join(err, e.DB.DropAside(w.ID, ar))
@@ -402,6 +406,65 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 		return err
 	}
 	return errors.Join(e.DB.DropTree(w.ID, rel), e.DB.DropAside(w.ID, ar))
+}
+
+// testBeforeDiscard and testAfterDiscard, set only by tests, run right before and after a checked
+// copy is deleted (a program that has it open writes).
+var testBeforeDiscard, testAfterDiscard func()
+
+// discard deletes the aside name in the open folder dir if its content is that of digest. A program
+// that has the file open can still write to it until it is gone: what it wrote since the check is read
+// from the deleted file, which stays open here, and kept in Unsynced/ as rel.
+func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same bool, err error) {
+	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	f, err := dir.Open(name)
+	if err != nil {
+		return false, nil
+	}
+	defer f.Close()
+	if !r.e.sameBytes(f, digest) {
+		return false, nil
+	}
+	if testBeforeDiscard != nil {
+		testBeforeDiscard()
+	}
+	if err := dir.Remove(name); err != nil {
+		return true, err
+	}
+	if testAfterDiscard != nil {
+		testAfterDiscard()
+	}
+	// Not canceled: this is the last look there is.
+	h := sha256.New()
+	_, err = f.Seek(0, io.SeekStart)
+	if err == nil {
+		_, err = io.Copy(h, f)
+	}
+	if err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
+		err = r.e.toUnsynced(r.root, r.w, rel, why, func(to *os.Root, base string) error { return copyNew(f, to, base) })
+	}
+	if err != nil {
+		return true, fmt.Errorf("%s changed while it was being removed, or could not be read again, and the change could not be kept: %w", path.Join(r.w.Dir, rel), err)
+	}
+	return true, nil
+}
+
+// copyNew writes the content of f to the new file base in the open folder to.
+func copyNew(f *os.File, to *os.Root, base string) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	out, err := to.OpenFile(base, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, f)
+	if err = errors.Join(err, out.Sync(), out.Close()); err != nil {
+		return errors.Join(err, to.Remove(base))
+	}
+	return nil
 }
 
 func (r *remover) unsynced(dir *os.Root, name, rel, why string) error {
@@ -537,22 +600,15 @@ func (e *Engine) untouched(dir *os.Root, name string, it Item) bool {
 		e.sameBytes(f, it.Digest)
 }
 
-// same reports that the file name is a regular one with the content of digest.
-func (e *Engine) same(dir *os.Root, name, digest string) bool {
-	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() {
-		return false
-	}
-	f, err := dir.Open(name)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	return e.sameBytes(f, digest)
-}
-
 // unsynced moves the file name in the open folder dir to Unsynced/<workspace folder>/rel, in the
 // open sync folder root, and lists it with why.
 func (e *Engine) unsynced(root, dir *os.Root, w Workspace, name, rel, why string) error {
+	return e.toUnsynced(root, w, rel, why, func(to *os.Root, base string) error { return renameNewTo(dir, name, to, base) })
+}
+
+// toUnsynced has put make a file at Unsynced/<workspace folder>/rel, or at the next free name there,
+// in the open sync folder root, and lists it with why. put never replaces one (fs.ErrExist).
+func (e *Engine) toUnsynced(root *os.Root, w Workspace, rel, why string, put func(to *os.Root, base string) error) error {
 	// Unsynced/ is made by its path: not in another folder that has the sync folder's place.
 	here := func() error {
 		if a, err := root.Stat("."); err != nil {
@@ -583,7 +639,7 @@ func (e *Engine) unsynced(root, dir *os.Root, w Workspace, name, rel, why string
 		if err != nil {
 			return err
 		}
-		if err := renameNewTo(dir, name, to, filepath.Base(p)); errors.Is(err, fs.ErrExist) {
+		if err := put(to, filepath.Base(p)); errors.Is(err, fs.ErrExist) {
 			continue // taken since freePath looked
 		} else if err != nil {
 			return err

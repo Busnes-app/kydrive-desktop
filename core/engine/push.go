@@ -83,35 +83,57 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		out = append(out, n)
 		return nil
 	})
-	for _, l := range leftovers {
-		if err == nil {
-			err = e.dropMoved(w, l[0])
+	if err != nil {
+		return out, err
+	}
+	moved, err := e.asidesAway(w)
+	if err != nil {
+		return out, err
+	}
+	// found forgets the asides that are the file at p now, moved there with their folder. A copy of
+	// one has another ID, and leaves the record to the original.
+	found := func(id string) error {
+		var err error
+		for _, ar := range moved[id] {
+			err = errors.Join(err, e.DB.DropAside(w.ID, ar))
 		}
-		if err == nil {
-			err = e.keepLeftover(w, l[0], l[1])
+		return err
+	}
+	for _, l := range leftovers {
+		fi, err := os.Lstat(l[0])
+		if err != nil {
+			return out, err
+		}
+		id := folderID(inode(l[0], fi), birth(l[0], fi))
+		if err := e.keepLeftover(w, l[0], l[1]); err != nil {
+			return out, err // the record stays: nothing else says where the edit is
+		}
+		if err := found(id); err != nil {
+			return out, err
+		}
+	}
+	if len(moved) > 0 { // or the user has given it a name since
+		for _, n := range out {
+			if !n.dir() {
+				if err := found(folderID(n.inode, birth(n.p, n.fi))); err != nil {
+					return out, err
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// asidesAway lists, by the ID of the file, the recorded asides of w that are not where they were.
+func (e *Engine) asidesAway(w Workspace) (map[string][]string, error) {
+	asides, err := e.DB.Asides(w.ID)
+	out := map[string][]string{}
+	for ar := range asides {
+		if id := e.DB.asideID(w.ID, ar); certain(id) && missing(filepath.Join(e.dir(w), filepath.FromSlash(ar))) {
+			out[id] = append(out[id], ar)
 		}
 	}
 	return out, err
-}
-
-// dropMoved forgets the aside that is not where it was: it is the file found at p in w, moved there
-// with its folder. A copy of it has another ID, and leaves the record to the original.
-func (e *Engine) dropMoved(w Workspace, p string) error {
-	fi, err := os.Lstat(p)
-	if err != nil {
-		return err
-	}
-	id := folderID(inode(p, fi), birth(p, fi))
-	if !certain(id) {
-		return nil
-	}
-	asides, err := e.DB.Asides(w.ID)
-	for ar := range asides {
-		if err == nil && e.DB.asideID(w.ID, ar) == id && missing(filepath.Join(e.dir(w), filepath.FromSlash(ar))) {
-			err = e.DB.DropAside(w.ID, ar)
-		}
-	}
-	return err
 }
 
 // testInScan, set only by tests, runs before each path the scan takes in (a disk pulled).

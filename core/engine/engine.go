@@ -1273,10 +1273,49 @@ func sniffExt(p string) string {
 // then binding and records stay, since without its record a copy would keep an ignored name
 // for good, and the error says what the person can do, including giving the copy up.
 func (e *Engine) forget(w Workspace) error {
+	// First what has no record at its place: one moved with its folder still has it at the old one.
+	if err := e.keepLeftovers(w); err != nil {
+		return err
+	}
 	if err := e.recoverAsides(w, true); err != nil {
 		return err
 	}
 	return e.unbind(w)
+}
+
+// keepLeftovers is keepLeftover for every aside without a record at its place in the folder of w,
+// unless that is another one than was synced. Folders that cannot be read are passed over.
+func (e *Engine) keepLeftovers(w Workspace) error {
+	root, dir, err := e.openFolder(w)
+	defer func() { closeAll(root, dir) }()
+	if err != nil {
+		return nil // recoverAsides says what to do about it
+	}
+	if want := e.folderOf(w); certain(want) {
+		if ok, err := is(dir, want); err != nil || !ok {
+			return err
+		}
+	}
+	var found [][2]string
+	at := e.dir(w)
+	err = filepath.WalkDir(at, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(d.Name(), asidePrefix) && d.Type().IsRegular() {
+			rel, _ := filepath.Rel(at, p)
+			if rel = filepath.ToSlash(rel); e.DB.Get(asideKey(w.ID, rel)) == "" {
+				found = append(found, [2]string{p, rel})
+			}
+		}
+		return e.canceled()
+	})
+	for _, l := range found {
+		if err == nil {
+			err = e.keepLeftover(w, l[0], l[1])
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("an edit in %s that an interrupted removal left under a hidden name could not be moved to %s: %w", w.Dir, Unsynced, err)
+	}
+	return nil
 }
 
 // unbind drops the binding of w, unless an aside is still recorded.
