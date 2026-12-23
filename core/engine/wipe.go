@@ -6,10 +6,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
@@ -17,67 +16,44 @@ import (
 // errUnknown: whether a folder is the one that was synced cannot be told for certain.
 var errUnknown = errors.New("this folder can't be recognised for certain")
 
-// errLink is a link in the place of what a wipe is to remove.
+// errLink is a link in the place of a file that a wipe is to remove.
 func errLink(p string) error {
-	return fmt.Errorf("%s is a link; restore the folder or remove the link before the wipe can finish", p)
+	return fmt.Errorf("%s is a link; put the file back there or remove the link before the wipe can finish", p)
 }
 
 // openSynced opens the sync folder and in it the folder of w, and fails unless that is the one
-// its files were synced in: errAway for none or another one, errUnknown when that cannot be told.
-// It never records which folder that is; only a pass does. Until the first pass has found every
-// item, that is the folder the pass made itself (madeKey).
+// its files were synced in: errAway for none, a link or another one, errUnknown when that cannot
+// be told. It never records which folder that is; only a pass does. Until the first pass has found
+// every item, that is the folder the pass made itself (madeKey).
 func (e *Engine) openSynced(w Workspace) (root, dir *os.Root, err error) {
-	defer func() {
-		if err != nil {
-			closeAll(root, dir)
-			root, dir = nil, nil
-		}
-	}()
 	want := e.DB.Get(folderKey(w.ID))
 	if want == "" {
 		want = e.DB.Get(madeKey(w.ID))
 	}
-	if want == "" {
-		return nil, nil, errUnknown
+	root, dir, err = e.openFolder(w)
+	ok := false
+	if err == nil {
+		ok, err = is(dir, want)
 	}
-	if root, err = os.OpenRoot(e.Root); err != nil {
-		return nil, nil, errAway
-	}
-	fi, err := root.Lstat(w.Dir)
-	if err == nil && isLink(fi) {
-		return root, nil, errLink(e.dir(w))
-	} else if err != nil || !fi.IsDir() {
-		return root, nil, errAway
-	}
-	if dir, err = root.OpenRoot(w.Dir); err != nil {
-		return root, nil, errAway
-	}
-	id, born, err := opened(dir)
-	if err != nil {
-		return root, dir, errAway
-	}
-	switch got := folderID(id, born); {
+	switch {
+	case want == "" && !errors.Is(err, errLinked):
+		err = errUnknown
+	case err != nil:
+		err = errAway
 	case !certain(want):
-		return root, dir, errUnknown
-	case got != want:
-		return root, dir, errAway
+		err = errUnknown
+	case !ok:
+		err = errAway
+	default:
+		return root, dir, nil
 	}
-	return root, dir, nil
+	closeAll(root, dir)
+	return nil, nil, err
 }
 
 // certain reports whether a folderID can tell a folder from every other. One without the time it
 // was made cannot: two disks can use the same number.
 func certain(id string) bool { return id != "" && !strings.HasSuffix(id, "-0") }
-
-func isLink(fi fs.FileInfo) bool { return fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 }
-
-func closeAll(rs ...*os.Root) {
-	for _, r := range rs {
-		if r != nil {
-			r.Close()
-		}
-	}
-}
 
 // synced is openSynced for the answer alone.
 func (e *Engine) synced(w Workspace) error {
@@ -86,210 +62,138 @@ func (e *Engine) synced(w Workspace) error {
 	return err
 }
 
-// wipe removes the synced files of w from the folder they were synced in, and moves what never
-// uploaded to Unsynced/. All that it removes it reaches through that folder, opened once and
-// checked by its ID, so another folder that takes its place meanwhile is not touched.
-func (e *Engine) wipe(w Workspace) error {
-	if err := e.synced(w); err != nil {
+// enterSynced opens the folder name in the open folder dir, whose record is it. If one was synced
+// there and that is another one, as when a disk mounted there is away, or a link, or cannot be
+// told, sub is nil and waits names it.
+func enterSynced(dir *os.Root, name string, it *Item, waits *WipeWaits) (sub *os.Root, err error) {
+	sub, err = enter(dir, name)
+	if !syncedFolder(it) || err != nil && !errors.Is(err, errLinked) {
+		return sub, err
+	}
+	want, ok, p := syncedID(it), false, filepath.Join(dir.Name(), filepath.FromSlash(name))
+	if err == nil {
+		if ok, err = is(sub, want); err != nil {
+			sub.Close()
+			return nil, err
+		}
+	}
+	switch {
+	case err == nil && !certain(want):
+		waits.Unsure = append(waits.Unsure, p)
+	case !ok:
+		waits.Folders = append(waits.Folders, p)
+	default:
+		return sub, nil
+	}
+	closeAll(sub)
+	return nil, nil
+}
+
+// waitFor adds the folder of w to waits if err, of openSynced, leaves it to wait for. One that
+// was never recorded, with no synced copy in it, is not waited for, nor one this wipe emptied.
+func (e *Engine) waitFor(w Workspace, err error, waits *WipeWaits) error {
+	switch {
+	case errors.Is(err, errAway):
+		if e.DB.Get(emptiedKey(w.ID)) == "" {
+			waits.Folders = append(waits.Folders, e.dir(w))
+		}
+	case errors.Is(err, errUnknown):
+		if e.DB.Get(folderKey(w.ID)) == "" && e.DB.Get(madeKey(w.ID)) == "" {
+			if copies, err := e.hasCopies(w); err != nil || !copies {
+				return err
+			}
+		}
+		waits.Unsure = append(waits.Unsure, e.dir(w))
+	default:
 		return err
 	}
-	if err := e.recoverAsides(w); err != nil {
-		return err
-	}
-	asides, err := e.DB.Asides(w.ID)
-	if err != nil {
-		return err
-	}
+	return nil
+}
+
+// waits says which folders of w a wipe would leave now. A folder in it that is not there at all
+// was deleted or moved here, and is not waited for.
+func (e *Engine) waits(w Workspace) (*WipeWaits, error) {
+	waits := &WipeWaits{}
 	root, dir, err := e.openSynced(w)
 	if err != nil {
-		return err
+		return waits, e.waitFor(w, err, waits)
+	}
+	defer closeAll(root, dir)
+	items, err := e.DB.Items(w.ID) // parents first
+	if err != nil {
+		return waits, err
+	}
+	var left []string
+	for _, it := range items {
+		if !syncedFolder(&it) || slices.ContainsFunc(left, func(p string) bool { return strings.HasPrefix(it.Path, p+"/") }) {
+			continue
+		}
+		sub, err := enterSynced(dir, it.Path, &it, waits)
+		if closeAll(sub); sub == nil && err == nil {
+			left = append(left, it.Path)
+		}
+	}
+	return waits, nil
+}
+
+// emptiedKey marks, in config, a workspace folder that a wipe has emptied and removes next, so a
+// crash in between leaves nothing to wait for.
+func emptiedKey(workspace string) string { return "emptied:" + workspace }
+
+// wipe removes the synced files of w from the folder they were synced in, and moves what never
+// uploaded to Unsynced/. What it leaves to wait for is in waits; without an error, the rest is gone.
+// Something saved in a folder meanwhile is gone through too, but a program that keeps saving there
+// does not keep the wipe busy: the next one goes on.
+func (e *Engine) wipe(w Workspace) (waits *WipeWaits, err error) {
+	for range 3 {
+		if waits, err = e.wipeOnce(w); !errors.Is(err, errLate) && !errors.Is(err, errSwapped) {
+			break
+		}
+	}
+	if err != nil && e.canceled() == nil && errors.Is(e.synced(w), errAway) {
+		waits = &WipeWaits{} // its disk went away meanwhile
+		err = e.waitFor(w, errAway, waits)
+	}
+	return waits, err
+}
+
+func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
+	waits := &WipeWaits{}
+	root, dir, err := e.openSynced(w)
+	if err != nil {
+		return waits, e.waitFor(w, err, waits)
 	}
 	defer func() { closeAll(root, dir) }()
-	defer func() {
-		if n, err := e.DB.asideCount(); err == nil && n == 0 {
-			root.Remove(rootMark)
-		}
-		e.unmarkRoot()
-	}()
-	r := &wiper{e: e, w: w, root: root, asides: asides}
-	if err := r.folder(dir, ""); err != nil {
-		return err
+	defer e.unmarkRoot(root)
+	if err := e.recoverIn(root, dir, w, true); err != nil && !errors.Is(err, errElsewhere) {
+		return waits, err
 	}
-	if len(asides) > 0 {
-		return nil // the folder is still needed (forget says so)
+	r := &remover{e: e, w: w, root: root, waits: waits, why: neverWhy, facts: deleteFacts{Cause: causeWipe, Wipe: e.DB.Get(wipeKey) == wipeConfirmed}}
+	if r.asides, err = e.DB.Asides(w.ID); err != nil {
+		return waits, err
 	}
-	// All that was synced there is gone. That goes on record before the folder goes, so a crash
-	// in between leaves nothing to wait for.
-	if err := e.DB.Emptied(w.ID); err != nil {
-		return err
+	err = r.folder(dir, "")
+	if c := e.canceled(); c != nil {
+		return waits, c
 	}
-	here, err := dir.Stat(".")
+	if err = errors.Join(err, r.sweep(dir)); err != nil || r.kept[""] {
+		return waits, err
+	}
+	if names, err := namesIn(dir); err != nil {
+		return waits, err
+	} else if len(names) > 0 {
+		return waits, fmt.Errorf("%s: %w", e.dir(w), errLate)
+	}
+	if err := e.DB.Set(emptiedKey(w.ID), "1"); err != nil {
+		return waits, err
+	}
 	dir.Close() // Windows removes no open one
 	dir = nil
-	if now, lerr := root.Lstat(w.Dir); err == nil && lerr == nil && os.SameFile(here, now) {
-		root.Remove(w.Dir) // only while empty
+	// Another folder in its place meanwhile is not removed for it.
+	if err := r.drop(root, w.Dir, r.been[0]); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errSwapped) {
+		return waits, errors.Join(err, e.DB.Set(emptiedKey(w.ID), ""))
 	}
-	return nil
-}
-
-// wiper is one wipe of one workspace folder.
-type wiper struct {
-	e      *Engine
-	w      Workspace
-	root   *os.Root          // the sync folder
-	asides map[string]string // recorded ones that recoverAsides could not put back
-}
-
-// folder wipes the open folder dir, at rel in the workspace folder. What cannot go (open
-// elsewhere, no permission) does not keep the rest.
-func (r *wiper) folder(dir *os.Root, rel string) error {
-	f, err := dir.Open(".")
-	if err != nil {
-		return err
-	}
-	found, err := f.ReadDir(-1)
-	f.Close()
-	failed := err
-	for _, d := range found {
-		if err := r.e.canceled(); err != nil {
-			return err
-		}
-		name, at := d.Name(), path.Join(rel, d.Name())
-		fi, err := dir.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err == nil && !fi.IsDir() {
-			err = r.file(dir, name, at, fi)
-		} else if err == nil {
-			err = r.below(dir, name, at)
-		}
-		failed = errors.Join(failed, err)
-	}
-	return failed
-}
-
-// below wipes the folder name in dir, and removes it if it is empty then. Another folder in the
-// place of a synced one, such as an empty mount point or another disk, keeps what is in it.
-func (r *wiper) below(dir *os.Root, name, rel string) error {
-	it, err := r.e.DB.ItemAt(r.w.ID, rel)
-	if err != nil {
-		return err
-	}
-	sub, err := dir.OpenRoot(name)
-	if err != nil {
-		return err
-	}
-	defer func() { closeAll(sub) }()
-	if it != nil && it.Kind == "folder" && it.State == "synced" {
-		id, born, err := opened(sub)
-		if err != nil {
-			return err
-		}
-		if want := folderID(it.LocalInode, it.LocalCtime); !certain(want) || folderID(id, born) != want {
-			r.e.warn("%s: this folder is not certain to be the one that was synced, so its files were not removed. Delete them yourself", sub.Name())
-			return nil
-		}
-	}
-	if err := r.folder(sub, rel); err != nil {
-		return err
-	}
-	sub.Close() // Windows removes no open one
-	sub = nil
-	dir.Remove(name)
-	return nil
-}
-
-// file is evictFile for a wipe, within the open folder dir.
-func (r *wiper) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
-	e, w := r.e, r.w
-	if isLink(fi) || fi.Mode().IsRegular() && aliasIn(dir, name) {
-		return errLink(filepath.Join(dir.Name(), name))
-	}
-	for ar := range r.asides {
-		if ar == rel || strings.HasPrefix(ar, rel+"/") {
-			return nil // what stands between an aside and its record stays (forget says so)
-		}
-	}
-	if strings.HasPrefix(name, ".kydrive-") && strings.HasSuffix(name, ".tmp") || osJunk(name) {
-		return dir.Remove(name)
-	}
-	it, err := e.DB.ItemAt(w.ID, rel)
-	if err != nil {
-		return err
-	}
-	facts := deleteFacts{Cause: causeWipe, Wipe: e.DB.Get(wipeKey) == wipeConfirmed, HeadBack: it != nil && it.HeadBack}
-	if !mayDelete(facts) || it == nil || it.State != "synced" || !fi.Mode().IsRegular() || !r.untouched(dir, name, *it) {
-		return r.unsynced(dir, name, rel)
-	}
-	// Aside first, its real path recorded before: see evictFile.
-	aside := fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano())
-	ar := path.Join(path.Dir(rel), aside)
-	mark := e.markRoot()
-	if b, err := r.root.ReadFile(rootMark); mark != "" && (err != nil || string(b) != mark) {
-		return errAway
-	}
-	if err := e.DB.PutAside(w.ID, ar, rel, mark); err != nil {
-		return err
-	}
-	if err := dir.Rename(name, aside); err != nil {
-		return errors.Join(err, e.DB.DropAside(w.ID, ar))
-	}
-	if testAfterAside != nil {
-		testAfterAside()
-	}
-	if r.same(dir, aside, it.Digest) {
-		err = dir.Remove(aside)
-	} else if err = r.unsynced(dir, aside, rel); err != nil && renameNewIn(dir, aside, name) == nil {
-		// Not kept: back under its own name, where the user left it.
-		return errors.Join(err, e.DB.DropAside(w.ID, ar))
-	}
-	if err != nil {
-		return err
-	}
-	return errors.Join(e.DB.DropTree(w.ID, rel), e.DB.DropAside(w.ID, ar))
-}
-
-// untouched reports that the file is as the last sync left it, or at least its content is.
-func (r *wiper) untouched(dir *os.Root, name string, it Item) bool {
-	f, err := dir.Open(name)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	id, changed := openedIdentity(f, fi)
-	return fi.Size() == it.LocalSize && fi.ModTime().UnixNano() == it.LocalMtime && id == it.LocalInode && it.LocalCtime != 0 && changed == it.LocalCtime ||
-		r.e.sameBytes(f, it.Digest)
-}
-
-// same reports that the file name is a regular one with the content of digest.
-func (r *wiper) same(dir *os.Root, name, digest string) bool {
-	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() {
-		return false
-	}
-	f, err := dir.Open(name)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	return r.e.sameBytes(f, digest)
-}
-
-// unsynced moves the file name to Unsynced/ under rel, and forgets its record.
-func (r *wiper) unsynced(dir *os.Root, name, rel string) error {
-	// Unsynced/ is found by its path: not in another folder that has the sync folder's place.
-	if a, err := r.root.Stat("."); err != nil {
-		return err
-	} else if b, err := os.Stat(r.e.Root); err != nil || !os.SameFile(a, b) {
-		return errAway
-	}
-	if err := r.e.keepUnsynced(r.w, rel, neverWhy, func(dst string) error { return renameNewFrom(dir, name, dst) }); err != nil {
-		return err
-	}
-	return r.e.DB.DropTree(r.w.ID, rel)
+	return waits, nil
 }
 
 func aliasIn(dir *os.Root, name string) bool {
@@ -320,7 +224,7 @@ type WipeWaits struct {
 func (w *WipeWaits) Error() string {
 	var s []string
 	if len(w.Folders) > 0 {
-		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but that is not the folder %s synced, as when a disk is disconnected. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
+		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but that is not the folder %s synced, as when a disk is disconnected or a link is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
 	}
 	for _, p := range w.Unsure {
 		s = append(s, p+": this folder can't be recognised for certain, so its files were not removed. Delete them yourself")

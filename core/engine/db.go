@@ -325,9 +325,9 @@ func (d *DB) DropWorkspace(id string) error {
 	if err := d.EndAsked(id); err != nil {
 		return err
 	}
-	// Which folder it was synced in, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
+	// Which folder it was synced in, that it was emptied, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
-	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, folderKey(id), madeKey(id))
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?)`, folderKey(id), madeKey(id), emptiedKey(id))
 	if err := errors.Join(err, d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
@@ -467,22 +467,6 @@ func (d *DB) EndHeadBack(workspace string) error {
 }
 
 const under = `workspace=? AND (path=? OR substr(path,1,length(?)+1)=?||'/')`
-
-// Emptied forgets, after a wipe, workspace's items and which folder they were in.
-func (d *DB) Emptied(workspace string) error {
-	tx, err := d.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM items WHERE workspace=?`, workspace); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM config WHERE key IN (?,?)`, folderKey(workspace), madeKey(workspace)); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
 
 // DropTree forgets the item at path and everything below it.
 func (d *DB) DropTree(workspace, path string) error {

@@ -27,24 +27,32 @@ func renameNew(src, dst string) error {
 	return moved(src, dst, renameExcl(unix.AT_FDCWD, src, unix.AT_FDCWD, dst))
 }
 
-// renameNewFrom is renameNew for the file name in the open folder dir, wherever that is by now.
-func renameNewFrom(dir *os.Root, name, dst string) error {
+// renameNewTo is renameNew from the open folder dir to the open folder to, wherever those are by now.
+func renameNewTo(dir *os.Root, name string, to *os.Root, dst string) error {
 	d, err := dir.Open(".")
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	return moved(filepath.Join(dir.Name(), name), dst, renameExcl(int(d.Fd()), name, unix.AT_FDCWD, dst))
+	t, err := to.Open(".")
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	return moved(filepath.Join(dir.Name(), name), filepath.Join(to.Name(), dst), renameExcl(int(d.Fd()), name, int(t.Fd()), dst))
 }
 
-// renameNewIn is renameNew within the open folder dir.
-func renameNewIn(dir *os.Root, src, dst string) error {
+// removeFolder removes the empty folder name in the open folder dir, and never a file.
+func removeFolder(dir *os.Root, name string) error {
 	d, err := dir.Open(".")
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	return moved(filepath.Join(dir.Name(), src), filepath.Join(dir.Name(), dst), renameExcl(int(d.Fd()), src, int(d.Fd()), dst))
+	if err := unix.Unlinkat(int(d.Fd()), name, unix.AT_REMOVEDIR); err != nil {
+		return &fs.PathError{Op: "remove", Path: filepath.Join(dir.Name(), name), Err: err}
+	}
+	return nil
 }
 
 func moved(src, dst string, err error) error {

@@ -872,7 +872,7 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		case old != nil && old.State == "synced" && f.Digest != old.Digest && !mayDelete(replaced):
 			// The server went back to an earlier state: the copy here is not overwritten with
 			// its version, whatever the revisions say, but kept in Unsynced/ with a notice.
-			if err := e.evictFile(w, p, fs.FileInfoToDirEntry(fi), replaced, differsWhy, nil); err != nil {
+			if err := e.evictFile(w, rel, replaced, differsWhy); err != nil {
 				return err
 			}
 			e.warn("%s on the server differs from the copy here since it went back to an earlier state; the copy here was kept in %s", rel, path.Join(Unsynced, w.Dir))

@@ -319,13 +319,13 @@ func TestTwoHeldAsidesOfOneName(t *testing.T) {
 	says(append(both, "2 more copies of b.txt")...)
 	v.rename(one, "a/mine.txt")
 	says(filepath.Base(two), "a second copy of b.txt")
-	if v.e.rootID() == "" {
+	if v.rootMark(rootID) == "" {
 		t.Fatal("the root lost its mark while an aside is recorded")
 	}
 	v.rename(two, "a/mine too.txt")
 	v.sync()
 	v.settled()
-	if v.e.rootID() != "" {
+	if v.rootMark(rootID) != "" {
 		t.Fatal("the mark stayed after the last aside")
 	}
 	if v.remote("a/mine.txt") != "edited" || v.remote("a/mine too.txt") != "edited again" || v.remote("a/b.txt") != "newer" {
