@@ -155,8 +155,12 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 	type answer struct {
 		status int
 		wait   string
+		body   string
 	}
-	busy := answer{503, "7"}
+	const text = `{"error":"Server busy completing uploads; retry"}`
+	busy := answer{503, "7", text}
+	held := answer{503, "5", `{"error":"KyDrive is temporarily unavailable; try again","code":"unavailable"}`}
+	grant := answer{503, "10", `{"error":"Storage grant is being refreshed; try again shortly"}`}
 	for name, c := range map[string]struct {
 		answers []answer // then 200
 		posts   int
@@ -164,11 +168,16 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 	}{
 		"busy twice":       {[]answer{busy, busy}, 3, 0},
 		"busy for good":    {[]answer{busy, busy, busy, busy, busy, busy}, completeTries, 503},
-		"no wait named":    {[]answer{{503, ""}}, 1, 503},
-		"a date":           {[]answer{{503, "Wed, 23 Dec 2026 00:00:00 GMT"}}, 1, 503},
-		"a gateway error":  {[]answer{{502, "7"}}, 1, 502},
-		"a refusal":        {[]answer{{409, "7"}}, 1, 409},
-		"busy, then a 500": {[]answer{busy, {500, "7"}}, 2, 500},
+		"each reason":      {[]answer{busy, held, grant}, 4, 0},
+		"no wait named":    {[]answer{{503, "", text}}, 1, 503},
+		"a date":           {[]answer{{503, "Wed, 23 Dec 2026 00:00:00 GMT", text}}, 1, 503},
+		"a gateway error":  {[]answer{{502, "7", text}}, 1, 502},
+		"a refusal":        {[]answer{{409, "7", text}}, 1, 409},
+		"busy, then a 500": {[]answer{busy, {500, "7", text}}, 2, 500},
+		// A proxy in front can answer so after the file was saved: neither sent again nor cancelled.
+		"a proxy's page":            {[]answer{{503, "7", "<html><h1>503 Service Unavailable</h1></html>"}}, 1, 503},
+		"a proxy's JSON":            {[]answer{{503, "7", `{"code":"unavailable","message":"no healthy upstream"}`}}, 1, 503},
+		"busy, then a proxy's page": {[]answer{busy, busy, busy, busy, {503, "7", "<html></html>"}}, 5, 503},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var seen []string // the client sends one request at a time
@@ -187,7 +196,7 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 				default:
 					if n := len(seen) - 3; n < len(c.answers) {
 						w.Header().Set("Retry-After", c.answers[n].wait)
-						http.Error(w, `{"error":"busy"}`, c.answers[n].status)
+						http.Error(w, c.answers[n].body, c.answers[n].status)
 						return
 					}
 					io.WriteString(w, `{"id":"f1","revision":1,"size":5}`)
@@ -198,7 +207,7 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 				t.Errorf("%+v, %v, want status %d", f, err, c.status)
 			}
 			want := append([]string{"POST", "PUT"}, slices.Repeat([]string{"POST"}, c.posts)...)
-			if c.posts == completeTries {
+			if name == "busy for good" {
 				want = append(want, "DELETE")
 			}
 			if !slices.Equal(seen, want) {
@@ -211,7 +220,7 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cl := client(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Retry-After", "7")
-			w.WriteHeader(503)
+			http.Error(w, text, 503)
 			time.AfterFunc(50*time.Millisecond, cancel)
 		})
 		if _, err := cl.complete(ctx, "/x"); err == nil {

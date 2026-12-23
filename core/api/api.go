@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,7 +88,7 @@ type Error struct {
 	Status int
 	Code   string `json:"error"`
 	Wipe   bool   `json:"wipe"`
-	// RetryAfter is the wait in seconds a KyDrive answer names, or 0.
+	// RetryAfter is the wait in seconds the answer names, or 0.
 	RetryAfter int `json:"-"`
 }
 
@@ -354,16 +355,25 @@ const completeTries = 5
 
 var second = time.Second
 
-// complete saves a fully sent upload. A 503 with Retry-After is KyDrive saying that it saved
-// nothing and still holds the bytes, so only this step is sent again, after the wait it names.
-// After the last such answer it cancels session, which the next upload would not use. After any
-// other failure it leaves session alone: the file may be saved, or still being saved.
+// savedNothing are the texts of KyDrive's own 503 to a completion: it saved nothing and still
+// holds the bytes. Two of them come without a code. Whoever answers for it (a proxy in front)
+// does not know that, whatever its page or its Retry-After says.
+var savedNothing = []string{
+	"KyDrive is temporarily unavailable; try again",
+	"Server busy completing uploads; retry",
+	"Storage grant is being refreshed; try again shortly",
+}
+
+// complete saves a fully sent upload. After KyDrive's own 503 (savedNothing) only this step is
+// sent again, after the wait it names. After the last such answer it cancels session, which the
+// next upload would not use. After any other failure it leaves session alone: the file may be
+// saved, or still being saved.
 func (c *Client) complete(ctx context.Context, session string) (File, error) {
 	for try := 1; ; try++ {
 		var f File
 		err := c.call(ctx, "POST", session+"/complete", nil, &f)
 		var e *Error
-		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.RetryAfter <= 0 {
+		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.RetryAfter <= 0 || !slices.Contains(savedNothing, e.Code) {
 			return f, err
 		}
 		if try == completeTries {
