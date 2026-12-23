@@ -253,7 +253,7 @@ const madePrefix = ".kydrive-new-"
 // into place without replacing anything, so it is never that of another folder that took the
 // place meanwhile. It is "" where that cannot be told: a disk with no safe move, or no folder IDs.
 func (e *Engine) makeWorkspaceFolder(p string) (string, error) {
-	if err := e.makeSyncFolder(); err != nil {
+	if err := os.MkdirAll(e.Root, 0o755); err != nil {
 		return "", err
 	}
 	left, err := os.ReadDir(e.Root)
@@ -1138,7 +1138,8 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		return err // the folder stays recorded, or the push would add it to the server again
 	}
 	if len(r.been) > 0 {
-		if top, err := enter(in, name); err == nil {
+		top, err := enter(in, name)
+		if err == nil {
 			if err = r.sweep(top); err == nil && r.whole {
 				err = r.late(top)
 			}
@@ -1146,6 +1147,8 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 			if err != nil {
 				return err
 			}
+		} else if r.whole {
+			return went(e.dir(w), err)
 		}
 		if err := e.canceled(); err != nil {
 			return err
@@ -1153,8 +1156,8 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		if !r.kept[rel] {
 			closeAll(dir) // Windows removes no open one
 			dir = nil
-			if err := r.drop(in, name, r.been[0]); err != nil && r.whole && !errors.Is(err, fs.ErrNotExist) {
-				return err
+			if err := r.drop(in, name, r.been[0]); err != nil && r.whole {
+				return went(e.dir(w), err)
 			}
 		}
 	}
@@ -1282,7 +1285,8 @@ var testBeforeLeftovers func()
 
 // keepLeftovers moves every file named like an aside but without a record at its place (left by a core
 // that kept none, or moved with its folder) to Unsynced/ (keepLeftover), and then calls moved, if not
-// nil, with its fileID. The folder of w is walked as opened, unless it is another one than was synced.
+// nil, with its fileID. The folder of w is walked as opened, and so is each one in it, unless it is
+// another one than was synced there: what is in that is not ours.
 // Folders that cannot be read are passed over and are an errUnread at the end: one may hold such a file.
 func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
 	root, dir, err := e.openFolder(w)
@@ -1323,6 +1327,9 @@ func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
 			case fi.IsDir():
 				if sub, err := enter(dir, name); err != nil {
 					miss(filepath.Join(dir.Name(), name), err)
+				} else if other, err := e.otherAt(w, sub, at); err != nil || other {
+					sub.Close()
+					miss(filepath.Join(dir.Name(), name), err)
 				} else {
 					err = walk(sub, at)
 					if sub.Close(); err != nil {
@@ -1349,6 +1356,16 @@ func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
 	return missed
 }
 
+// otherAt reports that the open folder sub at rel is another one than the pass recorded there.
+func (e *Engine) otherAt(w Workspace, sub *os.Root, rel string) (bool, error) {
+	it, err := e.DB.ItemAt(w.ID, rel)
+	if err != nil || !syncedFolder(it) {
+		return false, err
+	}
+	id, born, err := opened(sub)
+	return err == nil && otherFolder(*it, id, born), err
+}
+
 // errUnread is a folder or file keepLeftovers could not look at.
 var errUnread = errors.New("could not be looked at, and may hold an edit an interrupted removal left under a hidden name")
 
@@ -1361,7 +1378,7 @@ func unread(at string, err error) error {
 // the only copy of an edit.
 func (e *Engine) keepLeftover(w Workspace, root, dir *os.Root, name, rel string) error {
 	in := path.Join(Unsynced, w.Dir, path.Dir(rel))
-	to, err := e.openUnsynced(root, filepath.Join(e.Root, filepath.FromSlash(in)))
+	to, err := e.openUnsynced(root, in)
 	if err != nil {
 		return err
 	}
@@ -1405,7 +1422,7 @@ func (e *Engine) unbind(w Workspace) error {
 // leave evicts a workspace that is going because of cause, and forgets it. What an unchoose
 // could not remove stays on disk, no longer synced, rather than everything already removed
 // coming back with a snapshot; but while the sync folder is away (openLeaving), something was saved
-// meanwhile (errLate) or an aside is unrecovered the binding stays, marked
+// meanwhile (errLate), its folder went away meanwhile (errWent) or an aside is unrecovered the binding stays, marked
 // leaving with its cause, and each pass tries again. Such a retry has no facts but the cause,
 // so after lost access it deletes no synced copy: what is left goes to Unsynced/.
 func (e *Engine) leave(w Workspace, cause deleteCause) error {
@@ -1421,7 +1438,7 @@ func (e *Engine) leave(w Workspace, cause deleteCause) error {
 		if closeAll(root, dir); !errors.Is(away, errNoRoot) {
 			away = nil
 		}
-		if away == nil && errors.Is(err, errLate) {
+		if away == nil && (errors.Is(err, errLate) || errors.Is(err, errWent)) {
 			away = err
 		}
 		if away != nil {

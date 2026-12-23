@@ -47,6 +47,30 @@ func TestMovedAsideMoveFailureKeepsRecord(t *testing.T) {
 	}
 }
 
+// A hidden name in a folder that took the place of a synced one is not one an interrupted removal left
+// here: the file stays in it, in a pass and when the workspace goes.
+func TestLeftoverInAReplacedFolderStays(t *testing.T) {
+	for how, end := range map[string]func(v *env) error{
+		"pass":           func(v *env) error { return v.e.Sync(context.Background()) },
+		"keep the files": func(v *env) error { return v.e.Release() },
+		"lost access":    func(v *env) error { return ending["lost access"](t, v) },
+	} {
+		for _, rel := range []string{"a", "a/sub"} {
+			t.Run(how+", "+rel, func(t *testing.T) {
+				v := setup(t, with(fewFiles, "a/sub/4.txt", "4"))
+				name := asidePrefix + "7"
+				v.swapped(rel, map[string]string{name: "theirs"})
+				if err := end(v); err != nil {
+					t.Fatal(err)
+				}
+				if v.read(rel+"/"+name) != "theirs" || !missing(filepath.Join(v.root, Unsynced)) {
+					t.Fatalf("on disk %v", contents(t, v.root))
+				}
+			})
+		}
+	}
+}
+
 // Where the synced folder cannot be told from another, a workspace that goes leaves the files: a core
 // up to v0.7.3 recorded no ID for the workspace folder, and on a disk that does not say when a
 // folder was made another one can have its number. The person is told, and the workspace is forgotten.

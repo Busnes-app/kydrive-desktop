@@ -65,37 +65,42 @@ func TestEvictLeavesAnotherFolder(t *testing.T) {
 }
 
 // The sync folder is away when the workspace goes: the workspace stays on record until its disk
-// is back, and goes then. One that was deleted here, so that it can be made again, is not waited for.
+// is back, and goes then. So it does where the sync folder was only moved or renamed: the folder it was
+// in is still there then, and so may a new sync folder be, made for another workspace.
 func TestEvictWaitsForTheSyncFolder(t *testing.T) {
 	for how, end := range ending {
-		for _, back := range []bool{true, false} {
-			t.Run(how+map[bool]string{true: ", back", false: ", deleted"}[back], func(t *testing.T) {
+		for _, again := range []bool{false, true} {
+			t.Run(how+map[bool]string{false: "", true: ", made again"}[again], func(t *testing.T) {
 				v := setup(t, fewFiles)
 				v.write("a/2.txt", "edited") // not uploaded yet
 				disk := v.root + "-disk"
 				rename(t, v.root, disk)
-				if back {
-					makeRoot = func(string, fs.FileMode) error { return fs.ErrPermission }
-					defer func() { makeRoot = os.MkdirAll }()
-					for range 2 {
-						err := end(t, v)
-						if how != "unchoose" && !errors.Is(err, errNoRoot) || how == "unchoose" && err != nil {
-							t.Fatal(err)
-						}
-						if all, _ := v.e.DB.Bindings(); len(all) != 1 || !missing(v.root) {
-							t.Fatalf("bindings %+v, sync folder gone %v", all, missing(v.root))
-						}
-						reopen(t, v)
-					}
-					if how == "unchoose" {
-						if err := v.e.Sync(context.Background()); !errors.Is(err, errNoRoot) {
-							t.Fatalf("a pass without the disk: %v", err)
-						}
-					}
-					rename(t, disk, v.root)
+				if again {
+					mkdir(t, v.root)
 				}
+				for range 2 {
+					err := end(t, v)
+					if how != "unchoose" && !errors.Is(err, errNoRoot) || how == "unchoose" && err != nil {
+						t.Fatal(err)
+					}
+					if all, _ := v.e.DB.Bindings(); len(all) != 1 || missing(v.root) == again {
+						t.Fatalf("bindings %+v, sync folder gone %v", all, missing(v.root))
+					}
+					reopen(t, v)
+				}
+				if how == "unchoose" {
+					if err := v.e.Sync(context.Background()); !errors.Is(err, errNoRoot) {
+						t.Fatalf("a pass without the sync folder: %v", err)
+					}
+				}
+				if again {
+					if err := os.Remove(v.root); err != nil {
+						t.Fatal(err)
+					}
+				}
+				rename(t, disk, v.root)
 				var err error
-				if back && how == "unchoose" {
+				if how == "unchoose" {
 					err = v.e.Sync(context.Background()) // it is marked leaving
 				} else {
 					err = end(t, v)
@@ -103,10 +108,8 @@ func TestEvictWaitsForTheSyncFolder(t *testing.T) {
 				if all, _ := v.e.DB.Bindings(); err != nil || len(all) != 0 {
 					t.Fatalf("%v, bindings %+v", err, all)
 				}
-				if back {
-					if got := tree(t, v.root); !slices.Equal(got, []string{"Unsynced/Docs/a/2.txt"}) {
-						t.Fatalf("on disk: %v", got)
-					}
+				if got := tree(t, v.root); !slices.Equal(got, []string{"Unsynced/Docs/a/2.txt"}) {
+					t.Fatalf("on disk: %v", got)
 				}
 			})
 		}
@@ -114,6 +117,15 @@ func TestEvictWaitsForTheSyncFolder(t *testing.T) {
 }
 
 func idAt(p string) string { id, _ := IDAt(p); return id }
+
+// refill has a pass put the server's files into the sync folder made anew, the question about the missing
+// ones refused.
+func refill(v *env) error {
+	if err := v.e.Sync(context.Background()); err != nil {
+		return err
+	}
+	return errors.Join(v.answer(false), v.e.Sync(context.Background()), v.e.Sync(context.Background()))
+}
 
 // away takes the disk of the sync folder away, mounted at the sync folder or at the folder it is in,
 // and leaves the empty mount point; back connects it again.
@@ -180,19 +192,20 @@ func TestEvictWaitsBehindAnEmptyMountPoint(t *testing.T) {
 	}
 }
 
-// Whoever deleted the workspace folder, the sync folder, or that and had a pass make it again, is
-// rid of the workspace at once: nothing is left to wait for.
+// Whoever deleted the workspace folder, or the sync folder and had a pass fill a new one, is rid of the
+// workspace at once: nothing is left to wait for.
 func TestEvictOfADeletedFolderDoesNotWait(t *testing.T) {
 	for how, end := range ending {
 		for what, del := range map[string]func(v *env) error{
 			"the workspace folder": func(v *env) error { return os.RemoveAll(v.path("")) },
-			"the sync folder":      func(v *env) error { return os.RemoveAll(v.root) },
-			"the sync folder, made again": func(v *env) error {
-				err := errors.Join(os.RemoveAll(v.root), v.e.makeSyncFolder())
-				if in, _, _ := strings.Cut(v.e.DB.Get(rootKey(v.ws)), " "); err == nil && in != idAt(v.root) {
-					err = errors.New("the new one is not recorded")
+			"the sync folder, filled again": func(v *env) error {
+				if err := errors.Join(os.RemoveAll(v.root), refill(v)); err != nil {
+					return err
 				}
-				return err
+				if v.e.DB.Get(rootKey(v.ws)) != idAt(v.root) {
+					return errors.New("the new one is not recorded")
+				}
+				return os.RemoveAll(v.path(""))
 			},
 		} {
 			t.Run(how+", "+what, func(t *testing.T) {
@@ -281,7 +294,7 @@ func TestEvictWaitsWhereTheSyncFolderIsNotKnown(t *testing.T) {
 				}
 				folderID = real
 				v.sync()
-				if want := idAt(v.root) + " " + idAt(filepath.Dir(v.root)); v.e.DB.Get(rootKey(v.ws)) != want {
+				if want := idAt(v.root); v.e.DB.Get(rootKey(v.ws)) != want {
 					t.Fatalf("recorded %q, want %q", v.e.DB.Get(rootKey(v.ws)), want)
 				}
 			})
@@ -294,24 +307,9 @@ func TestEvictWaitsWithASyncFolderMadeInTheMountPoint(t *testing.T) {
 	v := inMount(t, fewFiles)
 	was := v.e.DB.Get(rootKey(v.ws))
 	away["the folder it is in"](t, v)
-	if err := v.e.makeSyncFolder(); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, v.root)
 	if err := ending["lost access"](t, v); !errors.Is(err, errNoRoot) || v.e.DB.Get(rootKey(v.ws)) != was {
 		t.Fatalf("%v, recorded %q, was %q", err, v.e.DB.Get(rootKey(v.ws)), was)
-	}
-}
-
-// The sync folder is gone from a folder that cannot be told from another: the workspace waits, and no
-// new sync folder is made there.
-func TestEvictMakesNoFolderInAnUnknownPlace(t *testing.T) {
-	real := folderID
-	defer func() { folderID = real }()
-	folderID = func(id uint64, _ int64) string { return real(id, 0) }
-	v := setup(t, fewFiles)
-	rename(t, v.root, v.root+"-disk")
-	if err := ending["lost access"](t, v); !errors.Is(err, errNoRoot) || !missing(v.root) {
-		t.Fatalf("%v, made again %v", err, !missing(v.root))
 	}
 }
 
@@ -323,8 +321,6 @@ func TestUnchooseGoesOnWhenItsDiskIsBack(t *testing.T) {
 	v := setup(t, fewFiles)
 	v.write("d.txt", "edited") // has nowhere to go without the sync folder
 	disk := v.root + "-disk"
-	makeRoot = func(string, fs.FileMode) error { return fs.ErrPermission }
-	defer func() { makeRoot = os.MkdirAll }()
 	testAfterAside = func() { testAfterAside = nil; rename(t, v.root, disk) }
 	defer func() { testAfterAside = nil }()
 	if err := v.e.Choose(context.Background(), nil); err != nil {
@@ -349,8 +345,6 @@ func TestEvictWithoutCopiesDoesNotWait(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			v := setup(t, map[string]string{})
 			rename(t, v.root, v.root+"-disk")
-			makeRoot = func(string, fs.FileMode) error { return fs.ErrPermission }
-			defer func() { makeRoot = os.MkdirAll }()
 			if err := end(t, v); err != nil {
 				t.Fatal(err)
 			}
@@ -404,6 +398,79 @@ func TestEvictKeepsWhatIsSavedMeanwhile(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The workspace folder, or one in it, is moved away right before it would be removed, with a file saved in
+// it: the workspace is not done with, and the file goes to Unsynced/ once the folder is back.
+func TestEvictIsNotDoneWhileItsFolderIsMovedAway(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps an open folder in its place")
+	}
+	defer func() { testBeforeSweep, testBeforeDrop = nil, nil }()
+	for how, end := range ending {
+		for _, rel := range []string{"", "a"} {
+			for _, last := range []bool{false, true} {
+				t.Run(how+", Docs/"+rel+", last="+strconv.FormatBool(last), func(t *testing.T) {
+					v := setup(t, fewFiles)
+					at, moved := filepath.Clean(v.path(rel)), v.root+"-moved"
+					move := func() {
+						testBeforeSweep, testBeforeDrop = nil, nil
+						v.write(filepath.Join(rel, "late.txt"), "late")
+						rename(t, at, moved)
+					}
+					if testBeforeSweep = move; last {
+						testBeforeSweep = nil
+						testBeforeDrop = func(p string) {
+							if p == at {
+								move()
+							}
+						}
+					}
+					if err := end(t, v); how != "unchoose" && !errors.Is(err, errWent) || how == "unchoose" && err != nil {
+						t.Fatal(err)
+					}
+					if all, _ := v.e.DB.Bindings(); len(all) != 1 {
+						t.Fatalf("%d bound", len(all))
+					}
+					if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					rename(t, moved, at)
+					again := end
+					if how == "unchoose" {
+						again = func(_ *testing.T, v *env) error { return v.e.Sync(t.Context()) } // it is leaving
+					}
+					if err := again(t, v); err != nil || !slices.Equal(contents(t, v.root), []string{"Unsynced/Docs/" + filepath.ToSlash(filepath.Join(rel, "late.txt")) + "=late"}) {
+						t.Fatalf("%v, on disk %v", err, contents(t, v.root))
+					}
+					if all, _ := v.e.DB.Bindings(); len(all) != 0 {
+						t.Fatalf("%d bound", len(all))
+					}
+				})
+			}
+		}
+	}
+}
+
+// The same with a folder in it that is left as it is, so that the workspace folder would stay too.
+func TestEvictIsNotDoneWhileAKeptFolderIsMovedAway(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps an open folder in its place")
+	}
+	defer func() { testAfterAside = nil }()
+	for how, end := range ending {
+		t.Run(how, func(t *testing.T) {
+			v := setup(t, map[string]string{"a/1.txt": "1", "b.txt": "b"})
+			v.swapped("a", map[string]string{"mine.txt": "mine"})
+			testAfterAside = func() { testAfterAside = nil; rename(t, filepath.Clean(v.path("")), v.root+"-moved") } // with b.txt, the last
+			if err := end(t, v); how != "unchoose" && !errors.Is(err, errWent) || how == "unchoose" && err != nil {
+				t.Fatal(err)
+			}
+			if all, _ := v.e.DB.Bindings(); len(all) != 1 {
+				t.Fatalf("%d bound", len(all))
+			}
+		})
 	}
 }
 

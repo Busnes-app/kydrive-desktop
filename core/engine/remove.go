@@ -74,16 +74,13 @@ func (e *Engine) openFolder(w Workspace) (root, dir *os.Root, err error) {
 	return root, dir, err
 }
 
-// makeRoot is replaced only by tests, for a sync folder whose disk is away.
-var makeRoot = os.MkdirAll
-
 // errNoRoot is the sync folder away with what is to be removed from it.
-var errNoRoot = errors.New("the sync folder is not there, as when its disk is disconnected")
+var errNoRoot = errors.New("the sync folder that was synced is not there, as when it was moved or its disk is disconnected")
 
 // openLeaving is openFolder when all of w goes. With synced copies recorded and the folder of w not
 // there, it is errNoRoot unless they were deleted here: the sync folder is still the one they were
-// in (rootKey), or it is gone from the folder it was in and can be made again. An empty mount point,
-// or one above the sync folder, is neither. A person can say that the old one is not coming back.
+// in (rootKey). One that is missing or was made again is not: the old one may only have been moved, or
+// its disk be away. A person can say that it is not coming back.
 func (e *Engine) openLeaving(w Workspace) (root, dir *os.Root, err error) {
 	root, dir, err = e.openFolder(w)
 	if dir != nil || root != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -92,73 +89,40 @@ func (e *Engine) openLeaving(w Workspace) (root, dir *os.Root, err error) {
 	if copies, cerr := e.hasCopies(w); cerr != nil || !copies {
 		return root, nil, cmpErr(cerr, err)
 	}
-	away := fmt.Errorf("%w; the synced files of %s in it are removed when it is back. If it is not coming back, create a folder named %s in %s", errNoRoot, w.Dir, rootGone, e.Root)
-	_, up, _ := strings.Cut(e.DB.Get(rootKey(w.ID)), " ")
-	if root == nil {
-		if now, uerr := IDAt(filepath.Dir(e.Root)); !errors.Is(err, fs.ErrNotExist) || uerr != nil || !certain(up) || now != up || e.makeSyncFolder() != nil {
-			return nil, nil, away
-		}
-		if root, dir, err = e.openFolder(w); root == nil || dir != nil {
-			return root, dir, err // it is back
-		}
-	}
 	if isGone(root) {
-		return root, nil, cmpErr(e.rootIs(root, ""), err) // for the other workspaces too
+		return root, nil, cmpErr(e.rootIs(root), err) // for the other workspaces too
 	}
-	in, _, _ := strings.Cut(e.DB.Get(rootKey(w.ID)), " ")
-	if same, ierr := is(root, in); ierr != nil || !same || !certain(in) {
-		root.Close()
-		return nil, nil, away
+	if in := e.DB.Get(rootKey(w.ID)); root != nil && certain(in) {
+		if same, ierr := is(root, in); ierr == nil && same {
+			return root, nil, err
+		}
 	}
-	return root, nil, err
+	closeAll(root)
+	return nil, nil, fmt.Errorf("%w; the synced files of %s in it are removed when it is back. If it is not coming back, create a folder named %s in %s", errNoRoot, w.Dir, rootGone, e.Root)
 }
 
-// makeSyncFolder makes the sync folder where it is missing. If the folder it was in is still there,
-// it was deleted here with all in it, and the new one takes its place in the records.
-func (e *Engine) makeSyncFolder() error {
-	_, err := os.Lstat(e.Root)
-	if merr := makeRoot(e.Root, 0o755); merr != nil || !errors.Is(err, fs.ErrNotExist) {
-		return merr
-	}
-	root, err := os.OpenRoot(e.Root)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	up, _ := IDAt(filepath.Dir(e.Root))
-	if !certain(up) {
-		return nil
-	}
-	return e.rootIs(root, up)
-}
-
-// rootIs records the open sync folder root as the one of every workspace whose sync folder was in
-// the folder with the ID up, "" for any.
-func (e *Engine) rootIs(root *os.Root, up string) error {
+// rootIs records the open sync folder root as the one of every workspace.
+func (e *Engine) rootIs(root *os.Root) error {
 	ws, err := e.DB.Bindings()
 	if err != nil {
 		return err
 	}
 	at, set := e.rootAt(root), map[string]string{}
 	for _, w := range ws {
-		if _, was, _ := strings.Cut(e.DB.Get(rootKey(w.ID)), " "); up == "" || was == up {
-			set[rootKey(w.ID)] = at
-		}
+		set[rootKey(w.ID)] = at
 	}
 	return e.DB.SetConfig(set)
 }
 
-// rootAt is what rootKey holds: the ID of the open sync folder root and, after a space, that of the
-// folder it is in; "" if it is not in its place any more or cannot be told.
+// rootAt is the ID of the open sync folder root; "" if it is not in its place any more or cannot be told.
 func (e *Engine) rootAt(root *os.Root) string {
 	id, born, err := opened(root)
-	up, _ := IDAt(filepath.Dir(e.Root))
 	if at, serr := root.Stat("."); err != nil || serr != nil {
 		return ""
 	} else if now, err := os.Lstat(e.Root); err != nil || !os.SameFile(at, now) {
 		return ""
 	}
-	return folderID(id, born) + " " + up
+	return folderID(id, born)
 }
 
 // down opens the folder at rel ("." is dir itself), one name after the other from dir. check, if
@@ -489,6 +453,17 @@ var testBeforeSweep func()
 // errLate is a file that came into a folder after a removal went through it.
 var errLate = errors.New("something was saved there while its files were being removed; the rest goes later")
 
+// errWent is a folder that went away after a removal went through it, with whatever was saved in it since.
+var errWent = errors.New("its folder went away while its files were being removed; the rest goes later")
+
+// went is errWent for the folder at p if err says that it is not there, else err.
+func went(p string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s: %w", p, errWent)
+	}
+	return err
+}
+
 // sweep removes the folders in the open folder top, the first one gone through, that are empty
 // now, each after those in it. A wipe is not done while one cannot go, nor an evict of the whole
 // workspace while one holds something; an evict of a folder leaves it, and what is in it uploads.
@@ -512,8 +487,10 @@ func (r *remover) sweep(top *os.Root) error {
 			err = r.drop(in, path.Base(b.rel), b)
 			in.Close()
 		}
-		if r.waits == nil && errors.Is(err, fs.ErrNotExist) {
+		if r.waits == nil && !r.whole && errors.Is(err, fs.ErrNotExist) {
 			err = nil
+		} else if r.whole {
+			err = went(filepath.Join(r.e.dir(r.w), filepath.FromSlash(b.rel)), err)
 		} else if r.waits != nil && err == nil {
 			// Only now is there nothing to wait for if it is not there (absent). A file still recorded in
 			// it was deleted here.
@@ -619,52 +596,48 @@ func (e *Engine) unsynced(root, dir *os.Root, w Workspace, name, rel, why string
 // in the open sync folder root, and lists it with why. put never replaces one (fs.ErrExist).
 func (e *Engine) toUnsynced(root *os.Root, w Workspace, rel, why string, put func(to *os.Root, base string) error) error {
 	dst := path.Join(Unsynced, w.Dir, rel)
-	p := filepath.Join(e.Root, filepath.FromSlash(dst))
-	to, err := e.openUnsynced(root, filepath.Dir(p))
+	to, err := e.openUnsynced(root, path.Dir(dst))
 	if err != nil {
 		return err
 	}
 	defer to.Close()
-	for {
-		p, err := freePath(p)
-		if err != nil {
-			return err
-		}
-		if err := put(to, filepath.Base(p)); errors.Is(err, fs.ErrExist) {
-			continue // taken since freePath looked
+	base := path.Base(dst)
+	stem, ext := splitName(base)
+	for i := 2; ; i++ {
+		if err := put(to, base); errors.Is(err, fs.ErrExist) {
+			base = fitName(stem, fmt.Sprintf(" (%d)", i), ext)
 		} else if err != nil {
 			return err
+		} else {
+			return e.DB.AddIssue(w.ID, path.Join(path.Dir(dst), base), "unsynced", why)
 		}
-		return e.DB.AddIssue(w.ID, path.Join(path.Dir(dst), filepath.Base(p)), "unsynced", why)
 	}
 }
 
-// openUnsynced makes and opens the folder at p in Unsynced/, in the open sync folder root.
-func (e *Engine) openUnsynced(root *os.Root, p string) (*os.Root, error) {
-	// It is made by its path: not in another folder that has the sync folder's place.
-	here := func() error {
-		if a, err := root.Stat("."); err != nil {
-			return err
-		} else if b, err := os.Lstat(e.Root); err != nil || !os.SameFile(a, b) {
-			return errAway
+// openUnsynced makes and opens the folder rel, which is in Unsynced/, one name after the other from the
+// open sync folder root: a link in the place of one would lead out of it.
+func (e *Engine) openUnsynced(root *os.Root, rel string) (*os.Root, error) {
+	// What goes there is listed for the sync folder at its path.
+	if a, err := root.Stat("."); err != nil {
+		return nil, err
+	} else if b, err := os.Lstat(e.Root); err != nil || !os.SameFile(a, b) {
+		return nil, errAway
+	}
+	to, err := root.OpenRoot(".")
+	for _, name := range strings.Split(rel, "/") {
+		if err != nil {
+			return nil, err
 		}
-		return nil
+		in := to
+		if err = in.Mkdir(name, 0o700); err == nil || errors.Is(err, fs.ErrExist) {
+			to, err = enter(in, name)
+		}
+		if errors.Is(err, errLinked) || errors.Is(err, errNoFolder) {
+			err = fmt.Errorf("%s is a link or a file, so nothing can be kept in it. Move it away: %w", filepath.Join(in.Name(), name), err)
+		}
+		in.Close()
 	}
-	if err := here(); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(p, 0o700); err != nil {
-		return nil, err
-	}
-	to, err := os.OpenRoot(p)
-	if err != nil {
-		return nil, err
-	}
-	if err := here(); err != nil {
-		to.Close()
-		return nil, err // it may be the other folder that is open now
-	}
-	return to, nil
+	return to, err
 }
 
 // putBack returns an aside in the open folder dir to its real name, never replacing what is there.

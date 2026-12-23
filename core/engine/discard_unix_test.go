@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -194,5 +195,35 @@ func TestSyncPassesAnUnreadableIgnoredFolder(t *testing.T) {
 	}
 	if it, err := v.e.DB.ItemAt(v.ws, "new.txt"); err != nil || it == nil || it.State != "synced" {
 		t.Fatalf("not sent: %+v, %v", it, err)
+	}
+}
+
+// A link in the place of Unsynced/, or of a folder in it, leads elsewhere: an edit is never kept there, and
+// the removal goes on once the link is gone.
+func TestUnsyncedIsNeverReachedThroughALink(t *testing.T) {
+	for _, at := range []string{Unsynced, Unsynced + "/Docs", Unsynced + "/Docs/a"} {
+		for how, end := range ending {
+			t.Run(how+", "+at, func(t *testing.T) {
+				v := setup(t, fewFiles)
+				v.write("a/1.txt", "edited")
+				outside, link := t.TempDir(), filepath.Join(v.root, filepath.FromSlash(at))
+				if err := errors.Join(os.MkdirAll(filepath.Dir(link), 0o755), os.Symlink(outside, link)); err != nil {
+					t.Fatal(err)
+				}
+				err := end(t, v)
+				if left, _ := os.ReadDir(outside); len(left) != 0 || v.read("a/1.txt") != "edited" {
+					t.Fatalf("%v, outside %v, on disk %v", err, left, contents(t, v.root))
+				}
+				if how == "unchoose" {
+					return // forgotten: what could not go stays
+				}
+				if err == nil || !strings.Contains(err.Error(), "is a link or a file") {
+					t.Fatal(err)
+				}
+				if err := errors.Join(os.Remove(link), end(t, v)); err != nil || !slices.Equal(contents(t, v.root), []string{"Unsynced/Docs/a/1.txt=edited"}) {
+					t.Fatalf("%v, on disk %v", err, contents(t, v.root))
+				}
+			})
+		}
 	}
 }
