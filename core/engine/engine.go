@@ -61,6 +61,8 @@ type Engine struct {
 
 	// Unsettled is set by a pass that skipped a file still being written.
 	Unsettled bool
+	// leftFolder is set by an evict of a whole workspace that left a folder not known to be the synced one.
+	leftFolder bool
 }
 
 // errOutside refuses a path that would leave the workspace folder.
@@ -1055,11 +1057,16 @@ func (e *Engine) lose(w Workspace, f deleteFacts) error {
 	if !mayDelete(f) {
 		return errors.New("lost access is not confirmed; its files are kept")
 	}
+	e.leftFolder = false
 	if err := e.evict(w, "", f); err != nil {
 		return err
 	}
 	e.Memory.uncount(w.ID)
-	e.warn("Lost access to %s. Its synced files were removed; unuploaded edits are in %s", w.Name, path.Join(Unsynced, w.Dir))
+	if e.leftFolder { // which one was said
+		e.warn("Lost access to %s. It no longer syncs", w.Name)
+	} else {
+		e.warn("Lost access to %s. Its synced files were removed; unuploaded edits are in %s", w.Name, path.Join(Unsynced, w.Dir))
+	}
 	if err := e.forget(w); err != nil {
 		return errors.Join(err, e.DB.SetLeaving(w.ID, causeLost))
 	}

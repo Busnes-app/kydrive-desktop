@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 // Every removal (an evict, a wipe) reaches what it moves or deletes through folders it has open,
@@ -313,7 +315,8 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 	} else if other, err := r.other(sub, rel); err != nil || other {
 		sub.Close()
 		if other {
-			r.e.warn("%s was left as it is: it is not known to be the folder that was synced", path.Join(r.w.Dir, rel))
+			r.e.leftFolder = true
+			r.e.warn("%s couldn't be sure that %s is the folder it synced, so the files in it were left on this computer", brand.Name, path.Join(r.w.Dir, rel))
 			r.keep(rel)
 		}
 		return err
@@ -323,9 +326,9 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 }
 
 // other reports, when the whole workspace goes, that the open folder sub at rel is another one than
-// was synced there, or that this cannot be told: a core up to v0.7.3 recorded none for the workspace
-// folder, and the first pass that finds every item does. In a removal of the server's, unanswered has
-// looked.
+// was synced there, or that this cannot be told: a core up to v0.7.3 recorded no ID for the workspace
+// folder (the first pass that finds every item does), and one without the time it was made is not
+// certain. In a removal of the server's, unanswered has looked.
 func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 	if !r.whole {
 		return false, nil
@@ -338,7 +341,7 @@ func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 		}
 		want = syncedID(it)
 	}
-	if want == "" {
+	if !certain(want) {
 		return true, nil
 	}
 	ok, err := is(sub, want)

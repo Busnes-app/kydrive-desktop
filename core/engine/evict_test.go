@@ -43,8 +43,8 @@ func TestEvictLeavesAnotherFolder(t *testing.T) {
 			if got := contents(t, v.path("")); !slices.Equal(got, before) {
 				t.Fatalf("in the other folder: %v, want %v", got, before)
 			}
-			if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.told("was left as it is") != 1 {
-				t.Fatalf("still bound: %+v, told %d times", all, v.told("was left as it is"))
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.told("so the files in it were left on this computer") != 1 {
+				t.Fatalf("still bound: %+v, told %d times", all, v.told("so the files in it were left on this computer"))
 			}
 		})
 		t.Run(how+", a folder in it", func(t *testing.T) {
@@ -57,8 +57,8 @@ func TestEvictLeavesAnotherFolder(t *testing.T) {
 			if got := contents(t, v.root); !slices.Equal(got, []string{"Docs/a/1.txt=1", "Docs/a/mine.txt=mine"}) || len(contents(t, disk)) != before {
 				t.Fatalf("on disk %v, the synced one %v", got, contents(t, disk))
 			}
-			if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.told("was left as it is") != 1 {
-				t.Fatalf("still bound: %+v, told %d times", all, v.told("was left as it is"))
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.told("so the files in it were left on this computer") != 1 {
+				t.Fatalf("still bound: %+v, told %d times", all, v.told("so the files in it were left on this computer"))
 			}
 		})
 	}

@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-var lostFacts = deleteFacts{Cause: causeLost, First: listAbsent, Second: listAbsent, Probe: probeRefused, Identity: identitySame, Counted: true}
-
 // The record of an aside that moved with its folder goes only once the file is in Unsynced/, and no
 // workspace is forgotten before that: under its hidden name nobody would find the edit.
 func TestMovedAsideMoveFailureKeepsRecord(t *testing.T) {
@@ -18,7 +16,7 @@ func TestMovedAsideMoveFailureKeepsRecord(t *testing.T) {
 		"pass":           func(v *env) error { return nil },
 		"unchoose":       func(v *env) error { v.e.Choose(context.Background(), nil); return nil }, // it only warns
 		"keep the files": func(v *env) error { return v.e.Release() },
-		"lost access":    func(v *env) error { return v.e.lose(v.binding(), lostFacts) },
+		"lost access":    func(v *env) error { return ending["lost access"](t, v) },
 	} {
 		t.Run(how, func(t *testing.T) {
 			v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
@@ -47,31 +45,61 @@ func TestMovedAsideMoveFailureKeepsRecord(t *testing.T) {
 	}
 }
 
-// A core up to v0.7.3 recorded no ID for the workspace folder. Until a pass has, another folder of
-// that name, with the only copies left, cannot be told from the synced one.
+// Where the synced folder cannot be told from another, a workspace that goes leaves the files: a core
+// up to v0.7.3 recorded no ID for the workspace folder, and on a disk that does not say when a
+// folder was made another one can have its number. The person is told, and the workspace is forgotten.
 func TestEvictWithoutRecordedFolderIDLeavesReplacement(t *testing.T) {
-	for how, remove := range map[string]func(v *env) error{
-		"unchoose":    func(v *env) error { return v.e.Choose(context.Background(), nil) },
-		"lost access": func(v *env) error { return v.e.lose(v.binding(), lostFacts) },
-	} {
-		t.Run(how, func(t *testing.T) {
-			v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
-			copyTree(t, v.path(""), v.root+"-copy")
-			rename(t, v.path(""), v.root+"-disk")
-			rename(t, v.root+"-copy", v.path(""))
-			if err := errors.Join(v.e.DB.Set(folderKey(v.ws), ""), v.e.DB.Set(madeKey(v.ws), "")); err != nil {
-				t.Fatal(err)
-			}
-			if err := remove(v); err != nil {
-				t.Fatal(err)
-			}
-			if v.read("top.txt") != "top" || v.read("a/b.txt") != "server" {
-				t.Fatalf("on disk %v", contents(t, v.root))
-			}
-			if w, err := v.e.workspace(v.ws); err != nil || w.ID != "" {
-				t.Fatalf("the binding stays: %+v, %v", w, err)
-			}
-		})
+	real := folderID
+	defer func() { folderID = real }()
+	for how, end := range ending {
+		for name, unknown := range map[string]func(t *testing.T, v *env){
+			"no record": func(t *testing.T, v *env) {
+				copyTree(t, v.path(""), v.root+"-copy")
+				rename(t, v.path(""), v.root+"-disk")
+				rename(t, v.root+"-copy", v.path(""))
+				if err := errors.Join(v.e.DB.Set(folderKey(v.ws), ""), v.e.DB.Set(madeKey(v.ws), "")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"the number only": func(*testing.T, *env) {},
+		} {
+			t.Run(how+", "+name, func(t *testing.T) {
+				folderID = real
+				if name == "the number only" {
+					folderID = func(id uint64, _ int64) string { return real(id, 0) }
+				}
+				v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+				v.sync()
+				unknown(t, v)
+				if err := end(t, v); err != nil {
+					t.Fatal(err)
+				}
+				if v.read("top.txt") != "top" || v.read("a/b.txt") != "server" {
+					t.Fatalf("on disk %v", contents(t, v.root))
+				}
+				if all, err := v.e.DB.Bindings(); err != nil || len(all) != 0 {
+					t.Fatalf("still bound: %+v, %v", all, err)
+				}
+				if v.told("so the files in it were left on this computer") != 1 || v.told("Its synced files were removed") != 0 {
+					t.Error("the person was not told, or told that the files went")
+				}
+			})
+		}
+	}
+}
+
+// Ordinary syncing does not ask for a certain ID: what is deleted on the server goes here too.
+func TestServerDeletesOnADiskWithoutCertainIDs(t *testing.T) {
+	real := folderID
+	defer func() { folderID = real }()
+	folderID = func(id uint64, _ int64) string { return real(id, 0) }
+	v := setup(t, map[string]string{"a/b.txt": "server", "c/d.txt": "d", "top.txt": "top"})
+	v.sync()
+	v.r.Remove(t, v.ws, "a/b.txt")
+	v.r.Remove(t, v.ws, "c")
+	v.sync()
+	if v.exists("a/b.txt") || v.exists("c") || v.read("top.txt") != "top" {
+		t.Fatalf("on disk %v", contents(t, v.root))
 	}
 }
 
