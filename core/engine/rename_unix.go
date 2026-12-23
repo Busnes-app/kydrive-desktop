@@ -42,8 +42,17 @@ func renameNewTo(dir *os.Root, name string, to *os.Root, dst string) error {
 	return moved(filepath.Join(dir.Name(), name), filepath.Join(to.Name(), dst), renameExcl(int(d.Fd()), name, int(t.Fd()), dst))
 }
 
-// removeFolder removes the empty folder name in the open folder dir, and never a file.
-func removeFolder(dir *os.Root, name string) error {
+// removeFolder removes the empty folder name in the open folder dir if it is the one of was, and
+// never a file. Another empty folder that takes the name right after the check goes for it: there
+// is no call that removes an open folder.
+func removeFolder(dir *os.Root, name string, was fs.FileInfo) error {
+	if now, err := dir.Lstat(name); err != nil {
+		return err
+	} else if !now.IsDir() {
+		return errNoFolder
+	} else if !os.SameFile(now, was) {
+		return errSwapped
+	}
 	d, err := dir.Open(".")
 	if err != nil {
 		return err

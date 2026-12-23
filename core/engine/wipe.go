@@ -113,13 +113,11 @@ func (e *Engine) absent(dir *os.Root, name string, it *Item, waits *WipeWaits) (
 }
 
 // waitFor adds the folder of w to waits if err, of openSynced, leaves it to wait for. One that
-// was never recorded, with no synced copy in it, is not waited for, nor one this wipe emptied.
+// was never recorded, with no synced copy in it, is not waited for.
 func (e *Engine) waitFor(w Workspace, err error, waits *WipeWaits) error {
 	switch {
 	case errors.Is(err, errAway):
-		if e.DB.Get(emptiedKey(w.ID)) == "" {
-			waits.Folders = append(waits.Folders, e.dir(w))
-		}
+		waits.Folders = append(waits.Folders, e.dir(w))
 	case errors.Is(err, errUnknown):
 		if e.DB.Get(folderKey(w.ID)) == "" && e.DB.Get(madeKey(w.ID)) == "" {
 			if copies, err := e.hasCopies(w); err != nil || !copies {
@@ -162,12 +160,9 @@ func (e *Engine) waits(w Workspace) (*WipeWaits, error) {
 	return waits, nil
 }
 
-// emptiedKey marks, in config, a workspace folder that a wipe has emptied and removes next, so a
-// crash in between leaves nothing to wait for.
-func emptiedKey(workspace string) string { return "emptied:" + workspace }
-
 // wipe removes the synced files of w from the folder they were synced in, and moves what never
-// uploaded to Unsynced/. What it leaves to wait for is in waits; without an error, the rest is gone.
+// uploaded to Unsynced/. What it leaves to wait for is in waits; without an error, the rest is gone,
+// and with nothing to wait for the caller releases w at once (unbind).
 // Something saved in a folder meanwhile is gone through too, but a program that keeps saving there
 // does not keep the wipe busy: the next one goes on.
 func (e *Engine) wipe(w Workspace) (waits *WipeWaits, err error) {
@@ -196,11 +191,6 @@ func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
 	}
 	defer func() { closeAll(root, dir) }()
 	defer e.unmarkRoot(root)
-	if e.DB.Get(emptiedKey(w.ID)) != "" { // a crash came before its removal: it may hold something by now
-		if err := e.DB.Set(emptiedKey(w.ID), ""); err != nil {
-			return waits, err
-		}
-	}
 	if err := e.recoverIn(root, dir, w, true); err != nil && !errors.Is(err, errElsewhere) {
 		return waits, err
 	}
@@ -234,17 +224,11 @@ func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
 	} else if len(names) > 0 {
 		return waits, fmt.Errorf("%s: %w", e.dir(w), errLate)
 	}
-	if err := e.DB.Set(emptiedKey(w.ID), "1"); err != nil {
-		return waits, err
-	}
 	dir.Close() // Windows removes no open one
 	dir = nil
 	// If it is not there any more, or another is, it was not removed here: something may have been
-	// saved in it since the last look, so it is waited for.
-	if err := r.drop(root, w.Dir, r.been[0]); err != nil {
-		return waits, errors.Join(err, e.DB.Set(emptiedKey(w.ID), ""))
-	}
-	return waits, nil
+	// saved in it since the last look, so it is waited for. So it is after a crash before unbind.
+	return waits, r.drop(root, w.Dir, r.been[0])
 }
 
 func aliasIn(dir *os.Root, name string) bool {

@@ -55,26 +55,13 @@ func renameNewTo(dir *os.Root, name string, to *os.Root, dst string) error {
 	if !filepath.IsLocal(name) || name != filepath.Base(name) || !filepath.IsLocal(dst) || dst != filepath.Base(dst) {
 		return fail(fs.ErrInvalid)
 	}
-	d, err := dir.Open(".")
-	if err != nil {
-		return err
-	}
-	defer d.Close()
 	t, err := to.Open(".")
 	if err != nil {
 		return err
 	}
 	defer t.Close()
-	src, err := windows.NewNTUnicodeString(name)
+	file, err := openIn(dir, name, windows.DELETE|windows.SYNCHRONIZE, 0)
 	if err != nil {
-		return fail(err)
-	}
-	at := &windows.OBJECT_ATTRIBUTES{RootDirectory: windows.Handle(d.Fd()), ObjectName: src, Attributes: windows.OBJ_CASE_INSENSITIVE}
-	at.Length = uint32(unsafe.Sizeof(*at))
-	var file windows.Handle
-	if err := windows.NtCreateFile(&file, windows.DELETE|windows.SYNCHRONIZE, at, &windows.IO_STATUS_BLOCK{}, nil, 0,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN,
-		windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
 		return fail(err)
 	}
 	defer windows.CloseHandle(file)
@@ -99,12 +86,65 @@ func renameNewTo(dir *os.Root, name string, to *os.Root, dst string) error {
 // testBeforeMove, set only by tests, runs once the file is open, right before it is moved.
 var testBeforeMove func()
 
-// removeFolder removes the empty folder name in the open folder dir.
-func removeFolder(dir *os.Root, name string) error {
-	if fi, err := dir.Lstat(name); err != nil {
-		return err
-	} else if !fi.IsDir() {
-		return errNoFolder
+// removeFolder removes the empty folder name in the open folder dir if it is the one of was. It is
+// opened, never through a link, checked and removed through that one handle, so what takes its name
+// meanwhile is not touched.
+func removeFolder(dir *os.Root, name string, was fs.FileInfo) error {
+	p := filepath.Join(dir.Name(), name)
+	fail := func(err error) error {
+		if st, ok := err.(windows.NTStatus); ok {
+			err = st.Errno()
+		}
+		return &fs.PathError{Op: "remove", Path: p, Err: err}
 	}
-	return dir.Remove(name)
+	h, err := openIn(dir, name, windows.DELETE|windows.SYNCHRONIZE|windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES, windows.FILE_DIRECTORY_FILE)
+	if errors.Is(err, windows.STATUS_NOT_A_DIRECTORY) {
+		return errNoFolder
+	} else if err != nil {
+		return fail(err)
+	}
+	f := os.NewFile(uintptr(h), p)
+	defer f.Close()
+	if now, err := f.Stat(); err != nil {
+		return err
+	} else if !now.IsDir() { // a link
+		return errNoFolder
+	} else if !os.SameFile(now, was) {
+		return errSwapped
+	}
+	flags := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
+	err = windows.NtSetInformationFile(h, &windows.IO_STATUS_BLOCK{}, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)), windows.FileDispositionInformationEx)
+	switch err {
+	case nil:
+		return nil
+	case windows.STATUS_INVALID_INFO_CLASS, windows.STATUS_INVALID_PARAMETER, windows.STATUS_NOT_SUPPORTED: // FAT, or an old Windows
+		if err := f.Chmod(0o700); err != nil { // a read-only one would stay
+			return err
+		}
+		yes := byte(1)
+		err = windows.NtSetInformationFile(h, &windows.IO_STATUS_BLOCK{}, &yes, 1, windows.FileDispositionInformation)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
+// openIn opens name in the open folder dir, a link itself.
+func openIn(dir *os.Root, name string, access, options uint32) (h windows.Handle, err error) {
+	d, err := dir.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	defer d.Close()
+	name16, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return 0, err
+	}
+	at := &windows.OBJECT_ATTRIBUTES{RootDirectory: windows.Handle(d.Fd()), ObjectName: name16, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	at.Length = uint32(unsafe.Sizeof(*at))
+	err = windows.NtCreateFile(&h, access, at, &windows.IO_STATUS_BLOCK{}, nil, 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN,
+		windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT|options, 0, 0)
+	return h, err
 }

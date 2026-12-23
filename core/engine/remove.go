@@ -356,22 +356,17 @@ func (r *remover) sweep(top *os.Root) error {
 		if r.kept[b.rel] {
 			continue
 		}
-		// A file still recorded in it was deleted here: nothing to wait for once the folder goes (absent).
-		if r.waits != nil {
-			if err := errors.Join(r.e.DB.DropFiles(r.w.ID, b.rel), r.e.DB.DropLeft(r.w.ID, b.rel)); err != nil {
-				return err
-			}
-		}
 		in, err := down(top, path.Dir(strings.TrimPrefix(b.rel, r.been[0].rel+"/")), nil)
 		if err == nil {
 			err = r.drop(in, path.Base(b.rel), b)
 			in.Close()
 		}
-		if err != nil && r.waits != nil {
-			// Not removed here: something may have been saved in it since the last look.
-			err = errors.Join(err, r.e.DB.Set(leftKey(r.w.ID, b.rel), "1"))
-		} else if errors.Is(err, fs.ErrNotExist) {
+		if r.waits == nil && errors.Is(err, fs.ErrNotExist) {
 			err = nil
+		} else if r.waits != nil && err == nil {
+			// Only now is there nothing to wait for if it is not there (absent). A file still recorded in
+			// it was deleted here.
+			err = errors.Join(r.e.DB.DropFiles(r.w.ID, b.rel), r.e.DB.DropLeft(r.w.ID, b.rel))
 		}
 		if err != nil {
 			r.keep(path.Dir(b.rel))
@@ -396,13 +391,10 @@ func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 	if testBeforeDrop != nil {
 		testBeforeDrop(at)
 	}
-	if now, err := in.Lstat(name); err != nil {
-		return err
-	} else if !os.SameFile(now, b.fi) {
-		return fmt.Errorf("%s: %w", at, errSwapped)
-	}
-	err := dropFolder(in, name)
-	if err == nil || r.waits == nil {
+	err := dropFolder(in, name, b.fi)
+	if errors.Is(err, errSwapped) || errors.Is(err, errNoFolder) {
+		return fmt.Errorf("%s: %w", at, err)
+	} else if err == nil || r.waits == nil || errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	sub, oerr := enter(in, name)

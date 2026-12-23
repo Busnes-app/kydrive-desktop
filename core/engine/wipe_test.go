@@ -275,20 +275,6 @@ func contents(t *testing.T, dir string) []string {
 	return out
 }
 
-// A crash once every file is gone leaves nothing to wait for, although the folder is gone too.
-func TestWipeAfterACrashWaitsForNothing(t *testing.T) {
-	v := setup(t, fewFiles)
-	// Cut off right after the folder went, before its binding does.
-	v.e.DB.Set(wipeKey, wipeConfirmed)
-	if waits, err := v.e.wipe(v.binding()); err != nil || waits.orNil() != nil || v.exists("") {
-		t.Fatalf("%v, %v, still there: %v", err, waits, v.exists(""))
-	}
-	if err := v.e.ResumeWipe(); err != nil || v.e.DB.Get(wipeKey) != "" {
-		t.Fatalf("%v, wipe %q", err, v.e.DB.Get(wipeKey))
-	}
-}
-
-// A wipe stops where it is when the app closes, and goes on at the next start.
 func TestWipeStopsWithTheApp(t *testing.T) {
 	v := setup(t, fewFiles)
 	ctx, stop := context.WithCancel(t.Context())
@@ -389,6 +375,23 @@ func TestKeepFilesIsForMissingFolders(t *testing.T) {
 	}
 	if err := v.e.ResumeWipe(); err != nil || len(tree(t, v.root)) != 0 {
 		t.Fatalf("%v, on disk %v", err, tree(t, v.root))
+	}
+}
+
+// The missing folder is back just as the person ends the wait: all of it goes, and nothing is
+// waited for after that.
+func TestKeepFilesAsTheFolderComesBack(t *testing.T) {
+	v := setup(t, map[string]string{"a/1.txt": "1", "b.txt": "b"})
+	v.e.DB.Set(wipeKey, wipeConfirmed)
+	disk := v.root + "-disk"
+	rename(t, v.path("a"), disk)
+	testAfterAside = func() { testAfterAside = nil; rename(t, disk, v.path("a")) }
+	defer func() { testAfterAside = nil }()
+	if err := v.e.KeepFiles(); err != nil || !missing(v.path("")) {
+		t.Fatalf("%v, there: %v", err, !missing(v.path("")))
+	}
+	if err := v.e.ResumeWipe(); err != nil || v.e.DB.Get(wipeKey) != "" {
+		t.Fatalf("%v, wipe %q", err, v.e.DB.Get(wipeKey))
 	}
 }
 
@@ -785,11 +788,11 @@ func TestWipeSaysWhichMountPointStays(t *testing.T) {
 		t.Run(want, func(t *testing.T) {
 			v := setup(t, fewFiles)
 			defer func() { dropFolder = removeFolder }()
-			dropFolder = func(dir *os.Root, name string) error {
+			dropFolder = func(dir *os.Root, name string, was fs.FileInfo) error {
 				if filepath.Join(dir.Name(), name) == filepath.Clean(v.path(rel)) {
 					return syscall.EBUSY
 				}
-				return removeFolder(dir, name)
+				return removeFolder(dir, name, was)
 			}
 			if err := v.e.StartWipe(); err != nil || v.e.DB.Get(wipeKey) != "" || len(contents(t, v.root)) != 0 || missing(v.path(rel)) {
 				t.Fatalf("%v, wipe %q, on disk %v", err, v.e.DB.Get(wipeKey), contents(t, v.root))
@@ -996,28 +999,21 @@ func TestWipeWaitsForAnEmptiedFolderAfterARestart(t *testing.T) {
 	}
 }
 
-// A folder that the wipe itself removed is not waited for after a crash right then, also when it
-// could not be removed the first time.
-func TestWipeAfterACrashAtAFolder(t *testing.T) {
+// After a crash right at its removal a folder that is gone was removed by the wipe, or moved away
+// with something saved in it: that can't be told, so it is waited for until the person ends that.
+func TestWipeWaitsAfterACrashAtAFolder(t *testing.T) {
 	for _, rel := range []string{"", "a", "a/sub"} {
-		for _, again := range []bool{false, true} {
-			t.Run("Docs/"+rel+", again="+strconv.FormatBool(again), func(t *testing.T) {
+		for _, removed := range []bool{true, false} {
+			t.Run("Docs/"+rel+", removed="+strconv.FormatBool(removed), func(t *testing.T) {
 				v := setup(t, map[string]string{"a/1.txt": "1", "a/sub/2.txt": "2", "b.txt": "b"})
 				defer func() { dropFolder = removeFolder }()
-				if again {
-					dropFolder = func(dir *os.Root, name string) error {
-						if filepath.Join(dir.Name(), name) == filepath.Clean(v.path(rel)) {
-							return syscall.EACCES
-						}
-						return removeFolder(dir, name)
+				dropFolder = func(dir *os.Root, name string, was fs.FileInfo) error {
+					at := filepath.Join(dir.Name(), name) == filepath.Clean(v.path(rel))
+					if at && !removed {
+						panic("a crash")
 					}
-					if err := v.e.StartWipe(); !errors.Is(err, syscall.EACCES) {
-						t.Fatal(err)
-					}
-				}
-				dropFolder = func(dir *os.Root, name string) error {
-					err := removeFolder(dir, name)
-					if filepath.Join(dir.Name(), name) == filepath.Clean(v.path(rel)) {
+					err := removeFolder(dir, name, was)
+					if at {
 						panic("a crash")
 					}
 					return err
@@ -1028,34 +1024,74 @@ func TestWipeAfterACrashAtAFolder(t *testing.T) {
 					t.Error("no crash")
 				}()
 				dropFolder = removeFolder
-				if !missing(v.path(rel)) {
-					t.Fatal("not removed")
-				}
 				reopen(t, v)
-				if err := v.e.ResumeWipe(); err != nil || v.e.DB.Get(wipeKey) != "" || !missing(v.path("")) {
-					t.Fatalf("%v, wipe %q", err, v.e.DB.Get(wipeKey))
+				disk := v.root + "-disk"
+				if !removed {
+					v.write(path.Join(rel, "late.txt"), "late")
+					rename(t, v.path(rel), disk)
+				}
+				for i := range 2 {
+					var waits *WipeWaits
+					if err := v.e.ResumeWipe(); !errors.As(err, &waits) || !slices.Equal(waits.Folders, []string{v.path(rel)}) || len(waits.Unsure) != 0 {
+						t.Fatalf("%d: %v", i, err)
+					}
+				}
+				end, want := v.e.KeepFiles, []string(nil)
+				if !removed {
+					rename(t, disk, v.path(rel))
+					end, want = v.e.ResumeWipe, []string{path.Join(Unsynced, "Docs", rel, "late.txt") + "=late"}
+				}
+				if err := end(); err != nil || v.e.DB.Get(wipeKey) != "" || !slices.Equal(contents(t, v.root), want) {
+					t.Fatalf("%v, wipe %q, on disk %v", err, v.e.DB.Get(wipeKey), contents(t, v.root))
 				}
 			})
 		}
 	}
 }
 
-// A crash right before the removal leaves the folder there, and its mark: that does not count once
-// something was seen in it again.
-func TestWipeForgetsTheMarkOfAFolderStillThere(t *testing.T) {
-	aliases = true
-	defer func() { aliases = runtime.GOOS == "darwin" }()
-	v := setup(t, map[string]string{"a.txt": "a"})
-	if err := v.e.DB.Set(emptiedKey(v.ws), "1"); err != nil {
-		t.Fatal(err)
-	}
-	v.write("mine", "book\x00\x00\x00\x00mark") // cannot go
-	if err := v.e.StartWipe(); err == nil || errors.As(err, new(*WipeWaits)) {
-		t.Fatal(err)
-	}
-	rename(t, v.path(""), v.root+"-disk")
-	if err := v.e.ResumeWipe(); !errors.As(err, new(*WipeWaits)) {
-		t.Fatal(err)
+// What took the emptied folder's name after the last look into it is not removed for it: no file,
+// and no other folder.
+func TestRemoveFolderIsForThatFolder(t *testing.T) {
+	for there, want := range map[string]error{"the folder": nil, "the folder, read-only": nil, "a file": errNoFolder, "another folder": errSwapped, "nothing": fs.ErrNotExist} {
+		t.Run(there, func(t *testing.T) {
+			at := t.TempDir()
+			p := filepath.Join(at, "d")
+			mkdir(t, p)
+			dir, err := os.OpenRoot(at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dir.Close()
+			sub, err := dir.OpenRoot("d")
+			if err != nil {
+				t.Fatal(err)
+			}
+			was, err := sub.Stat(".")
+			if sub.Close(); err != nil {
+				t.Fatal(err)
+			}
+			switch there {
+			case "the folder, read-only":
+				err = os.Chmod(p, 0o500)
+			case "a file":
+				rename(t, p, p+"-away")
+				err = os.WriteFile(p, []byte("saved"), 0o600)
+			case "another folder":
+				rename(t, p, p+"-away")
+				mkdir(t, p)
+			case "nothing":
+				rename(t, p, p+"-away")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := removeFolder(dir, "d", was); !errors.Is(err, want) {
+				t.Fatalf("%v, want %v", err, want)
+			}
+			if gone := there != "a file" && there != "another folder"; missing(p) != gone {
+				t.Fatalf("%s is gone: %v", there, missing(p))
+			}
+		})
 	}
 }
 
@@ -1076,7 +1112,7 @@ func TestWipeIsNotDoneWithAFolderLeft(t *testing.T) {
 				t.Fatal(err)
 			}
 			rename(t, v.root+"-disk", v.root)
-			if err := v.e.ResumeWipe(); err != nil || !missing(v.path("")) || v.e.DB.Get(emptiedKey(v.ws)) != "" {
+			if err := v.e.ResumeWipe(); err != nil || !missing(v.path("")) {
 				t.Fatalf("%v, there: %v", err, !missing(v.path("")))
 			}
 		})

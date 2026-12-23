@@ -769,7 +769,10 @@ func (e *Engine) KeepFiles() error {
 	for _, w := range ws {
 		waits, err := e.waits(w)
 		if err == nil && waits.orNil() != nil && e.synced(w) == nil {
-			waits, err = e.wipe(w) // only a folder in it waits: the rest goes first
+			// Only a folder in it waits: the rest goes first.
+			if waits, err = e.wipe(w); err == nil && waits.orNil() == nil {
+				err = e.unbind(w)
+			}
 		}
 		if err != nil {
 			failed = errors.Join(failed, err)
