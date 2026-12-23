@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,6 +145,88 @@ func TestUploadSurvivesDroppedConnection(t *testing.T) {
 	if err != nil || f.Revision != 4 || string(got) != string(data) || !dropped {
 		t.Fatalf("got %+v %q dropped=%v: %v", f, got, dropped, err)
 	}
+}
+
+// The server's own busy answer at the last step is waited out with the bytes kept; any other
+// answer stands, since the file may have been saved.
+func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
+	defer func(d time.Duration) { second = d }(second)
+	second = time.Millisecond
+	type answer struct {
+		status int
+		wait   string
+		body   string
+	}
+	const text = `{"error":"Server busy completing uploads; retry"}`
+	busy := answer{503, "7", text}
+	held := answer{503, "5", `{"error":"KyDrive is temporarily unavailable; try again","code":"unavailable"}`}
+	grant := answer{503, "10", `{"error":"Storage grant is being refreshed; try again shortly"}`}
+	for name, c := range map[string]struct {
+		answers []answer // then 200
+		posts   int
+		status  int
+	}{
+		"busy twice":       {[]answer{busy, busy}, 3, 0},
+		"busy for good":    {[]answer{busy, busy, busy, busy, busy, busy}, completeTries, 503},
+		"each reason":      {[]answer{busy, held, grant}, 4, 0},
+		"no wait named":    {[]answer{{503, "", text}}, 1, 503},
+		"a date":           {[]answer{{503, "Wed, 23 Dec 2026 00:00:00 GMT", text}}, 1, 503},
+		"a gateway error":  {[]answer{{502, "7", text}}, 1, 502},
+		"a refusal":        {[]answer{{409, "7", text}}, 1, 409},
+		"busy, then a 500": {[]answer{busy, {500, "7", text}}, 2, 500},
+		// A proxy in front can answer so after the file was saved: neither sent again nor cancelled.
+		"a proxy's page":            {[]answer{{503, "7", "<html><h1>503 Service Unavailable</h1></html>"}}, 1, 503},
+		"a proxy's JSON":            {[]answer{{503, "7", `{"code":"unavailable","message":"no healthy upstream"}`}}, 1, 503},
+		"busy, then a proxy's page": {[]answer{busy, busy, busy, busy, {503, "7", "<html></html>"}}, 5, 503},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var seen []string // the client sends one request at a time
+			cl := client(t, func(w http.ResponseWriter, r *http.Request) {
+				seen = append(seen, r.Method)
+				switch {
+				case r.Method == "PUT":
+					w.WriteHeader(204)
+				case r.Method == "DELETE":
+					if r.URL.Path != "/api/drive/upload-sessions/s1" {
+						t.Errorf("deleted %s", r.URL.Path)
+					}
+					http.Error(w, "gone wrong", 500) // changes nothing: the answer stays 503
+				case strings.HasSuffix(r.URL.Path, "/upload-sessions"):
+					io.WriteString(w, `{"id":"s1"}`)
+				default:
+					if n := len(seen) - 3; n < len(c.answers) {
+						w.Header().Set("Retry-After", c.answers[n].wait)
+						http.Error(w, c.answers[n].body, c.answers[n].status)
+						return
+					}
+					io.WriteString(w, `{"id":"f1","revision":1,"size":5}`)
+				}
+			})
+			f, err := cl.Upload(t.Context(), "w1", Upload{Name: "a", Size: 5}, strings.NewReader("hello"))
+			if Status(err) != c.status || (err == nil) != (f.ID == "f1") {
+				t.Errorf("%+v, %v, want status %d", f, err, c.status)
+			}
+			want := append([]string{"POST", "PUT"}, slices.Repeat([]string{"POST"}, c.posts)...)
+			if name == "busy for good" {
+				want = append(want, "DELETE")
+			}
+			if !slices.Equal(seen, want) {
+				t.Errorf("sent %v, want %v", seen, want)
+			}
+		})
+	}
+	t.Run("the pass is stopped", func(t *testing.T) {
+		second = time.Hour
+		ctx, cancel := context.WithCancel(t.Context())
+		cl := client(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "7")
+			http.Error(w, text, 503)
+			time.AfterFunc(50*time.Millisecond, cancel)
+		})
+		if _, err := cl.complete(ctx, "/x"); err == nil {
+			t.Error("completed")
+		}
+	})
 }
 
 func TestRedeem(t *testing.T) {
