@@ -238,19 +238,31 @@ func attributed(p string) string {
 
 // attributes reports the name and form of a file macOS writes attributes to, exactly, as a
 // person may give any file such a name: magic, version 2, "Mac OS X" filled up to 16 bytes, and
-// a table of entries (12 bytes each) that fits in the file.
+// a table of entries (12 bytes each: kind, offset, length), whose data all lies after it and in
+// the file.
 func attributes(p string) bool {
 	const head = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        "
 	name, ok := strings.CutPrefix(filepath.Base(p), "._")
 	if !aliases || !ok || name == "" || name == "." || name == ".." {
 		return false
 	}
-	b, size := start(p, len(head)+2)
+	b, _ := start(p, len(head)+2)
 	if b == nil || string(b[:len(head)]) != head {
 		return false
 	}
-	n := int64(binary.BigEndian.Uint16(b[len(head):]))
-	return n > 0 && int64(len(b))+12*n <= size
+	n := int(binary.BigEndian.Uint16(b[len(head):]))
+	table := len(b) + 12*n
+	b, size := start(p, table)
+	if n == 0 || b == nil {
+		return false
+	}
+	for e := b[len(head)+2:]; len(e) > 0; e = e[12:] {
+		at, length := int64(binary.BigEndian.Uint32(e[4:])), int64(binary.BigEndian.Uint32(e[8:]))
+		if at < int64(table) || at+length > size {
+			return false
+		}
+	}
+	return true
 }
 
 // startsWith reports a regular file whose content starts with magic.

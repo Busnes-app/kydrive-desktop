@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"maps"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -92,6 +95,11 @@ func TestAppleDoubleIsNotSent(t *testing.T) {
 		"._entries none": head + "\x00\x00" + double[26:],
 		"._entries many": head + "\x01\x00" + double[26:],
 		"._entries over": double[:26+23],
+		"._data beyond":  double[:26] + "\x00\x00\x00\x09\x00\x00\x01\x00\x00\x00\x00\x20" + double[38:],
+		"._data long":    double[:26] + "\x00\x00\x00\x09\x00\x00\x00\x32\x00\x00\x00\x21" + double[38:],
+		"._data huge":    double[:26] + "\x00\x00\x00\x09\xff\xff\xff\xff\xff\xff\xff\xff" + double[38:],
+		"._data second":  double[:38] + "\x00\x00\x00\x02\x00\x00\x00\x52\x00\x00\x00\x01" + double[50:],
+		"._data early":   double[:26] + "\x00\x00\x00\x09\x00\x00\x00\x31\x00\x00\x00\x20" + double[38:],
 	} {
 		sent[rel], sent[strings.TrimPrefix(rel, "._")] = data, "beside"
 	}
@@ -318,4 +326,121 @@ func TestAppleDoubleOnItsDisk(t *testing.T) {
 	if got := tree(t, v.root); len(got) != 0 || v.exists("") {
 		t.Fatalf("on disk %s", strings.Join(got, ", "))
 	}
+}
+
+// One that macOS's own tar wrote has the form (TestAppleDoubleOnItsDisk needs a disk for it).
+func TestAppleDoubleOfTar(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	dir := t.TempDir()
+	foo := filepath.Join(dir, "foo")
+	if err := os.WriteFile(foo, []byte("foo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range [][2]string{{"com.busnes.test", "tag"}, {"com.busnes.long", strings.Repeat("x", 5000)}, {"com.apple.ResourceFork", "fork"}} {
+		if out, err := exec.Command("xattr", "-w", a[0], a[1], foo).CombinedOutput(); err != nil {
+			t.Skipf("no xattr: %v %s", err, out)
+		}
+	}
+	out, err := exec.Command("/usr/bin/tar", "-cf", "-", "-C", dir, "foo").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for r := tar.NewReader(bytes.NewReader(out)); ; {
+		h, err := r.Next()
+		if err != nil {
+			t.Fatalf("no ._foo in the archive: %v", err)
+		}
+		if filepath.Base(h.Name) != "._foo" {
+			continue
+		}
+		var b bytes.Buffer
+		if _, err := b.ReadFrom(r); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(t.TempDir(), "._foo")
+		if err := os.WriteFile(p, b.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !attributes(p) {
+			t.Fatalf("not taken for one: %q", b.Bytes()[:min(b.Len(), 80)])
+		}
+		return
+	}
+}
+
+// A folder that cannot be removed is still there, also an empty one: a wipe is not finished
+// until it goes, and an unchoose names it.
+func TestFolderThatCannotGo(t *testing.T) {
+	stuck := func(t *testing.T) *env {
+		v := setup(t, map[string]string{"foo": "foo", "Sub/bar": "bar"})
+		if err := os.MkdirAll(v.path("Sub/deep/empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		v.sync()
+		readOnly(t, v.path("Sub/deep"))
+		return v
+	}
+	t.Run("wipe", func(t *testing.T) {
+		v := stuck(t)
+		for range 2 {
+			err := v.e.StartWipe()
+			if err == nil || !strings.Contains(err.Error(), v.path("Sub/deep/empty")) || strings.Contains(err.Error(), "still there") {
+				t.Fatalf("wipe: %v", err)
+			}
+			if v.e.DB.Get(wipeKey) == "" || v.binding().ID != v.ws || v.exists("foo") || v.exists("Sub/bar") {
+				t.Fatalf("mark %q, on disk %v", v.e.DB.Get(wipeKey), tree(t, v.root))
+			}
+		}
+		os.Chmod(v.path("Sub/deep"), 0o755)
+		if err := v.e.ResumeWipe(); err != nil || v.exists("") || v.e.DB.Get(wipeKey) != "" {
+			t.Fatalf("not finished: %v", err)
+		}
+	})
+	t.Run("unchoose", func(t *testing.T) {
+		v := stuck(t)
+		if err := v.e.Choose(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+		a, err := v.e.DB.Activity(0)
+		if err != nil || !slices.ContainsFunc(a, func(a Activity) bool { return strings.Contains(a.Message, "Sub/deep/empty") }) {
+			t.Fatalf("activity %+v, %v", a, err)
+		}
+		if !v.exists("Sub/deep/empty") || v.exists("foo") {
+			t.Fatalf("on disk %v", tree(t, v.root))
+		}
+	})
+	// The folder of the whole workspace can be the mount point of a disk, which only goes with it.
+	t.Run("mount point", func(t *testing.T) {
+		for _, saved := range []bool{false, true} {
+			v := setup(t, map[string]string{"foo": "foo"})
+			removeDir = func(p string) error {
+				if p == v.path("") {
+					if saved {
+						v.write("new", "saved meanwhile")
+					}
+					return &os.PathError{Op: "remove", Path: p, Err: syscall.EBUSY}
+				}
+				return os.Remove(p)
+			}
+			t.Cleanup(func() { removeDir = os.Remove })
+			if err := v.e.StartWipe(); (err != nil) != saved || (v.e.DB.Get(wipeKey) != "") != saved {
+				t.Fatalf("saved %v: %v, mark %q", saved, err, v.e.DB.Get(wipeKey))
+			}
+		}
+	})
+	t.Run("busy inside", func(t *testing.T) {
+		v := setup(t, map[string]string{"Sub/bar": "bar"})
+		removeDir = func(p string) error {
+			if p == v.path("Sub") {
+				return &os.PathError{Op: "remove", Path: p, Err: syscall.EBUSY}
+			}
+			return os.Remove(p)
+		}
+		t.Cleanup(func() { removeDir = os.Remove })
+		if err := v.e.StartWipe(); err == nil || strings.Contains(err.Error(), "still there") || v.e.DB.Get(wipeKey) == "" {
+			t.Fatalf("wipe: %v", err)
+		}
+	})
 }

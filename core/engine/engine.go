@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -860,6 +861,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	if err := e.heldBelow(w, rel); err != nil {
 		return err // the folder stays recorded, or the push would add it to the server again
 	}
+	stays := map[string]bool{} // folders that could not go, each said for itself
 	for _, d := range slices.Backward(dirs) {
 		if err := e.canceled(); err != nil {
 			return err
@@ -881,14 +883,18 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 				return true
 			})
 		}
-		if os.Remove(d) != nil {
-			// Something is still there (saved meanwhile, or the attributes of such a file): the evict
-			// is not done, its records stay and the next try takes it. A folder walked says so for
-			// itself; for an aside that waits, its attributes too, forget says what to do.
-			inside, _ := os.ReadDir(d)
+		if err := removeDir(d); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			// Something is still there (saved meanwhile, or the attributes of such a file), or the
+			// folder itself cannot go: the evict is not done, its records stay and the next try
+			// takes it. For an aside that waits, its attributes too, forget says what to do.
+			stays[d] = true
+			inside, rerr := os.ReadDir(d)
+			if rerr != nil || len(inside) == 0 && !(d == e.dir(w) && errors.Is(err, syscall.EBUSY)) { // empty, a mount point is done
+				failed = errors.Join(failed, err, rerr)
+			}
 			for _, a := range inside {
 				p := filepath.Join(d, a.Name())
-				if !slices.Contains(dirs, p) && !e.waitsAt(w, p, waiting) && !(attributes(p) && e.waitsAt(w, attributed(p), waiting)) {
+				if !stays[p] && !e.waitsAt(w, p, waiting) && !(attributes(p) && e.waitsAt(w, attributed(p), waiting)) {
 					failed = errors.Join(failed, fmt.Errorf("%s is still there", p))
 				}
 			}
@@ -905,6 +911,9 @@ const (
 	headBackWhy = "not on the server since it went back to an earlier state; kept here"
 	differsWhy  = "differs from the server's copy since it went back to an earlier state; kept here"
 )
+
+// removeDir removes an empty folder; a variable for tests.
+var removeDir = os.Remove
 
 // waitsAt reports whether p is an aside that waits for its real name, or stands where a folder
 // above one was.

@@ -7,7 +7,7 @@
 - Going back to an older release brings back immediate removal of a workspace that is missing from one list. Go back only when no notice about a server that went back to an earlier state is open (a file listed as waiting, or one that could not move to `Unsynced/`): an older release does not know that such a file must be kept.
 - Linking: the browser page that confirms the link always loads completely; before, it could show a connection error although the link had worked.
 - macOS: the `._name` files in which macOS keeps tags and other attributes on a disk that cannot hold them (exFAT, FAT) are no longer sent as files of their own. Only new ones are left out; one that is already on the server stays there and syncs on, and can be deleted like any file. A person's own file with such a name still syncs: only a file in exactly the form macOS writes, beside the file it belongs to, is left out. Tags do not sync, as before.
-- A file or folder saved in a workspace folder while the workspace is being removed no longer stays behind unnoticed. After a wipe or lost access the removal counts as unfinished, and the next try moves the file to `Unsynced/`; after an unchoose the app names it and leaves it where it is.
+- A file or folder saved in a workspace folder while the workspace is being removed no longer stays behind unnoticed. After a wipe or lost access the removal counts as unfinished, and the next try moves the file to `Unsynced/`; after an unchoose the app names it and leaves it where it is. The same goes for a folder that cannot be removed.
 
 ## 0.7.3 — 2026-12-21
 
