@@ -1073,6 +1073,12 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	}
 	root, dir, err := e.openFolder(w)
 	defer func() { closeAll(root, dir) }()
+	if rel == "" && root == nil {
+		if err := e.rootAway(w); err != nil {
+			return err
+		}
+		root, dir, err = e.openFolder(w) // it may be back
+	}
 	// Without its folder nothing is there to remove; a link in its place goes itself.
 	linked := errors.Is(err, errLinked) || errors.Is(err, errNoFolder)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && (rel != "" || root == nil || !linked) {
@@ -1084,7 +1090,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 			return err
 		}
 	}
-	r := &remover{e: e, w: w, root: root, facts: f, why: neverWhy}
+	r := &remover{e: e, w: w, root: root, facts: f, why: neverWhy, whole: rel == ""}
 	if r.asides, err = e.DB.Asides(w.ID); err != nil {
 		return err
 	}
@@ -1293,7 +1299,8 @@ func (e *Engine) unbind(w Workspace) error {
 
 // leave evicts a workspace that is going because of cause, and forgets it. What an unchoose
 // could not remove stays on disk, no longer synced, rather than everything already removed
-// coming back with a snapshot; but while an aside is unrecovered the binding stays, marked
+// coming back with a snapshot; but while the sync folder is away (rootAway) or an aside is
+// unrecovered the binding stays, marked
 // leaving with its cause, and each pass tries again. Such a retry has no facts but the cause,
 // so after lost access it deletes no synced copy: what is left goes to Unsynced/.
 func (e *Engine) leave(w Workspace, cause deleteCause) error {
@@ -1303,6 +1310,11 @@ func (e *Engine) leave(w Workspace, cause deleteCause) error {
 	}
 	if err != nil && cause != causeUnchoose {
 		return err // still marked: nothing of it stays behind
+	}
+	if err != nil { // its disk may have gone meanwhile too
+		if away := e.rootAway(w); away != nil {
+			return errors.Join(away, e.DB.SetLeaving(w.ID, cause))
+		}
 	}
 	if ferr := e.forget(w); ferr != nil {
 		return errors.Join(ferr, e.DB.SetLeaving(w.ID, cause))

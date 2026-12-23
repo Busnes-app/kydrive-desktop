@@ -68,6 +68,26 @@ func (e *Engine) openFolder(w Workspace) (root, dir *os.Root, err error) {
 	return root, dir, err
 }
 
+// makeRoot is replaced only by tests, for a sync folder whose disk is away.
+var makeRoot = os.MkdirAll
+
+// errNoRoot is the sync folder away with what is to be removed from it.
+var errNoRoot = errors.New("the sync folder is not there, as when its disk is disconnected; the synced files in it are removed when it is back")
+
+// rootAway is errNoRoot while the sync folder is away with synced copies of w. One that can be made
+// again, as a pass does, was deleted here, copies and all: a disk that is away leaves no place to
+// make it in. (Where a disk is mounted at a folder of this user's, it does: that is not told apart.)
+func (e *Engine) rootAway(w Workspace) error {
+	if fi, err := os.Lstat(e.Root); err == nil && fi.IsDir() {
+		return nil
+	} else if copies, cerr := e.hasCopies(w); cerr != nil || !copies {
+		return cerr
+	} else if !errors.Is(err, fs.ErrNotExist) || makeRoot(e.Root, 0o755) != nil {
+		return errNoRoot
+	}
+	return nil
+}
+
 // down opens the folder at rel ("." is dir itself), one name after the other from dir. check, if
 // not nil, looks at each on the way.
 func down(dir *os.Root, rel string, check func(sub *os.Root, rel string) error) (*os.Root, error) {
@@ -107,6 +127,7 @@ type remover struct {
 	facts  deleteFacts
 	why    string            // for what goes to Unsynced/
 	asides map[string]string // recorded ones that could not be put back
+	whole  bool              // an evict of the whole workspace
 	waits  *WipeWaits        // of a wipe: the folders it leaves. nil is an evict
 	been   []beenIn          // each before those in it
 	kept   map[string]bool   // folders that hold something that stays
@@ -195,9 +216,38 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 		return r.file(dir, name, rel, fi)
 	} else if sub, err = enter(dir, name); err != nil {
 		return err
+	} else if other, err := r.other(sub, rel); err != nil || other {
+		sub.Close()
+		if other {
+			r.e.warn("%s was left as it is: it is not the folder that was synced", path.Join(r.w.Dir, rel))
+			r.keep(path.Dir(rel))
+		}
+		return err
 	}
 	defer sub.Close()
 	return r.folder(sub, rel)
+}
+
+// other reports, when the whole workspace goes, that the open folder sub at rel is another one than
+// was synced there. One without a recorded ID is taken for the synced one: what is deleted in it
+// has the synced content. In a removal of the server's, unanswered has looked.
+func (r *remover) other(sub *os.Root, rel string) (bool, error) {
+	if !r.whole {
+		return false, nil
+	}
+	want := r.e.folderOf(r.w)
+	if rel != "" {
+		it, err := r.e.DB.ItemAt(r.w.ID, rel)
+		if err != nil || !syncedFolder(it) {
+			return false, err
+		}
+		want = syncedID(it)
+	}
+	if want == "" {
+		return false, nil
+	}
+	ok, err := is(sub, want)
+	return err == nil && !ok, err
 }
 
 // file takes away the file name in the open folder dir, at rel.
