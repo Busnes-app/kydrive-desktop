@@ -176,16 +176,13 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 	} else if err != nil {
 		return err
 	}
-	if !fi.IsDir() && !isLink(fi) {
-		return r.file(dir, name, rel, fi)
-	}
 	var sub *os.Root
 	if r.waits != nil {
 		it, err := r.e.DB.ItemAt(r.w.ID, rel)
 		if err != nil {
 			return err
 		}
-		if isLink(fi) && !syncedFolder(it) {
+		if (!fi.IsDir() || isLink(fi)) && !syncedFolder(it) {
 			return r.file(dir, name, rel, fi)
 		}
 		if sub, err = enterSynced(dir, name, it, r.waits); err != nil {
@@ -194,7 +191,7 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 			r.keep(path.Dir(rel))
 			return nil
 		}
-	} else if isLink(fi) {
+	} else if !fi.IsDir() || isLink(fi) {
 		return r.file(dir, name, rel, fi)
 	} else if sub, err = enter(dir, name); err != nil {
 		return err
@@ -309,6 +306,9 @@ func (r *remover) sweep(top *os.Root) error {
 	return failed
 }
 
+// dropFolder is replaced only by tests, for a folder a disk is mounted at.
+var dropFolder = removeFolder
+
 // drop removes the folder name in the open folder in, if it is the one gone through and empty.
 func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 	at := filepath.Join(in.Name(), name)
@@ -317,7 +317,7 @@ func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 	} else if !os.SameFile(now, b.fi) {
 		return fmt.Errorf("%s: %w", at, errSwapped)
 	}
-	err := removeFolder(in, name)
+	err := dropFolder(in, name)
 	if err == nil || r.waits == nil {
 		return err
 	}
@@ -333,6 +333,7 @@ func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 		return fmt.Errorf("%s: %w", at, errLate)
 	case errors.Is(err, syscall.EBUSY):
 		r.keep(path.Dir(b.rel)) // a disk is mounted there: empty is all it can be
+		r.waits.mounts = append(r.waits.mounts, at)
 		return nil
 	}
 	return err
@@ -431,8 +432,10 @@ func (e *Engine) elsewhere(w Workspace, r string) error {
 // interrupted evict runs again if it is still due), else in Unsynced/ under its own name. One
 // it cannot reach (its folder linked away), that is no file now, or that this disk cannot move
 // safely (held) keeps its record and is no error here; forget reports it. While the sync root
-// is not the one it was left in (rootHere), every record stays and that is an error. With only,
-// which is for when the records go next, so do those whose own folder is not the synced one.
+// is not the one it was left in (rootHere), every record stays and that is an error. So does one
+// not found while the workspace folder, or a folder it was in, is not the synced one, as when
+// another took its place. With only, which is for when the records go next, those folders are
+// not looked in at all.
 func (e *Engine) recoverAsides(w Workspace, only bool) error {
 	if asides, err := e.DB.Asides(w.ID); err != nil || len(asides) == 0 {
 		return err
@@ -455,25 +458,27 @@ func (e *Engine) recoverIn(root, dir *os.Root, w Workspace, only bool) error {
 		return err
 	}
 	defer e.unmarkRoot(root)
-	only = only && !isGone(root)
-	sure := false // dir is the synced folder, so what is not in it is gone
-	if want := e.DB.Get(folderKey(w.ID)); only && dir != nil && certain(want) {
+	gone := isGone(root)
+	only = only && !gone
+	sure, other := false, false // dir is the synced folder, so what is not in it is gone, or another one
+	if want := e.DB.Get(folderKey(w.ID)); !gone && dir != nil && certain(want) {
 		if sure, err = is(dir, want); err != nil {
 			return err
 		}
+		other = !sure
 		for _, r := range asides {
-			if !sure {
+			if only && other {
 				return e.elsewhere(w, r)
 			}
 		}
 	}
 	var away error
 	for ar, r := range asides {
-		here := func() bool { return sure || e.rootHere(root, dir, w, ar) }
+		here := func() bool { return sure || !other && e.rootHere(root, dir, w, ar) }
 		if only && !here() {
 			away = e.elsewhere(w, r)
-		} else if err := e.recoverAside(root, dir, w, ar, r, only, here); errors.Is(err, errSwapped) {
-			away = e.elsewhere(w, r) // the others may still go back
+		} else if err := e.recoverAside(root, dir, w, ar, r, only, gone, here); errors.Is(err, errElsewhere) {
+			away = err // the others may still go back
 		} else if err != nil {
 			return err
 		}
@@ -481,19 +486,22 @@ func (e *Engine) recoverIn(root, dir *os.Root, w Workspace, only bool) error {
 	return away
 }
 
-func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, only bool, here func() bool) error {
-	err := fs.ErrNotExist
-	var in *os.Root // the folder the aside is in, beside its real path
+func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, only, gone bool, here func() bool) error {
+	err, other := fs.ErrNotExist, false // a folder above the aside is another one than was synced
+	var in *os.Root                     // the folder the aside is in, beside its real path
 	if dir != nil {
 		in, err = down(dir, path.Dir(ar), func(sub *os.Root, rel string) error {
 			it, err := e.DB.ItemAt(w.ID, rel)
-			if err != nil || !only || !syncedFolder(it) || !certain(syncedID(it)) {
+			if err != nil || gone || !syncedFolder(it) || !certain(syncedID(it)) {
 				return err
 			}
 			if ok, err := is(sub, syncedID(it)); err != nil || ok {
 				return err
 			}
-			return errSwapped
+			if other = true; only {
+				return e.elsewhere(w, r)
+			}
+			return nil
 		})
 	}
 	defer func() { closeAll(in) }()
@@ -510,7 +518,7 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 	switch {
 	case errors.Is(err, fs.ErrNotExist): // removed before the crash, or never moved
 		// Asked after it was not found, so a disk pulled just before counts too.
-		if !here() {
+		if other || !here() {
 			return e.elsewhere(w, r)
 		}
 		if in == nil {
@@ -519,6 +527,8 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 				return err
 			}
 		}
+	case errors.Is(err, errSwapped):
+		return e.elsewhere(w, r)
 	case err != nil:
 		return err
 	case !fi.Mode().IsRegular():

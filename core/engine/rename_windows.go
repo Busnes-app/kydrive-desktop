@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // renameNew moves src to dst only while nothing is at dst. MoveFile, unlike os.Rename, never
@@ -28,35 +31,73 @@ func renameNew(src, dst string) error {
 	return nil
 }
 
-// renameNewTo is renameNew from the open folder dir to the open folder to. Windows has no such move
-// for open folders here, so it goes by path, once the file open in dir and the folder to are seen
-// to be the ones at those paths: while they are open, no folder above them can be moved or replaced.
+// renameInformation is FILE_RENAME_INFORMATION, with room for the longest name.
+type renameInformation struct {
+	replace bool
+	root    windows.Handle
+	length  uint32 // of name, in bytes
+	name    [windows.MAX_PATH]uint16
+}
+
+// renameNewTo is renameNew from the open folder dir to the open folder to, wherever those are by
+// now: the file is opened in dir and renamed through that handle, so nothing is looked up by a
+// path. A link is moved itself. What cannot be opened for it (open elsewhere) stays.
 func renameNewTo(dir *os.Root, name string, to *os.Root, dst string) error {
-	fi, err := dir.Lstat(name)
+	fail := func(err error) error {
+		if st, ok := err.(windows.NTStatus); ok {
+			err = st.Errno()
+		}
+		if errors.Is(err, fs.ErrExist) {
+			return fs.ErrExist
+		}
+		return &os.LinkError{Op: "rename", Old: filepath.Join(dir.Name(), name), New: filepath.Join(to.Name(), dst), Err: err}
+	}
+	if !filepath.IsLocal(name) || name != filepath.Base(name) || !filepath.IsLocal(dst) || dst != filepath.Base(dst) {
+		return fail(fs.ErrInvalid)
+	}
+	d, err := dir.Open(".")
 	if err != nil {
 		return err
 	}
-	if !isLink(fi) { // a link is moved itself, and cannot be held open
-		f, err := dir.Open(name)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		if fi, err = f.Stat(); err != nil {
-			return err
-		}
-	}
-	src := filepath.Join(dir.Name(), name)
-	if at, err := os.Lstat(src); err != nil || !os.SameFile(fi, at) {
-		return errAway
-	}
-	if a, err := to.Stat("."); err != nil {
+	defer d.Close()
+	t, err := to.Open(".")
+	if err != nil {
 		return err
-	} else if b, err := os.Stat(to.Name()); err != nil || !os.SameFile(a, b) {
-		return errAway
 	}
-	return renameNew(src, filepath.Join(to.Name(), dst))
+	defer t.Close()
+	src, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return fail(err)
+	}
+	at := &windows.OBJECT_ATTRIBUTES{RootDirectory: windows.Handle(d.Fd()), ObjectName: src, Attributes: windows.OBJ_CASE_INSENSITIVE}
+	at.Length = uint32(unsafe.Sizeof(*at))
+	var file windows.Handle
+	if err := windows.NtCreateFile(&file, windows.DELETE|windows.SYNCHRONIZE, at, &windows.IO_STATUS_BLOCK{}, nil, 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN,
+		windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0); err != nil {
+		return fail(err)
+	}
+	defer windows.CloseHandle(file)
+	if testBeforeMove != nil {
+		testBeforeMove()
+	}
+	name16, err := windows.UTF16FromString(dst)
+	if err != nil {
+		return fail(err)
+	}
+	info := renameInformation{root: windows.Handle(t.Fd()), length: uint32(len(name16)-1) * 2}
+	if len(name16) > len(info.name) {
+		return fail(windows.ERROR_FILENAME_EXCED_RANGE)
+	}
+	copy(info.name[:], name16)
+	if err := windows.NtSetInformationFile(file, &windows.IO_STATUS_BLOCK{}, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), windows.FileRenameInformation); err != nil {
+		return fail(err)
+	}
+	return nil
 }
+
+// testBeforeMove, set only by tests, runs once the file is open, right before it is moved.
+var testBeforeMove func()
 
 // removeFolder removes the empty folder name in the open folder dir.
 func removeFolder(dir *os.Root, name string) error {

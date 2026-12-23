@@ -22,7 +22,7 @@ func errLink(p string) error {
 }
 
 // openSynced opens the sync folder and in it the folder of w, and fails unless that is the one
-// its files were synced in: errAway for none, a link or another one, errUnknown when that cannot
+// its files were synced in: errAway for none, a link, a file or another one, errUnknown when that cannot
 // be told. It never records which folder that is; only a pass does. Until the first pass has found
 // every item, that is the folder the pass made itself (madeKey).
 func (e *Engine) openSynced(w Workspace) (root, dir *os.Root, err error) {
@@ -63,11 +63,11 @@ func (e *Engine) synced(w Workspace) error {
 }
 
 // enterSynced opens the folder name in the open folder dir, whose record is it. If one was synced
-// there and that is another one, as when a disk mounted there is away, or a link, or cannot be
-// told, sub is nil and waits names it.
+// there and that is another one, as when a disk mounted there is away, or a link or a file, or
+// cannot be told, sub is nil and waits names it.
 func enterSynced(dir *os.Root, name string, it *Item, waits *WipeWaits) (sub *os.Root, err error) {
 	sub, err = enter(dir, name)
-	if !syncedFolder(it) || err != nil && !errors.Is(err, errLinked) {
+	if !syncedFolder(it) || err != nil && !errors.Is(err, errLinked) && !errors.Is(err, errNoFolder) {
 		return sub, err
 	}
 	want, ok, p := syncedID(it), false, filepath.Join(dir.Name(), filepath.FromSlash(name))
@@ -150,6 +150,11 @@ func (e *Engine) wipe(w Workspace) (waits *WipeWaits, err error) {
 			break
 		}
 	}
+	if err == nil && waits.orNil() == nil {
+		for _, p := range waits.mounts {
+			e.warn("%s is empty now, but the folder itself stays: a disk is mounted there", p)
+		}
+	}
 	if err != nil && e.canceled() == nil && errors.Is(e.synced(w), errAway) {
 		waits = &WipeWaits{} // its disk went away meanwhile
 		err = e.waitFor(w, errAway, waits)
@@ -219,12 +224,13 @@ func isAlias(f io.Reader) bool {
 type WipeWaits struct {
 	Folders []string // not the folders that were synced, as when a disk is disconnected; the wipe goes on when they are back
 	Unsure  []string // it cannot be told whether they are
+	mounts  []string // emptied, but a disk is mounted there, so they stay; nothing waits for them
 }
 
 func (w *WipeWaits) Error() string {
 	var s []string
 	if len(w.Folders) > 0 {
-		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but that is not the folder %s synced, as when a disk is disconnected or a link is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
+		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but that is not the folder %s synced, as when a disk is disconnected, or a link or a file is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
 	}
 	for _, p := range w.Unsure {
 		s = append(s, p+": this folder can't be recognised for certain, so its files were not removed. Delete them yourself")

@@ -520,6 +520,58 @@ func TestUnchooseKeepsAnAsideInAReplacedFolder(t *testing.T) {
 	}
 }
 
+// Another folder, an empty one, is in the place of the workspace's, or of the one in it that holds
+// a copy left aside, while the sync folder is the same. An ordinary pass doesn't take the copy for
+// gone: its record stays, nothing is sent, and the copy has its name back once the folder is.
+func TestPassKeepsAnAsideInAReplacedFolder(t *testing.T) {
+	for _, rel := range []string{"", "a", "a/deep"} {
+		for _, end := range []string{"back", "given up"} {
+			t.Run(rel+" "+end, func(t *testing.T) {
+				files := map[string]string{"a/deep/b.txt": "server", "a/2.txt": "2", "top.txt": "top"}
+				v := setup(t, files)
+				v.write("a/deep/b.txt", "edited")
+				ar := v.crashAside("a/deep/b.txt")
+				synced := v.swapped(rel, nil)
+				for range 2 {
+					if err := v.e.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), rootGone) || len(v.asides()) != 1 {
+						t.Fatalf("%v, recorded %v", err, v.asides())
+					}
+					v.server("while it is away", files)
+					v.reopen()
+				}
+				if end == "given up" {
+					mkdir(t, filepath.Join(v.root, rootGone))
+					if err := v.e.Sync(context.Background()); err != nil || len(v.asides()) != 0 {
+						t.Fatalf("%v, recorded %v", err, v.asides())
+					}
+					return
+				}
+				os.RemoveAll(v.path(rel))
+				rename(t, synced, v.path(rel))
+				v.sync()
+				if v.read("a/deep/b.txt") != "edited" || v.exists(ar) || len(v.asides()) != 0 || v.remote("a/deep/b.txt") != "edited" {
+					t.Fatalf("on disk %v, recorded %v", contents(t, v.root), v.asides())
+				}
+			})
+		}
+	}
+}
+
+// A copy that is in the folder put in the place of the synced one, as after a move to a new disk,
+// has its name back too.
+func TestPassFindsAnAsideInACopiedFolder(t *testing.T) {
+	v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+	v.write("a/b.txt", "edited")
+	ar := v.crashAside("a/b.txt")
+	copyTree(t, v.path(""), v.root+"-copy")
+	os.RemoveAll(v.path(""))
+	rename(t, v.root+"-copy", v.path(""))
+	v.e.Sync(context.Background())
+	if v.read("a/b.txt") != "edited" || v.exists(ar) || len(v.asides()) != 0 {
+		t.Fatalf("on disk %v, recorded %v", contents(t, v.root), v.asides())
+	}
+}
+
 // Every way a workspace ends keeps the record too while the disk is away. A person who knows
 // that it is not coming back says so with a folder, which ends the wait and goes.
 func TestAsideOnADiskThatIsGone(t *testing.T) {
