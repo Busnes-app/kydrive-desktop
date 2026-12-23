@@ -497,7 +497,7 @@ func TestFolderRecordGoesWithTheWorkspace(t *testing.T) {
 	if v.e.DB.Get(folderKey(v.ws)) == "" {
 		t.Fatal("not recorded")
 	}
-	if err := v.e.DB.Ask(v.ws, "q", "", "", []string{"x"}); err != nil {
+	if err := v.e.DB.Ask(v.ws, "q", "", "", map[string]string{"x": ""}); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.e.Choose(context.Background(), nil); err != nil {
@@ -1190,6 +1190,9 @@ func TestConfirmedFolderWithAnItemNotAssessed(t *testing.T) {
 								t.Fatalf("%d held, asked %+v", held(v), v.question())
 							}
 						}
+						if v.told("changed after you were asked") != 0 {
+							t.Fatal("it is said to have been in the question")
+						}
 						known()
 						if same {
 							v.write(c.file, fewFiles[c.file])
@@ -1256,6 +1259,43 @@ func (v *env) notAssessed(rel, why string) func() {
 				v.t.Fatal(err)
 			}
 		}
+	}
+}
+
+// An open question is asked anew when it is about other items, as many or not, or another folder,
+// and not because another file is being written.
+func TestQuestionIsAskedAnewForOthers(t *testing.T) {
+	const warning = "on this computer"
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"2.txt": "2"})
+	v.sync()
+	first, warned := v.question().ID, v.told(warning)
+	v.e.Settle = time.Hour
+	v.write("a/2.txt", "being written")
+	v.sync()
+	if v.question().ID != first || v.told(warning) != warned || warned != 1 {
+		t.Fatalf("asked %+v after %q, told %d times", v.question(), first, v.told(warning))
+	}
+	v.e.Settle = 0
+	v.write("a/1.txt", "1")
+	v.sync()
+	if v.question().ID == first || held(v) != 1 || v.told(warning) != warned+1 {
+		t.Fatalf("%d held, asked %+v after %q", held(v), v.question(), first)
+	}
+
+	v = setup(t, fewFiles) // the synced folder is not known, so nothing says that it was replaced
+	if err := v.e.DB.Set(folderKey(v.ws), ""); err != nil {
+		t.Fatal(err)
+	}
+	v.copyOf(v.root+"-copy", "d.txt")
+	os.Remove(v.path("d.txt"))
+	v.sync()
+	first = v.question().ID
+	rename(t, v.path(""), v.root+"-disk")
+	rename(t, v.root+"-copy", v.path(""))
+	v.sync()
+	if q := v.question(); held(v) != 1 || q.ID == first {
+		t.Fatalf("%d held, asked %+v after %q", held(v), q, first)
 	}
 }
 
@@ -1585,6 +1625,23 @@ func TestFolderReplacedWhileChangesAreSent(t *testing.T) {
 	}
 }
 
+// In a folder that was not replaced, what is in a file as it is sent goes, as always.
+func TestFileChangesRightBeforeItIsSent(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.write("a/1.txt", "edited")
+	v.write("a/2.txt", "edited")
+	sent := false
+	v.front(func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet && !sent { // a/1.txt goes first
+			sent = true
+			v.write("a/2.txt", "edited again")
+		}
+		return false
+	})
+	v.sync()
+	v.server("one pass", with(fewFiles, "a/1.txt", "edited", "a/2.txt", "edited again"))
+}
+
 // A folder made meanwhile can get the number of the one it replaced: when it was made tells.
 func TestFolderWithAReusedIDIsNotTheOneSeen(t *testing.T) {
 	v := setup(t, fewFiles)
@@ -1688,6 +1745,29 @@ func TestRefusalWhileDownloadsFail(t *testing.T) {
 	}
 	if v.read("a/1.txt") != "1" {
 		t.Fatal("not restored")
+	}
+}
+
+// What a refusal could not bring back is still missing, so the user is asked again.
+func TestRefusalThatRestoresNothingAsksAgain(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"2.txt": "2"})
+	v.sync()
+	if err := v.answer(false); err != nil {
+		t.Fatal(err)
+	}
+	v.front(func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/download") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		}
+		return false
+	})
+	for range 3 {
+		v.sync()
+		if v.server("refused", fewFiles); held(v) != 1 || v.question().Refused {
+			t.Fatalf("%d held, asked %+v", held(v), v.question())
+		}
 	}
 }
 
@@ -1960,4 +2040,224 @@ func TestManyDeletedFilesInAFolderMadeAgainByAPull(t *testing.T) {
 	if held(v) != 30 {
 		t.Fatalf("%d held, want 30", held(v))
 	}
+}
+
+// An answer is for a changed file as it was when the user was asked: one that changes again
+// before it is sent stays here, all else goes, and it is asked about anew.
+func TestConfirmationIsForWhatAFileWasThen(t *testing.T) {
+	old := func(v *env, rel string, ago time.Duration) {
+		v.t.Helper()
+		at := time.Now().Add(-ago)
+		if err := os.Chtimes(v.path(rel), at, at); err != nil {
+			v.t.Fatal(err)
+		}
+	}
+	// a/1.txt, a/2.txt and b.txt are changed and d.txt missing in another workspace folder.
+	asked := func(t *testing.T) *env {
+		v := setup(t, fewFiles)
+		v.swapped("", with(fewFiles, "a/1.txt", "older 1", "a/2.txt", "older 2", "b.txt", "older b", "d.txt", "-"))
+		for _, p := range []string{"a/1.txt", "a/2.txt", "b.txt"} {
+			old(v, p, time.Hour)
+		}
+		v.sync()
+		if v.server("asked", fewFiles); held(v) != 4 {
+			t.Fatalf("%d held, want 4", held(v))
+		}
+		return v
+	}
+	yes := func(v *env) {
+		v.t.Helper()
+		if err := v.answer(true); err != nil {
+			v.t.Fatal(err)
+		}
+	}
+	rest := with(fewFiles, "a/2.txt", "older 2", "b.txt", "older b", "d.txt", "-")
+	done := func(v *env, want map[string]string) {
+		v.t.Helper()
+		if v.server("all confirmed", want); held(v) != 0 || v.question().ID != "" {
+			v.t.Fatalf("%d held, asked %+v", held(v), v.question())
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(v *env)
+		want   string
+	}{
+		{"before the answer", func(v *env) { v.write("a/1.txt", "newer"); v.sync(); yes(v) }, "newer"},
+		{"after the answer", func(v *env) { yes(v); v.write("a/1.txt", "newer") }, "newer"},
+		{"same size", func(v *env) { yes(v); v.write("a/1.txt", "OLDER 1") }, "OLDER 1"},
+		{"same time", func(v *env) {
+			yes(v)
+			fi, err := os.Lstat(v.path("a/1.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			v.write("a/1.txt", "newer")
+			if err := os.Chtimes(v.path("a/1.txt"), fi.ModTime(), fi.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		}, "newer"},
+		{"same size and time", func(v *env) {
+			yes(v)
+			fi, err := os.Lstat(v.path("a/1.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			v.write("a/new", "OLDER 1")
+			rename(t, v.path("a/new"), v.path("a/1.txt"))
+			if err := os.Chtimes(v.path("a/1.txt"), fi.ModTime(), fi.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		}, "OLDER 1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := asked(t)
+			first := v.question().ID
+			c.change(v)
+			v.e.Unsettled = false
+			v.sync()
+			if v.server("confirmed", rest); !v.e.Unsettled {
+				t.Fatal("no new pass comes soon to ask")
+			}
+			v.sync()
+			if v.server("asked anew", rest); held(v) != 1 || v.question().Allowed || v.question().ID == first {
+				t.Fatalf("%d held, asked %+v after %q", held(v), v.question(), first)
+			}
+			yes(v)
+			v.sync()
+			done(v, with(rest, "a/1.txt", c.want))
+		})
+	}
+	t.Run("twice", func(t *testing.T) {
+		v := asked(t)
+		seen := map[string]bool{}
+		for _, data := range []string{"newer", "newer still"} {
+			seen[v.question().ID] = true
+			yes(v)
+			v.write("a/1.txt", data)
+			v.sync()
+			v.sync()
+			if v.server("asked anew", rest); held(v) != 1 || seen[v.question().ID] {
+				t.Fatalf("%d held, asked %+v after %v", held(v), v.question(), seen)
+			}
+		}
+	})
+	t.Run("only looked at", func(t *testing.T) {
+		v := asked(t)
+		if err := errors.Join(os.Chmod(v.path("a/1.txt"), 0o600), os.Chmod(v.path("a/1.txt"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		yes(v)
+		v.sync()
+		done(v, with(rest, "a/1.txt", "older 1"))
+	})
+	t.Run("gone since", func(t *testing.T) { // the answer was to use it, not to delete it
+		v := asked(t)
+		yes(v)
+		os.Remove(v.path("a/1.txt"))
+		v.sync()
+		if v.remote("a/1.txt") != "1" || held(v) == 0 || v.question().Allowed {
+			t.Fatalf("%d held, asked %+v, the server has %v", held(v), v.question(), v.r.Paths(t, v.ws))
+		}
+	})
+	t.Run("missing then, back changed", func(t *testing.T) {
+		v := asked(t)
+		yes(v)
+		v.write("d.txt", "another")
+		v.sync()
+		left := with(rest, "a/1.txt", "older 1", "d.txt", fewFiles["d.txt"])
+		v.sync()
+		if v.server("back", left); held(v) != 1 || v.question().Allowed {
+			t.Fatalf("%d held, asked %+v", held(v), v.question())
+		}
+	})
+	t.Run("while others are sent", func(t *testing.T) {
+		v := asked(t)
+		yes(v)
+		sent := false
+		v.front(func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodGet && !sent { // a/1.txt goes first
+				sent = true
+				v.write("a/2.txt", "newer")
+			}
+			return false
+		})
+		v.sync()
+		left := with(rest, "a/1.txt", "older 1", "a/2.txt", fewFiles["a/2.txt"])
+		if v.server("changed right before it was sent", left); !v.question().Allowed || !v.e.Unsettled {
+			t.Fatalf("asked %+v, unsettled %v", v.question(), v.e.Unsettled)
+		}
+		v.sync()
+		v.sync()
+		if v.server("asked anew", left); held(v) != 1 || v.question().Allowed {
+			t.Fatalf("%d held, asked %+v", held(v), v.question())
+		}
+	})
+	t.Run("not sent at first", func(t *testing.T) { // the answer stays, for what it was
+		for _, change := range []bool{false, true} {
+			v := asked(t)
+			yes(v)
+			refuse := true
+			v.front(func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodGet || !refuse {
+					return false
+				}
+				refuse = false // a/1.txt goes first
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				return true
+			})
+			v.sync()
+			if v.server("not sent", rest); !v.question().Allowed {
+				t.Fatalf("asked %+v", v.question())
+			}
+			if !change {
+				v.sync()
+				done(v, with(rest, "a/1.txt", "older 1"))
+				continue
+			}
+			v.write("a/1.txt", "newer")
+			v.sync()
+			v.sync()
+			if v.server("changed after it", rest); held(v) != 1 || v.question().Allowed {
+				t.Fatalf("%d held, asked %+v", held(v), v.question())
+			}
+		}
+	})
+	t.Run("changing all the time", func(t *testing.T) {
+		v := asked(t)
+		v.e.Settle = time.Minute
+		first, warned := v.question(), v.told("missing or changed")
+		save := func(i int) { // now being written, now a little older
+			v.write("a/1.txt", fmt.Sprintf("save %d", i))
+			old(v, "a/1.txt", time.Duration(i%2*2)*time.Minute)
+			v.sync()
+		}
+		for i := range 6 {
+			save(i)
+			if q := v.question(); q != first || held(v) != 4 {
+				t.Fatalf("save %d: %d held, asked %+v after %+v", i, held(v), q, first)
+			}
+		}
+		yes(v)
+		v.write("a/new.txt", "new")
+		old(v, "a/new.txt", time.Hour)
+		left := with(rest, "a/new.txt", "new")
+		for i := range 6 {
+			save(i)
+			v.server("the rest is sent", left)
+			if held(v) != 0 || v.told("missing or changed") != warned || v.told("a/1.txt in") != 1 {
+				t.Fatalf("save %d: %d held, asked %+v, told %d times it changed and %d times to wait", i, held(v), v.question(), v.told("missing or changed"), v.told("a/1.txt in"))
+			}
+		}
+		old(v, "a/1.txt", time.Hour)
+		v.sync()
+		v.sync()
+		if v.server("left alone", left); held(v) != 1 || v.question().Allowed {
+			t.Fatalf("%d held, asked %+v", held(v), v.question())
+		}
+		yes(v)
+		v.sync()
+		done(v, with(left, "a/1.txt", "save 5"))
+	})
 }

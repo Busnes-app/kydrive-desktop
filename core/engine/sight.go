@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,7 +33,17 @@ type sight struct {
 	replaced map[string]string // by path ("" is the workspace folder): the ID of a folder that is not the synced one
 	waiting  map[string]bool   // those of them the user has not accepted: nothing in them is sent
 	differs  map[string]Item   // by ID: what is missing from those, or changed in them
-	unsure   map[string]bool   // by path: the items in replaced folders not known yet to be the same or not, and every folder above them
+	unsure   map[string]bool   // by path: the items in replaced folders not known yet to be the same or not, or not sent, and every folder above them
+	prints   map[string]string // by ID: the fingerprint of what is changed, not missing, in them
+	written  []Item            // still being written in them
+	again    []string          // by ID: changed since the user was asked about it, to be asked about anew
+	restless []string          // by path: the same, but it keeps changing
+}
+
+// fingerprint tells whether a file is still what it was when the user was asked about it. Not
+// by its ctime: looking at the file, as one does before answering, can set that.
+func fingerprint(fi fs.FileInfo, inode uint64) string {
+	return fmt.Sprintf("%d-%d-%d", fi.Size(), fi.ModTime().UnixNano(), inode)
 }
 
 type folderList struct {
@@ -231,10 +242,12 @@ func otherFolder(it Item, id uint64, born int64) bool {
 // it, with the same content, is a copy of it (a folder copied back, a new disk) and is the
 // synced one from here on. In any other, nothing is sent until the user has accepted it
 // (Asked): what is in it may be older than what the server has, or no part of it. What differs
-// that the question did not name is asked about anew, with the folder. held is what waits for
-// something else than the user, by path.
+// that the question did not name is asked about anew, with the folder. One it did name that
+// changed since is held back alone, until all else is sent and it is left alone for a while:
+// then it is asked about too. held is what waits for something else than the user, by path.
 func (s *sight) settle(entries []entry, held map[string]string) error {
 	s.replaced, s.waiting, s.differs, s.unsure = map[string]string{}, map[string]bool{}, map[string]Item{}, map[string]bool{}
+	s.prints = map[string]string{}
 	if s.root != "" && s.id != "" && s.id != s.root {
 		s.replaced[""] = s.root
 	}
@@ -270,6 +283,9 @@ func (s *sight) settle(entries []entry, held map[string]string) error {
 			if same {
 				continue
 			}
+			if !n.dir() {
+				s.prints[it.ID] = fingerprint(n.fi, n.inode)
+			}
 		}
 		for d := it.Path; d != ""; {
 			d = above(d)
@@ -280,11 +296,10 @@ func (s *sight) settle(entries []entry, held map[string]string) error {
 			s.differs[it.ID] = it
 			continue
 		}
-		s.e.Unsettled = s.e.Unsettled || written // asked about when it is done
-		s.unsure[""] = true
-		for p := it.Path; p != ""; p = above(p) {
-			s.unsure[p] = true
+		if written { // asked about when it is done
+			s.e.Unsettled, s.written = true, append(s.written, it)
 		}
+		s.unsettle(it.Path)
 	}
 	for rel := range whole {
 		if err := s.adopt(rel); err != nil {
@@ -296,17 +311,35 @@ func (s *sight) settle(entries []entry, held map[string]string) error {
 			s.waiting[rel] = true
 		}
 	}
-	if s.w.Asked.Allowed && len(s.differs) > 0 {
-		covered, err := s.e.DB.AskedItems(s.w.ID)
+	if s.w.Asked.Allowed && len(s.differs)+len(s.written) > 0 {
+		asked, err := s.e.DB.AskedItems(s.w.ID)
 		if err != nil {
 			return err
 		}
 		for id, it := range s.differs {
-			for d := it.Path; d != "" && !covered[id]; {
+			_, covered := asked[id]
+			for d := it.Path; d != "" && !covered; {
 				d = above(d)
 				if _, ok := s.replaced[d]; ok {
 					s.waiting[d] = true
 				}
+			}
+		}
+		for id, it := range s.differs {
+			if s.prints[id] == "" || s.prints[id] == asked[id] || s.waits(it.Path) {
+				continue
+			}
+			s.unsettle(it.Path)
+			s.e.Unsettled = true
+			if unsettled(at[it.Path].fi.ModTime(), restlessFor*s.e.Settle) {
+				s.restless = append(s.restless, it.Path)
+			} else {
+				s.again = append(s.again, id)
+			}
+		}
+		for _, it := range s.written {
+			if _, ok := asked[it.ID]; ok {
+				s.restless = append(s.restless, it.Path)
 			}
 		}
 	}
@@ -316,6 +349,46 @@ func (s *sight) settle(entries []entry, held map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// restlessFor is how many times Engine.Settle a file that changed after the user was asked about
+// it must be left alone before they are asked again: a program that saves every few seconds
+// would otherwise bring the question back each time.
+const restlessFor = 10
+
+const restlessWhy = "waiting: it changed after you were asked about its folder. You are asked again once nothing has changed it for a while; until then it is not sent"
+
+// unsettle keeps the replaced folders the item at p is in from being taken for the synced ones.
+func (s *sight) unsettle(p string) {
+	s.unsure[""] = true
+	for ; p != ""; p = above(p) {
+		s.unsure[p] = true
+	}
+}
+
+// stillAsked reports whether the open question is about items, what is missing or changed now.
+// That one of them changed again, or is being written, makes no new question: the answer will
+// not cover it (settle).
+func (s *sight) stillAsked(items []Item) (bool, error) {
+	if s.w.Asked.ID == "" || s.w.Asked.Allowed || s.w.Asked.Root != s.root {
+		return false, nil
+	}
+	asked, err := s.e.DB.AskedItems(s.w.ID)
+	if err != nil {
+		return false, err
+	}
+	items = slices.Clip(items)
+	for _, it := range s.written {
+		if _, ok := asked[it.ID]; ok {
+			items = append(items, it)
+		}
+	}
+	for _, it := range items {
+		if _, ok := asked[it.ID]; !ok {
+			return false, nil
+		}
+	}
+	return len(items) == len(asked) && s.w.Deletes == len(asked) && s.asking(items) == s.w.Asked.Folders, nil
 }
 
 // inReplaced reports whether the item at p is in a replaced folder; that folder itself is not.

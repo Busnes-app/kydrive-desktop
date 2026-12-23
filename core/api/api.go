@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -88,6 +89,8 @@ type Error struct {
 	Code   string `json:"error"`
 	Kind   string `json:"code"` // names a refusal whose text is for people
 	Wipe   bool   `json:"wipe"`
+	// RetryAfter is the wait in seconds the answer names, or 0.
+	RetryAfter int `json:"-"`
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("server answered %d: %s", e.Status, e.Code) }
@@ -199,6 +202,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, he
 		e := &Error{}
 		json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(e)
 		e.Status = res.StatusCode
+		e.RetryAfter, _ = strconv.Atoi(res.Header.Get("Retry-After"))
 		return nil, e
 	}
 	return res, nil
@@ -373,8 +377,45 @@ func (c *Client) Upload(ctx context.Context, workspace string, u Upload, r io.Re
 		}
 		off = s.Received
 	}
-	var f File
-	return f, c.call(ctx, "POST", path+"/complete", nil, &f)
+	return c.complete(ctx, path)
+}
+
+// completeTries bounds complete, which holds up the pass while it waits; second is for tests.
+const completeTries = 5
+
+var second = time.Second
+
+// savedNothing are the texts of KyDrive's own 503 to a completion: it saved nothing and still
+// holds the bytes. Two of them come without a code. Whoever answers for it (a proxy in front)
+// does not know that, whatever its page or its Retry-After says.
+var savedNothing = []string{
+	"KyDrive is temporarily unavailable; try again",
+	"Server busy completing uploads; retry",
+	"Storage grant is being refreshed; try again shortly",
+}
+
+// complete saves a fully sent upload. After KyDrive's own 503 (savedNothing) only this step is
+// sent again, after the wait it names. After the last such answer it cancels session, which the
+// next upload would not use. After any other failure it leaves session alone: the file may be
+// saved, or still being saved.
+func (c *Client) complete(ctx context.Context, session string) (File, error) {
+	for try := 1; ; try++ {
+		var f File
+		err := c.call(ctx, "POST", session+"/complete", nil, &f)
+		var e *Error
+		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.RetryAfter <= 0 || !slices.Contains(savedNothing, e.Code) {
+			return f, err
+		}
+		if try == completeTries {
+			c.call(ctx, "DELETE", session, nil, nil) // if this fails, the session expires on the server
+			return f, err
+		}
+		select {
+		case <-ctx.Done():
+			return f, err
+		case <-time.After(time.Duration(min(e.RetryAfter, 30)) * second):
+		}
+	}
 }
 
 func (c *Client) AddFolder(ctx context.Context, workspace, parent, name string) (Folder, error) {

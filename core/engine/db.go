@@ -45,7 +45,7 @@ type Workspace struct {
 
 // Asked is the question of the large-delete guard: which items are missing, or changed in a
 // folder that was replaced, and in which folders. A confirmation is for exactly those items
-// (DB.AskedItems) in exactly those folders.
+// (DB.AskedItems), as they were then, in exactly those folders.
 type Asked struct {
 	ID      string // made from the items and the folders; "" is no question
 	Root    string // the workspace folder's ID (folderID), "" where it has none, or AskedGone
@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, k
  revision INTEGER NOT NULL, digest TEXT NOT NULL, size INTEGER NOT NULL, mtime TEXT NOT NULL, path TEXT NOT NULL,
  local_size INTEGER NOT NULL, local_mtime INTEGER NOT NULL, local_inode INTEGER NOT NULL, local_ctime INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, head_back INTEGER NOT NULL DEFAULT 0, UNIQUE(workspace, path));
 CREATE TABLE IF NOT EXISTS questions(workspace TEXT PRIMARY KEY, question TEXT NOT NULL, root TEXT NOT NULL, folders TEXT NOT NULL DEFAULT '', answer INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS question_items(workspace TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(workspace,item)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS question_items(workspace TEXT NOT NULL, item TEXT NOT NULL, print TEXT NOT NULL DEFAULT '', PRIMARY KEY(workspace,item)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS items_parent ON items(workspace, parent);
 CREATE TABLE IF NOT EXISTS issues(id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS retries(id TEXT NOT NULL, workspace TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY(workspace,id));
@@ -227,10 +227,11 @@ func (d *DB) PutWorkspace(w Workspace) error {
 // The answers in questions; 0 is none yet.
 const answerYes, answerNo = 1, 2
 
-// Ask records that items, missing from the folder root or changed in the replaced folders,
-// wait for the user's answer to question id. A confirmation given before is over. allow_deletes is an older
-// release's confirmation, which was for any delete: it stays 0, so that one asks again.
-func (d *DB) Ask(workspace, id, root, folders string, items []string) error {
+// Ask records that items, by ID, wait for the user's answer to question id: "" for one missing
+// from the folder root, else what a changed one in the replaced folders was then (fingerprint).
+// A confirmation given before is over. allow_deletes is an older release's confirmation, which
+// was for any delete: it stays 0, so that one asks again.
+func (d *DB) Ask(workspace, id, root, folders string, items map[string]string) error {
 	tx, err := d.db.Begin()
 	if err != nil {
 		return err
@@ -242,8 +243,8 @@ func (d *DB) Ask(workspace, id, root, folders string, items []string) error {
 	if _, err := tx.Exec(`DELETE FROM question_items WHERE workspace=?`, workspace); err != nil {
 		return err
 	}
-	for _, it := range items {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO question_items(workspace,item) VALUES(?,?)`, workspace, it); err != nil {
+	for it, print := range items {
+		if _, err := tx.Exec(`INSERT INTO question_items(workspace,item,print) VALUES(?,?,?)`, workspace, it, print); err != nil {
 			return err
 		}
 	}
@@ -285,20 +286,30 @@ func (d *DB) EndAsked(workspace string) error {
 	return nil
 }
 
-// AskedItems are the IDs of the items in workspace's question.
-func (d *DB) AskedItems(workspace string) (map[string]bool, error) {
-	rows, err := d.db.Query(`SELECT item FROM question_items WHERE workspace=?`, workspace)
+// Unask takes items out of workspace's question, and so out of the answer to it.
+func (d *DB) Unask(workspace string, items []string) error {
+	for _, it := range items {
+		if _, err := d.db.Exec(`DELETE FROM question_items WHERE workspace=? AND item=?`, workspace, it); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AskedItems are the items in workspace's question, as given to Ask.
+func (d *DB) AskedItems(workspace string) (map[string]string, error) {
+	rows, err := d.db.Query(`SELECT item,print FROM question_items WHERE workspace=?`, workspace)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]bool{}
+	out := map[string]string{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, print string
+		if err := rows.Scan(&id, &print); err != nil {
 			return nil, err
 		}
-		out[id] = true
+		out[id] = print
 	}
 	return out, rows.Err()
 }
