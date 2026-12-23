@@ -86,6 +86,7 @@ type Token struct {
 type Error struct {
 	Status int
 	Code   string `json:"error"`
+	Kind   string `json:"code"` // names a refusal whose text is for people
 	Wipe   bool   `json:"wipe"`
 }
 
@@ -111,6 +112,13 @@ func (e *Error) WorkspaceDenied() bool { return e.Status == 403 && e.Code == wor
 // Revoked reports that this device was revoked; Wipe then says whether to remove its files.
 func (e *Error) Revoked() bool { return e.Status == 401 && e.Code == "device_revoked" }
 
+// OrgNotActive reports KyDrive's own answer that the account's organization is suspended or the
+// app is turned off for it. It ends nothing: the link works again when the organization does.
+func OrgNotActive(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == 403 && e.Kind == "org_not_active"
+}
+
 // Status is err's HTTP status, or 0 when err is not a server answer.
 func Status(err error) int {
 	var e *Error
@@ -126,6 +134,27 @@ type Client struct {
 	Key   *SigningKey // signs every request Token makes; nil for a device linked before signing
 	HTTP  *http.Client
 	Pins  *Pins // the session's TLS pin; nil sends over system trust alone (linking)
+}
+
+// Fresh is c on connections of its own, with the same credential and pin.
+func (c *Client) Fresh() *Client {
+	f := *c
+	if c.Pins != nil {
+		f.Pins = &Pins{Store: c.Pins.Store, Now: c.Pins.Now}
+	}
+	base := http.Client{}
+	if c.HTTP != nil {
+		base = *c.HTTP
+	}
+	tr, ok := base.Transport.(*http.Transport)
+	if base.Transport == nil {
+		tr, ok = http.DefaultTransport.(*http.Transport)
+	}
+	if ok {
+		base.Transport = tr.Clone()
+	}
+	f.HTTP = &base
+	return &f
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body io.Reader, header http.Header) (*http.Response, error) {

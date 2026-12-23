@@ -307,7 +307,7 @@ func (e *Engine) itemErr(w Workspace, rel string, err error) error {
 		e.Memory.clear(key)
 		return nil
 	}
-	if api.Status(err) == 401 || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
+	if api.Status(err) == 401 || api.OrgNotActive(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
 		return err
 	}
 	if errors.Is(err, errSwapped) {
@@ -712,7 +712,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			if err := e.DB.PutItem(it); err != nil {
 				return err
 			}
-		case s == 0 || s == 401:
+		case s == 0 || s == 401 || api.OrgNotActive(err):
 			return err
 		default:
 			e.warn("%s refused to delete %s: %v", brand.Name, it.Path, err)

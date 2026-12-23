@@ -240,6 +240,9 @@ func (e *Engine) snapshot(ctx context.Context, w Workspace) error {
 	if err := os.MkdirAll(e.dir(w), 0o755); err != nil {
 		return err
 	}
+	if err := e.firstFolder(w); err != nil {
+		return err
+	}
 	retries, err := e.DB.Retries(w.ID)
 	if err != nil {
 		return err
@@ -854,8 +857,12 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
+	ae := (*api.Error)(nil)
+	if errors.As(err, &ae) && ae.Revoked() || api.OrgNotActive(err) {
+		return err // about the account, not this file: the pass ends, and a later one downloads it
+	}
 	// Only KyDrive's own answer (a JSON error) means gone; the feed says so next.
-	if ae := (*api.Error)(nil); errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) && ae.Code != "" {
+	if ae != nil && (ae.Status == 403 || ae.Status == 404) && ae.Code != "" {
 		return e.DB.DropRetry(w.ID, f.ID)
 	}
 	if ctx.Err() != nil {

@@ -53,11 +53,14 @@ type daemon struct {
 	token,
 	state, // unlinked, idle, syncing, revoked, signed_out or error
 	lastErr string
-	lastSync int64
-	linking  *pending
-	kick     chan bool // true asks for a local scan as well
+	// filesWait says what a file removal waits for (engine.WipeWaits); "" is nothing.
+	filesWait  string
+	orgStopped bool // the account's organization is not active: asked again at retryAt
+	lastSync   int64
+	linking    *pending
+	kick       chan bool // true asks for a local scan as well
 	// While signed_out, the keyring is read again and the server retried at retryAt, each
-	// failure doubling backoff.
+	// failure doubling backoff. While orgStopped the server is asked at retryAt.
 	retryAt    time.Time
 	backoff    time.Duration
 	passCancel context.CancelFunc // registered atomically before a pass releases mu
@@ -242,6 +245,16 @@ func netPrint() string {
 	return strings.Join(s, ",")
 }
 
+// setFilesWait keeps for Status what err says a file removal waits for, if it does.
+func (d *daemon) setFilesWait(err error) {
+	var away *engine.WipeWaits
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.filesWait = ""; errors.As(err, &away) {
+		d.filesWait = away.Error()
+	}
+}
+
 // lockWork cancels the current pass and reserves the next engine operation for a control.
 // Queued passes yield until every waiting control has acquired the work lock.
 func (d *daemon) lockWork() func() {
@@ -273,7 +286,9 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 	e := d.engine()
 	e.Context = ctx
 	// A wipe the server asked for continues even after the credential is gone.
-	if err := e.ResumeWipe(); err != nil {
+	err := e.ResumeWipe()
+	d.setFilesWait(err)
+	if err != nil {
 		log.Print("wipe unfinished; see account status")
 	}
 	// So does an unlink that keeps files, until every file is back under its name.
@@ -282,7 +297,8 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 	}
 	retried := d.retry()
 	d.mu.Lock()
-	if d.token == "" || d.db.Get("paused") != "" || d.state == "revoked" || d.state == "signed_out" {
+	waits := d.orgStopped && time.Now().Before(d.retryAt)
+	if d.token == "" || d.db.Get("paused") != "" || d.state == "revoked" || d.state == "signed_out" || waits {
 		d.mu.Unlock()
 		return
 	}
@@ -291,7 +307,6 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 
 	e = d.engine() // retry may have recovered a credential from the keyring
 	e.Context = ctx
-	var err error
 	if local {
 		err = e.Sync(ctx)
 	} else {
@@ -304,11 +319,20 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 	if err == nil {
 		err = d.migrateCredential()
 	}
+	d.setFilesWait(err)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.orgStopped = errors.Is(err, engine.ErrOrgNotActive)
 	switch {
+	case d.orgStopped:
+		d.state, d.lastErr = "error", err.Error()
+		d.backoff = min(max(2*d.backoff, pollEvery), 30*time.Minute)
+		d.retryAt = time.Now().Add(d.backoff)
 	case errors.Is(err, engine.ErrRevoked):
 		d.state, d.lastErr = "revoked", err.Error()
+		if d.filesWait != "" { // which Status shows while it lasts
+			d.lastErr = engine.ErrRevoked.Error()
+		}
 		if err := d.retireRevokedCredential(); err != nil {
 			d.lastErr = errCredentialUnread.Error()
 		}

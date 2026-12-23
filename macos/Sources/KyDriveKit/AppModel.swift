@@ -56,6 +56,11 @@ public final class AppModel: ObservableObject {
         return e.isEmpty ? nil : e
     }
 
+    /// What a file removal waits for, shown with its own button in place of the error.
+    var filesWait: String? {
+        status.filesWait == true && shownError == status.error ? status.error : nil
+    }
+
     func refresh() async {
         guard !refreshing else { return }
         refreshing = true
@@ -175,6 +180,8 @@ public final class AppModel: ObservableObject {
     func confirmDeletes(workspace: String, question: String, allow: Bool) async {
         await act("ConfirmDeletes", ["Workspace": workspace, "Question": question, "Allow": allow])
     }
+    /// Ends the wait of a file removal for a folder that is not there: its files stay.
+    func keepFiles() async { await act("KeepFiles", [:]) }
     func choose(_ ids: [String]) async {
         await act("Choose", ["IDs": ids])
         if actionError.isEmpty { await loadWorkspaces() }

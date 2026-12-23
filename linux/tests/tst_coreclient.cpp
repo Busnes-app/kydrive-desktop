@@ -119,6 +119,15 @@ private slots:
             }
     }
 
+    void keepFilesIsSent()
+    {
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("sync.sock")));
+        CoreClient client(dir.filePath(QStringLiteral("sync.sock")), QString());
+        client.keepFiles();
+        QTRY_COMPARE(core.methods.count(QStringLiteral("Core.KeepFiles")), 1);
+    }
+
     void refreshFillsStatusAndConflicts()
     {
         QTemporaryDir dir;

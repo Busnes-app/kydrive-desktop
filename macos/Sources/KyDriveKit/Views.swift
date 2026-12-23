@@ -38,7 +38,11 @@ public struct MenuContent: View {
                     Text("Link this computer").font(KyType.title)
                 }
             }
-            if let error = model.shownError { ErrorBanner(text: error, fill: true) }
+            if let waits = model.filesWait {
+                Banner(danger: false, verbatim: waits, fill: true) {
+                    Button("Keep the files") { Task { await model.keepFiles() } }.buttonStyle(KyButtonStyle())
+                }
+            } else if let error = model.shownError { ErrorBanner(text: error, fill: true) }
             if model.signedOut { signInForm }
             if addingAccount { linkForm } else if model.status.linked { linked } else if !model.signedOut { linkForm }
             Toggle("Start at login", isOn: Binding(get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))

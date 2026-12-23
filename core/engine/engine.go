@@ -22,6 +22,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,9 @@ import (
 var (
 	ErrRevoked   = errors.New("this computer's link was revoked")
 	ErrSignedOut = errors.New(brand.Name + " no longer accepts this computer's credentials")
+	// ErrOrgNotActive ends nothing: every file and the link stay, and syncing goes on by itself.
+	ErrOrgNotActive    = errors.New(brand.Name + " is not active for your organization. Your files stay on this computer, and syncing goes on by itself when it is active again")
+	ErrWipeUnconfirmed = errors.New("the server said that this computer's synced files are to be removed, but did not confirm it. Syncing has stopped, every file stays, and " + brand.Name + " asks again")
 )
 
 // Unsynced is the folder under the root that keeps edits the server never received.
@@ -477,6 +481,44 @@ func (e *Engine) edits(w Workspace, each func(rel string) error) error {
 	return e.canceled()
 }
 
+// firstFolder records which folder w is synced in while nothing is yet, so a wipe knows it before
+// the first pass has ended. Once there are records, a pass must have seen them all (sight.record).
+func (e *Engine) firstFolder(w Workspace) error {
+	if e.DB.Get(folderKey(w.ID)) != "" {
+		return nil
+	}
+	items, err := e.DB.Items(w.ID)
+	if err != nil || len(items) > 0 {
+		return err
+	}
+	id, err := idAt(e.dir(w))
+	if err != nil {
+		return err
+	}
+	return e.DB.Set(folderKey(w.ID), id)
+}
+
+// recordFolders records which folder holds a reader's synced files, as a push does.
+func (e *Engine) recordFolders(w Workspace, held map[string]string) error {
+	root, err := idAt(e.dir(w))
+	if err != nil {
+		return nil // gone, or cannot be read: a later pass records it
+	}
+	entries, err := e.scan(w)
+	if err != nil {
+		return err
+	}
+	items, err := e.DB.Items(w.ID)
+	if err != nil {
+		return err
+	}
+	see := e.sight(w, root, items, entries)
+	if err := errors.Join(see.settle(entries, held), see.record()); err != nil && !errors.Is(err, errAway) {
+		return err
+	}
+	return nil
+}
+
 // readerEdits lists files added or edited in a reader workspace, once each: they never upload.
 func (e *Engine) readerEdits(w Workspace) error {
 	err := e.edits(w, func(rel string) error {
@@ -490,6 +532,9 @@ func (e *Engine) readerEdits(w Workspace) error {
 		return err
 	}
 	if _, err := e.DB.SetWaiting(w.ID, held); err != nil { // nothing else: a reader has nothing to send
+		return err
+	}
+	if err := e.recordFolders(w, held); err != nil {
 		return err
 	}
 	// A synced copy deleted here comes back with a restore snapshot: kept as a pending
@@ -550,6 +595,9 @@ func (e *Engine) fail(err error) error {
 	if errors.Is(err, api.ErrPinChanged) {
 		return errors.Join(ErrSignedOut, err)
 	}
+	if api.OrgNotActive(err) {
+		return ErrOrgNotActive
+	}
 	var ae *api.Error
 	if !errors.As(err, &ae) || ae.Status != 401 {
 		return err
@@ -558,10 +606,10 @@ func (e *Engine) fail(err error) error {
 		return ErrSignedOut
 	}
 	if ae.Wipe {
-		if err := e.DB.Set(wipeKey, "1"); err != nil {
-			return errors.Join(ErrRevoked, err)
+		if err := e.confirmWipe(); err != nil {
+			return err
 		}
-		if werr := e.ResumeWipe(); werr != nil {
+		if werr := e.StartWipe(); werr != nil {
 			return errors.Join(ErrRevoked, werr)
 		}
 	} else {
@@ -570,8 +618,93 @@ func (e *Engine) fail(err error) error {
 	return ErrRevoked
 }
 
+// confirmWipe asks again, by two routes on new connections, before files are removed: only the
+// server's own answer on both, revoked with a wipe, confirms it. Anything else (no answer, a
+// proxy's page, another verdict) keeps every file, and the next pass asks again.
+func (e *Engine) confirmWipe() error {
+	ctx := e.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, ask := range []func(*api.Client) error{
+		func(c *api.Client) error { _, err := c.DeviceAccount(ctx); return err },
+		func(c *api.Client) error { _, err := c.Workspaces(ctx); return err },
+	} {
+		var ae *api.Error
+		if err := ask(e.API.Fresh()); !errors.As(err, &ae) || !ae.Revoked() || !ae.Wipe {
+			if c := e.canceled(); c != nil {
+				return c
+			}
+			return ErrWipeUnconfirmed
+		}
+	}
+	return nil
+}
+
+// WipeWaits is a wipe that cannot see the folders it is for: they are gone, as when a disk is
+// disconnected, or another folder is in their place (an empty mount point, a copy).
+type WipeWaits struct{ Folders []string }
+
+func (w *WipeWaits) Error() string {
+	return fmt.Sprintf("The synced files in %s are to be removed from this computer, but that is not the folder %s synced, as when a disk is disconnected. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name)
+}
+
+// isSynced reports that the folder of w is the one its files were synced in: a missing one is
+// not, nor is one not recorded or on a disk that gives no ID.
+func (e *Engine) isSynced(w Workspace) bool {
+	id, err := idAt(e.dir(w))
+	return err == nil && id != "" && id == e.DB.Get(folderKey(w.ID))
+}
+
+// hasCopies reports whether a synced copy of w, or one left aside, is still recorded.
+func (e *Engine) hasCopies(w Workspace) (bool, error) {
+	items, err := e.DB.Items(w.ID)
+	if err != nil {
+		return false, err
+	}
+	asides, err := e.DB.Asides(w.ID)
+	return len(asides) > 0 || slices.ContainsFunc(items, func(it Item) bool { return it.Kind == "file" && it.State == "synced" }), err
+}
+
+// findSynced reports whether the synced folder of w is there and, when it is not, whether copies
+// in it are recorded. Right after an upgrade no pass has recorded the folder yet: it is then the
+// one that has every synced item by name (sight.record).
+func (e *Engine) findSynced(w Workspace) (there, copies bool, err error) {
+	if e.DB.Get(folderKey(w.ID)) == "" {
+		if err := e.recordFolders(w, nil); err != nil {
+			return false, false, err
+		}
+	}
+	if e.isSynced(w) {
+		return true, false, nil
+	}
+	copies, err = e.hasCopies(w)
+	return false, copies, err
+}
+
+// WipeCan reports, before anything is removed, the folders a wipe would wait for (WipeWaits).
+func (e *Engine) WipeCan() error {
+	ws, err := e.DB.Bindings()
+	if err != nil {
+		return err
+	}
+	var away []string
+	for _, w := range ws {
+		if _, copies, err := e.findSynced(w); err != nil {
+			return err
+		} else if copies {
+			away = append(away, e.dir(w))
+		}
+	}
+	if len(away) > 0 {
+		return &WipeWaits{away}
+	}
+	return nil
+}
+
 // Wipe evicts every workspace, leaving ones too: unuploaded edits move to Unsynced/, the rest
-// is deleted.
+// is deleted. A folder that is not the synced one is left as it is, and waited for (WipeWaits)
+// while copies in it are recorded.
 func (e *Engine) Wipe() error {
 	if err := e.checkRoot(); err != nil {
 		return err
@@ -581,15 +714,33 @@ func (e *Engine) Wipe() error {
 		return err
 	}
 	var failed error
+	var away []string
 	for _, w := range ws {
 		if err := e.canceled(); err != nil {
 			return err
 		}
+		if there, copies, err := e.findSynced(w); err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		} else if copies {
+			away = append(away, e.dir(w))
+			continue
+		} else if !there {
+			failed = errors.Join(failed, e.forget(w))
+			continue
+		}
 		if err := e.evict(w, "", deleteFacts{Cause: causeWipe, Wipe: e.DB.Get(wipeKey) != ""}); err != nil {
+			if !e.isSynced(w) {
+				away = append(away, e.dir(w)) // its disk went away meanwhile
+				continue
+			}
 			failed = errors.Join(failed, err) // the other workspaces still go
 			continue
 		}
 		failed = errors.Join(failed, e.forget(w))
+	}
+	if len(away) > 0 {
+		failed = errors.Join(failed, &WipeWaits{away})
 	}
 	return failed
 }
@@ -604,7 +755,14 @@ func (e *Engine) StartWipe() error {
 }
 
 // wipeKey marks a wipe the server asked for that has not finished; it survives a restart.
-const wipeKey = "wipe"
+// waitKey is since when it has waited for a folder (WipeWaits), in Unix seconds.
+const (
+	wipeKey = "wipe"
+	waitKey = "wipe_waits"
+)
+
+// waitAtMost is how long a wipe waits for a folder; after that its files stay (KeepFiles).
+const waitAtMost = 365 * 24 * time.Hour
 
 // ResumeWipe finishes a pending wipe. It needs no credentials, so it runs after a revoke.
 func (e *Engine) ResumeWipe() error {
@@ -612,10 +770,59 @@ func (e *Engine) ResumeWipe() error {
 		return nil
 	}
 	if err := e.Wipe(); err != nil {
-		return err
+		var away *WipeWaits
+		if !errors.As(err, &away) {
+			return err
+		}
+		since, _ := strconv.ParseInt(e.DB.Get(waitKey), 10, 64)
+		if since == 0 {
+			e.warn("%v", away)
+			return errors.Join(err, e.DB.Set(waitKey, strconv.FormatInt(time.Now().Unix(), 10)))
+		}
+		if time.Since(time.Unix(since, 0)) < waitAtMost {
+			return err
+		}
+		return e.KeepFiles()
 	}
 	e.warn("This computer's synced files were removed; unuploaded edits are in %s", Unsynced)
-	return e.DB.Set(wipeKey, "")
+	return e.DB.SetConfig(map[string]string{wipeKey: "", waitKey: ""})
+}
+
+// KeepFiles ends a wipe's wait for folders that are not coming back: their files stay where they
+// are, no longer synced, and what this computer knew of them is forgotten. A copy left aside there
+// keeps its record until it has its name back, as in an unlink that keeps files (Release).
+func (e *Engine) KeepFiles() error {
+	if e.DB.Get(wipeKey) == "" {
+		return nil
+	}
+	ws, err := e.DB.Bindings()
+	if err != nil {
+		return err
+	}
+	left, release := 0, ""
+	for _, w := range ws {
+		if e.isSynced(w) {
+			left++ // back meanwhile, or a file in it cannot go yet: the wipe goes on
+			continue
+		}
+		if asides, err := e.DB.Asides(w.ID); err != nil {
+			return err
+		} else if len(asides) > 0 {
+			release = "1"
+			continue
+		}
+		if err := e.forget(w); err != nil {
+			return err
+		}
+		e.warn("The files in %s were not removed and stay where they are; %s has forgotten them", e.dir(w), brand.Name)
+	}
+	if left > 0 {
+		return e.DB.Set(waitKey, "")
+	}
+	if err := e.DB.SetConfig(map[string]string{wipeKey: "", waitKey: "", releaseKey: release}); err != nil {
+		return err
+	}
+	return e.ResumeRelease()
 }
 
 // LostAfter is how long a workspace must stay lost, counted as below, before its synced copies
@@ -932,6 +1139,16 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	if err := e.heldBelow(w, rel); err != nil {
 		return err // the folder stays recorded, or the push would add it to the server again
 	}
+	if f.Cause == causeWipe {
+		// What the walk did not find is gone only from the synced folder. The records go before
+		// the folder does, so a crash in between leaves nothing to wait for.
+		if !e.isSynced(w) {
+			return &WipeWaits{[]string{e.dir(w)}}
+		}
+		if err := e.DB.DropTree(w.ID, rel); err != nil {
+			return err
+		}
+	}
 	for _, d := range slices.Backward(dirs) {
 		if err := e.canceled(); err != nil {
 			return err
@@ -958,6 +1175,9 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, 
 	fi, err := os.Lstat(p)
 	if err != nil {
 		return err
+	}
+	if f.Cause == causeWipe && !e.isSynced(w) {
+		return &WipeWaits{[]string{e.dir(w)}} // its disk went away during the wipe
 	}
 	if e.DB.Get(wipeKey) != "" && (fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || finderAlias(p)) {
 		return fmt.Errorf("%s is a link; restore the folder or remove the link before the wipe can finish", p)
