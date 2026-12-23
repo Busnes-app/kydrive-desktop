@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	crand "crypto/rand"
 	"errors"
 	"fmt"
@@ -131,7 +132,7 @@ type remover struct {
 	waits   *WipeWaits        // of a wipe: the folders it leaves. nil is an evict
 	folders map[string][]Item // of a wipe: the synced folders recorded in each folder
 	been    []beenIn          // each before those in it
-	kept    map[string]bool   // folders that hold something that stays
+	kept    map[string]bool   // what stays, and the folders that hold it
 }
 
 // beenIn is a folder whose files are gone.
@@ -140,7 +141,7 @@ type beenIn struct {
 	fi  fs.FileInfo
 }
 
-// keep marks the folder at rel, and each above it, as not empty.
+// keep marks what is at rel, and each folder above it, as staying.
 func (r *remover) keep(rel string) {
 	if r.kept == nil {
 		r.kept = map[string]bool{}
@@ -222,7 +223,7 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 		if sub, err = enterSynced(dir, name, it, r.waits); err != nil {
 			return err
 		} else if sub == nil {
-			r.keep(path.Dir(rel))
+			r.keep(rel)
 			return nil
 		}
 	} else if !fi.IsDir() || isLink(fi) {
@@ -233,7 +234,7 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 		sub.Close()
 		if other {
 			r.e.warn("%s was left as it is: it is not the folder that was synced", path.Join(r.w.Dir, rel))
-			r.keep(path.Dir(rel))
+			r.keep(rel)
 		}
 		return err
 	}
@@ -271,7 +272,7 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	}
 	for ar := range r.asides {
 		if ar == rel || rel == "" || strings.HasPrefix(ar, rel+"/") {
-			r.keep(path.Dir(rel))
+			r.keep(rel)
 			return nil // what stands between an aside and its record stays (forget says so)
 		}
 	}
@@ -336,11 +337,12 @@ func (r *remover) unsynced(dir *os.Root, name, rel, why string) error {
 // testBeforeSweep, set only by tests, runs once the files are gone, before their folders are.
 var testBeforeSweep func()
 
-// errLate is a file that came into a folder after a wipe went through it.
+// errLate is a file that came into a folder after a removal went through it.
 var errLate = errors.New("something was saved there while its files were being removed; the rest goes later")
 
 // sweep removes the folders in the open folder top, the first one gone through, that are empty
-// now, each after those in it. A wipe is not done while one cannot go; an evict leaves it.
+// now, each after those in it. A wipe is not done while one cannot go, nor an evict of the whole
+// workspace while one holds something; an evict of a folder leaves it, and what is in it uploads.
 func (r *remover) sweep(top *os.Root) error {
 	if testBeforeSweep != nil {
 		testBeforeSweep()
@@ -373,10 +375,34 @@ func (r *remover) sweep(top *os.Root) error {
 			failed = errors.Join(failed, err)
 		}
 	}
-	if r.waits == nil {
+	if r.waits == nil && !r.whole {
 		return nil
 	}
 	return failed
+}
+
+// late is errLate if something came since into a folder that stays, below the open folder top.
+func (r *remover) late(top *os.Root) error {
+	for _, b := range r.been {
+		if !r.kept[b.rel] {
+			continue
+		}
+		dir, err := down(top, cmp.Or(b.rel, "."), nil)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		names, err := namesIn(dir)
+		dir.Close()
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(names, func(n string) bool { return !r.kept[path.Join(b.rel, n)] }) {
+			return fmt.Errorf("%s: %w", dir.Name(), errLate)
+		}
+	}
+	return nil
 }
 
 // testBeforeDrop, set only by tests, runs before the folder at is removed, the last look into it done.
@@ -394,7 +420,7 @@ func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 	err := dropFolder(in, name, b.fi)
 	if errors.Is(err, errSwapped) || errors.Is(err, errNoFolder) {
 		return fmt.Errorf("%s: %w", at, err)
-	} else if err == nil || r.waits == nil || errors.Is(err, fs.ErrNotExist) {
+	} else if err == nil || r.waits == nil && !r.whole || errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	sub, oerr := enter(in, name)
@@ -407,8 +433,11 @@ func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 		return errors.Join(err, lerr)
 	case len(names) > 0:
 		return fmt.Errorf("%s: %w", at, errLate)
+	case r.waits == nil:
+		r.keep(b.rel) // empty, so nothing is left for a later pass
+		return nil
 	case errors.Is(err, syscall.EBUSY):
-		r.keep(path.Dir(b.rel)) // a disk is mounted there: empty is all it can be
+		r.keep(b.rel) // a disk is mounted there: empty is all it can be
 		r.waits.mounts = append(r.waits.mounts, at)
 		return nil
 	}

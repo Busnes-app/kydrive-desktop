@@ -782,26 +782,33 @@ func TestWipeWaitsForAFolderBehindAFile(t *testing.T) {
 }
 
 // A disk is mounted at a folder: its files go, the empty folder stays, and the person is told so
-// once.
+// once. What is saved beside it meanwhile is moved to Unsynced/ first.
 func TestWipeSaysWhichMountPointStays(t *testing.T) {
 	for rel, want := range map[string]string{"a": "Docs/a", "": "Docs"} {
-		t.Run(want, func(t *testing.T) {
-			v := setup(t, fewFiles)
-			defer func() { dropFolder = removeFolder }()
-			dropFolder = func(dir *os.Root, name string, was fs.FileInfo) error {
-				if filepath.Join(dir.Name(), name) == filepath.Clean(v.path(rel)) {
-					return syscall.EBUSY
+		for _, late := range []bool{false, true} {
+			t.Run(want+", late="+strconv.FormatBool(late), func(t *testing.T) {
+				v := setup(t, fewFiles)
+				defer func() { dropFolder, testBeforeSweep = removeFolder, nil }()
+				dropFolder = func(dir *os.Root, name string, was fs.FileInfo) error {
+					if filepath.Join(dir.Name(), name) == filepath.Clean(v.path(rel)) {
+						return syscall.EBUSY
+					}
+					return removeFolder(dir, name, was)
 				}
-				return removeFolder(dir, name, was)
-			}
-			if err := v.e.StartWipe(); err != nil || v.e.DB.Get(wipeKey) != "" || len(contents(t, v.root)) != 0 || missing(v.path(rel)) {
-				t.Fatalf("%v, wipe %q, on disk %v", err, v.e.DB.Get(wipeKey), contents(t, v.root))
-			}
-			if n := v.told(filepath.Join("<sync root>", filepath.FromSlash(want)) + " is empty now, but the folder itself stays"); n != 1 || v.told("the folder itself stays") != 1 {
-				all, _ := v.e.DB.Activity(0)
-				t.Fatalf("told %d times: %+v", n, all)
-			}
-		})
+				var left []string
+				if late {
+					left = []string{"Unsynced/Docs/late.txt=late"}
+					testBeforeSweep = func() { testBeforeSweep = nil; v.write("late.txt", "late") }
+				}
+				if err := v.e.StartWipe(); err != nil || v.e.DB.Get(wipeKey) != "" || !slices.Equal(contents(t, v.root), left) || missing(v.path(rel)) {
+					t.Fatalf("%v, wipe %q, on disk %v", err, v.e.DB.Get(wipeKey), contents(t, v.root))
+				}
+				if n := v.told(filepath.Join("<sync root>", filepath.FromSlash(want)) + " is empty now, but the folder itself stays"); n != 1 || v.told("the folder itself stays") != 1 {
+					all, _ := v.e.DB.Activity(0)
+					t.Fatalf("told %d times: %+v", n, all)
+				}
+			})
+		}
 	}
 }
 

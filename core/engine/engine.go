@@ -1127,7 +1127,9 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	}
 	if len(r.been) > 0 {
 		if top, err := enter(in, name); err == nil {
-			err = r.sweep(top)
+			if err = r.sweep(top); err == nil && r.whole {
+				err = r.late(top)
+			}
 			top.Close()
 			if err != nil {
 				return err
@@ -1139,7 +1141,9 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		if !r.kept[rel] {
 			closeAll(dir) // Windows removes no open one
 			dir = nil
-			r.drop(in, name, r.been[0])
+			if err := r.drop(in, name, r.been[0]); err != nil && r.whole && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	if err := e.canceled(); err != nil {
@@ -1302,8 +1306,8 @@ func (e *Engine) unbind(w Workspace) error {
 
 // leave evicts a workspace that is going because of cause, and forgets it. What an unchoose
 // could not remove stays on disk, no longer synced, rather than everything already removed
-// coming back with a snapshot; but while the sync folder is away (rootAway) or an aside is
-// unrecovered the binding stays, marked
+// coming back with a snapshot; but while the sync folder is away (rootAway), something was saved
+// meanwhile (errLate) or an aside is unrecovered the binding stays, marked
 // leaving with its cause, and each pass tries again. Such a retry has no facts but the cause,
 // so after lost access it deletes no synced copy: what is left goes to Unsynced/.
 func (e *Engine) leave(w Workspace, cause deleteCause) error {
@@ -1315,7 +1319,11 @@ func (e *Engine) leave(w Workspace, cause deleteCause) error {
 		return err // still marked: nothing of it stays behind
 	}
 	if err != nil { // its disk may have gone meanwhile too
-		if away := e.rootAway(w); away != nil {
+		away := e.rootAway(w)
+		if away == nil && errors.Is(err, errLate) {
+			away = err
+		}
+		if away != nil {
 			return errors.Join(away, e.DB.SetLeaving(w.ID, cause))
 		}
 	}

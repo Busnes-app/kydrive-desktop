@@ -5,8 +5,12 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -148,5 +152,98 @@ func TestEvictWithoutCopiesDoesNotWait(t *testing.T) {
 				t.Fatalf("still bound: %+v", all)
 			}
 		})
+	}
+}
+
+// What is saved in a folder after an evict went through it keeps the binding until a later pass has
+// moved it to Unsynced/.
+func TestEvictKeepsWhatIsSavedMeanwhile(t *testing.T) {
+	for name, end := range ending {
+		for _, rel := range []string{"late.txt", "a/late.txt", "a/new/late.txt"} {
+			for _, last := range []bool{false, true} { // right before that folder is removed
+				t.Run(name+", "+rel+", last="+strconv.FormatBool(last), func(t *testing.T) {
+					v := setup(t, map[string]string{"a/1.txt": "1", "b.txt": "b"})
+					defer func() { testBeforeSweep, testBeforeDrop = nil, nil }()
+					save := func() {
+						testBeforeSweep, testBeforeDrop = nil, nil
+						os.MkdirAll(filepath.Dir(v.path(rel)), 0o755)
+						v.write(rel, "late")
+					}
+					if testBeforeSweep = save; last {
+						testBeforeSweep = nil
+						in, _, _ := strings.Cut(rel, "/")
+						testBeforeDrop = func(at string) {
+							if in == "late.txt" && at == filepath.Clean(v.path("")) || at == v.path(in) {
+								save()
+							}
+						}
+					}
+					if err := end(t, v); (name == "lost access") != errors.Is(err, errLate) || !slices.Equal(contents(t, v.root), []string{"Docs/" + rel + "=late"}) {
+						t.Fatalf("%v, on disk %v", err, contents(t, v.root))
+					}
+					if all, _ := v.e.DB.Bindings(); len(all) != 1 {
+						t.Fatalf("%d bound", len(all))
+					}
+					reopen(t, v)
+					again := end
+					if name == "unchoose" {
+						again = func(_ *testing.T, v *env) error { return v.e.Sync(t.Context()) } // it is leaving
+					}
+					if err := again(t, v); err != nil || !slices.Equal(contents(t, v.root), []string{"Unsynced/Docs/" + rel + "=late"}) || !missing(v.path("")) {
+						t.Fatalf("%v, on disk %v", err, contents(t, v.root))
+					}
+					if all, _ := v.e.DB.Bindings(); len(all) != 0 {
+						t.Fatalf("%d bound", len(all))
+					}
+				})
+			}
+		}
+	}
+}
+
+// An empty folder that can't be removed, as where a disk is mounted, holds nothing to wait for; what
+// is saved beside it meanwhile does.
+func TestEvictLeavesAnEmptyFolder(t *testing.T) {
+	lost := ending["lost access"]
+	for _, in := range []string{"", "a"} {
+		for _, late := range []bool{false, true} {
+			t.Run("Docs/"+in+", late="+strconv.FormatBool(late), func(t *testing.T) {
+				v := setup(t, map[string]string{"a/1.txt": "1", "b.txt": "b"})
+				defer func() { dropFolder, testBeforeSweep = removeFolder, nil }()
+				dropFolder = func(dir *os.Root, name string, was fs.FileInfo) error {
+					if filepath.Join(dir.Name(), name) == filepath.Clean(v.path(in)) {
+						return syscall.EBUSY
+					}
+					return removeFolder(dir, name, was)
+				}
+				if late {
+					testBeforeSweep = func() { testBeforeSweep = nil; v.write("late.txt", "late") }
+					if err := lost(t, v); !errors.Is(err, errLate) {
+						t.Fatal(err)
+					}
+				}
+				err := lost(t, v)
+				if all, _ := v.e.DB.Bindings(); err != nil || len(all) != 0 || missing(v.path(in)) || late != slices.Equal(contents(t, v.root), []string{"Unsynced/Docs/late.txt=late"}) {
+					t.Fatalf("%v, %d bound, on disk %v", err, len(all), contents(t, v.root))
+				}
+			})
+		}
+	}
+}
+
+// A folder deleted on the server goes with its synced files; what is saved in it meanwhile stays
+// and is uploaded.
+func TestRemovedFolderKeepsWhatIsSavedMeanwhile(t *testing.T) {
+	v := setup(t, map[string]string{"a/1.txt": "1", "b.txt": "b"})
+	testBeforeSweep = func() { testBeforeSweep = nil; v.write("a/late.txt", "late") }
+	defer func() { testBeforeSweep = nil }()
+	v.r.Remove(t, v.ws, "a")
+	v.sync()
+	if got := contents(t, v.root); !slices.Equal(got, []string{"Docs/a/late.txt=late", "Docs/b.txt=b"}) {
+		t.Fatalf("on disk %v", got)
+	}
+	v.sync()
+	if v.remote("a/late.txt") != "late" {
+		t.Fatal("not uploaded")
 	}
 }

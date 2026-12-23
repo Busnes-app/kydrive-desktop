@@ -216,8 +216,10 @@ func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
 	if c := e.canceled(); c != nil {
 		return waits, c
 	}
-	if err = errors.Join(err, r.sweep(dir)); err != nil || r.kept[""] {
+	if err = errors.Join(err, r.sweep(dir)); err != nil || waits.orNil() != nil {
 		return waits, err
+	} else if r.kept[""] {
+		return waits, r.late(dir)
 	}
 	if names, err := namesIn(dir); err != nil {
 		return waits, err
