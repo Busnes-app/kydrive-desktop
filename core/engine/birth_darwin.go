@@ -2,6 +2,7 @@ package engine
 
 import (
 	"io/fs"
+	"os"
 	"syscall"
 )
 
@@ -12,3 +13,6 @@ func birth(_ string, fi fs.FileInfo) int64 {
 	}
 	return 0
 }
+
+// openedBirth is birth of the open folder f.
+func openedBirth(_ *os.File, fi fs.FileInfo) int64 { return birth("", fi) }

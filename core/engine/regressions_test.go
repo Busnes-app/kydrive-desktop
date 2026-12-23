@@ -166,7 +166,7 @@ func TestFailedDownloadWarnsOnce(t *testing.T) {
 // Confirmed deletes that came back before the pass do not leave the guard switched off.
 func TestConfirmedDeletesResetWhenNothingIsDeleted(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})
-	if err := v.e.DB.Ask(v.ws, "q", askedGone, []string{"x", "y"}); err != nil {
+	if err := v.e.DB.Ask(v.ws, "q", askedGone, "", []string{"x", "y"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.answer(true); err != nil {

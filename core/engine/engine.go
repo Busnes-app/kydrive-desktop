@@ -201,7 +201,8 @@ func folderName(name string) string {
 	return name
 }
 
-// ConfirmDeletes answers the large-delete guard. Refusing re-downloads what was deleted.
+// ConfirmDeletes answers the large-delete guard. Refusing re-downloads what was deleted; of what
+// changed in a replaced folder both versions are kept (sight.refuse).
 // Allowing is an answer to question (Asked.ID), so it covers what the user was shown and
 // nothing that went missing since: to an older question it is refused.
 func (e *Engine) ConfirmDeletes(workspace, question string, allow bool) error {
@@ -216,7 +217,11 @@ func (e *Engine) ConfirmDeletes(workspace, question string, allow bool) error {
 		if w.ID == workspace {
 			if !allow {
 				w.Deletes, w.Cursor = 0, -1
-				return errors.Join(e.DB.EndAsked(w.ID), e.DB.PutWorkspace(w))
+				end := e.DB.EndAsked
+				if w.Asked.Folders != "" {
+					end = e.DB.Refuse
+				}
+				return errors.Join(end(w.ID), e.DB.PutWorkspace(w))
 			}
 			if w.Deletes == 0 {
 				return nil // nothing waits any more
@@ -224,7 +229,7 @@ func (e *Engine) ConfirmDeletes(workspace, question string, allow bool) error {
 			if ok, err := e.DB.Allow(w.ID, question); ok || err != nil {
 				return err
 			}
-			return fmt.Errorf("the files missing from %s are not the ones you were asked about any more. Nothing was deleted from %s; look at the new question", w.Name, brand.Name)
+			return fmt.Errorf("the files missing from %s are not the ones you were asked about any more. Nothing was sent to %s; look at the new question", w.Name, brand.Name)
 		}
 	}
 	return fmt.Errorf("workspace %s is not synced", workspace)
@@ -334,6 +339,22 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			}
 			if w.ID == "" || w.Deletes > 0 {
 				continue // held for ConfirmDeletes
+			}
+		}
+		if w.Asked.Allowed && w.Asked.Root == askedGone && local {
+			// The pull needs a folder. Only this one, made here, is covered by the answer about
+			// the folder that was missing; one that someone else put there is asked about.
+			if err := os.Mkdir(e.dir(w), 0o755); err == nil {
+				fi, err := os.Lstat(e.dir(w))
+				if err == nil {
+					err = e.DB.AskedIn(w.ID, folderID(inode(e.dir(w), fi), birth(e.dir(w), fi)))
+				}
+				if err != nil {
+					return err
+				}
+			} else if !errors.Is(err, fs.ErrExist) {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+				continue
 			}
 		}
 		err := e.pull(ctx, w, list[i].Head)
@@ -1435,8 +1456,12 @@ func (e *Engine) sameContent(p, digest string) bool {
 		return false
 	}
 	defer f.Close()
+	return e.sameBytes(f, digest)
+}
+
+func (e *Engine) sameBytes(r io.Reader, digest string) bool {
 	h := sha256.New()
-	if _, err := io.Copy(h, cancelReader{e, f}); err != nil {
+	if _, err := io.Copy(h, cancelReader{e, r}); err != nil {
 		return false
 	}
 	return hex.EncodeToString(h.Sum(nil)) == digest

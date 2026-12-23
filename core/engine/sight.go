@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,17 +14,24 @@ import (
 	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
-// sight tells a synced item that is gone from one that only cannot be seen: its disk was pulled
-// out, an empty mount point is in its place, or a folder above it cannot be read. A scan alone
-// cannot, since what it does not list may have gone out of sight while it ran.
+// sight tells what a scan cannot, as a disk may be pulled out or put in while it runs, and
+// another folder, an empty mount point for one, may be in the place of the one that was synced:
+// whether an item is gone or only out of sight, and whether what is found belongs to the synced
+// folder. What decides about the server is read through open folders (folder), each checked by
+// its ID, so a folder that takes another's place meanwhile is never taken for it.
 type sight struct {
 	e       *Engine
 	w       Workspace
 	root    string                 // the workspace folder as the scan began (folderID)
 	id      string                 // the one its records were last all found in; "" is not known
 	items   []Item                 // every record
+	seen    map[string]entry       // folders in the scan, by path
 	folders map[string]Item        // synced folders by path
 	lists   map[string]*folderList // read once each, by folder path
+
+	replaced map[string]string // by path ("" is the workspace folder): the ID of a folder that is not the synced one
+	waiting  map[string]bool   // those of them the user has not accepted: nothing in them is sent
+	differs  map[string]Item   // by ID: what is missing from those, or changed in them
 }
 
 type folderList struct {
@@ -31,19 +39,23 @@ type folderList struct {
 	other bool // not the folder that was synced; of the workspace folder, deletes asks itself
 }
 
-// folderID names the folder at p: its inode or file ID, and when it was made, since a disk can
-// give a new folder the number of one just removed, and another disk can use the same one. ""
-// is not known, as on a disk that has no such IDs. A variable for tests.
-var folderID = func(p string, fi fs.FileInfo) string {
-	id := inode(p, fi)
+// folderID names a folder by its inode or file ID and when it was made, since a disk can give a
+// new folder the number of one just removed, and another disk can use the same one. "" is not
+// known, as on a disk that has no such IDs. A variable for tests.
+var folderID = func(id uint64, born int64) string {
 	if id == 0 {
 		return ""
 	}
-	return strconv.FormatUint(id, 10) + "-" + strconv.FormatInt(birth(p, fi), 10)
+	return strconv.FormatUint(id, 10) + "-" + strconv.FormatInt(born, 10)
 }
 
-func (e *Engine) sight(w Workspace, root string, items []Item) *sight {
-	s := &sight{e: e, w: w, root: root, id: e.DB.Get(folderKey(w.ID)), items: items, folders: map[string]Item{}, lists: map[string]*folderList{}}
+func (e *Engine) sight(w Workspace, root string, items []Item, entries []entry) *sight {
+	s := &sight{e: e, w: w, root: root, id: e.DB.Get(folderKey(w.ID)), items: items, seen: map[string]entry{}, folders: map[string]Item{}, lists: map[string]*folderList{}}
+	for _, n := range entries {
+		if n.dir() {
+			s.seen[n.rel] = n
+		}
+	}
 	for _, it := range items {
 		if it.Kind == "folder" && it.State == "synced" {
 			s.folders[it.Path] = it
@@ -54,26 +66,114 @@ func (e *Engine) sight(w Workspace, root string, items []Item) *sight {
 
 func (s *sight) path(rel string) string { return filepath.Join(s.e.dir(s.w), filepath.FromSlash(rel)) }
 
-// still fails unless the workspace folder is the one the scan began in. On a disk without
-// folder IDs it only says that one is there.
-func (s *sight) still() error {
-	fi, err := os.Lstat(s.path(""))
-	if err != nil || !fi.IsDir() || folderID(s.path(""), fi) != s.root {
-		return fmt.Errorf("its folder went away during the pass, as when a disk is disconnected. Nothing is deleted from %s while it is away", brand.Name)
+// errAway is the workspace folder gone, or another one, since the scan began: it ends the push.
+// errSwapped is the same of a folder in it, as when an app saves a document that is a folder:
+// a new scan soon decides (Unsettled).
+var (
+	errAway    = fmt.Errorf("its folder went away during the pass, as when a disk is disconnected. Nothing is deleted from %s while it is away", brand.Name)
+	errSwapped = errors.New("a folder was replaced during the pass")
+)
+
+// folder opens the folder at rel, "" being the workspace folder, one name after the other from
+// the folder above it, and fails unless each is the one the scan saw. On a disk without folder
+// IDs it only says that they are there.
+func (s *sight) folder(rel string) (*os.Root, error) {
+	r, err := os.OpenRoot(s.path(""))
+	if err != nil {
+		return nil, errAway
 	}
-	return nil
+	if id, born, err := opened(r); err != nil || folderID(id, born) != s.root {
+		r.Close()
+		return nil, errAway
+	}
+	if rel == "" {
+		return r, nil
+	}
+	dir := ""
+	for _, name := range strings.Split(rel, "/") {
+		next, err := r.OpenRoot(name)
+		r.Close()
+		if err != nil {
+			return nil, err
+		}
+		r, dir = next, path.Join(dir, name)
+		if n, ok := s.seen[dir]; ok {
+			if id, born, err := opened(r); err != nil || id != n.inode || born != n.birth {
+				r.Close()
+				return nil, errSwapped
+			}
+		}
+	}
+	return r, nil
 }
 
-// list reads the folder at rel, "" being the workspace folder.
+// opened is the inode or file ID of the open folder r, and when it was made.
+func opened(r *os.Root) (uint64, int64, error) {
+	f, err := r.Open(".")
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, 0, err
+	}
+	id, _ := openedIdentity(f, fi)
+	return id, openedBirth(f, fi), nil
+}
+
+// still fails unless the folder at rel is the one the scan saw, and every one above it.
+func (s *sight) still(rel string) error {
+	r, err := s.folder(rel)
+	if err != nil {
+		return err
+	}
+	return r.Close()
+}
+
+// stillAbove is still for the folders above rel that the scan saw; one it did not see is gone.
+func (s *sight) stillAbove(rel string) error {
+	d := above(rel)
+	for d != "" && s.seen[d].fi == nil {
+		d = above(d)
+	}
+	return s.still(d)
+}
+
+// open opens the file at rel, in the folders the scan saw.
+func (s *sight) open(rel string) (*os.File, error) {
+	r, err := s.folder(above(rel))
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.Open(path.Base(rel))
+}
+
+// list reads the folder at rel, "" being the workspace folder: which one it is and what is in
+// it, both from the folder once opened.
 func (s *sight) list(rel string) (*folderList, error) {
 	if l := s.lists[rel]; l != nil {
 		return l, nil
 	}
-	fi, err := os.Lstat(s.path(rel))
+	r, err := s.folder(rel)
 	if err != nil {
 		return nil, err
 	}
-	found, err := os.ReadDir(s.path(rel))
+	defer r.Close()
+	f, err := r.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if testInList != nil {
+		testInList(rel)
+	}
+	found, err := f.ReadDir(-1)
 	if err != nil {
 		return nil, err
 	}
@@ -84,20 +184,24 @@ func (s *sight) list(rel string) (*folderList, error) {
 	if rel != "" {
 		// It can be the mount point of a disk that is not there, also with files in it: a pull
 		// may have put them there. An app that saves a document as a new folder looks the same.
-		l.other = otherFolder(s.folders[rel], inode(s.path(rel), fi), birth(s.path(rel), fi))
+		id, _ := openedIdentity(f, fi)
+		l.other = otherFolder(s.folders[rel], id, openedBirth(f, fi))
 	}
 	s.lists[rel] = l
 	return l, nil
 }
 
+// testInList, set only by tests, runs once list knows which folder it reads.
+var testInList func(rel string)
+
 // gone reports whether nothing is at rel, by the listing of each folder above it, and whether
-// one of those in the workspace is another folder than the one that was synced. A folder that cannot be read
-// says nothing about what is in it, and is an error.
+// one of those in the workspace is another folder than the one that was synced. A folder that
+// cannot be read says nothing about what is in it, and is an error.
 func (s *sight) gone(rel string) (gone, other bool, err error) {
 	dir := ""
 	for _, name := range strings.Split(rel, "/") {
 		l, err := s.list(dir)
-		if errors.Is(err, fs.ErrNotExist) && dir != "" {
+		if dir != "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, errSwapped)) {
 			return false, other, nil // listed a moment ago
 		}
 		if err != nil {
@@ -122,22 +226,252 @@ func otherFolder(it Item, id uint64, born int64) bool {
 	return it.LocalInode != 0 && (it.LocalInode != id || it.LocalCtime != 0 && born != 0 && it.LocalCtime != born)
 }
 
-// record keeps which folders hold the synced items. One that is new to it counts only when
-// every record in it was in the scan, and is still there as the scan saw it: the scan may have
-// read another folder that was in its place for a moment.
-func (s *sight) record(entries []entry) error {
-	if s.root == "" {
-		return nil
+// settle looks at every folder that is not the synced one. One that has all that was synced in
+// it, with the same content, is a copy of it (a folder copied back, a new disk) and is the
+// synced one from here on. In any other, nothing is sent until the user has accepted it
+// (Asked): what is in it may be older than what the server has, or no part of it. held is what
+// waits for something else than the user, by path.
+func (s *sight) settle(entries []entry, held map[string]string) error {
+	s.replaced, s.waiting, s.differs = map[string]string{}, map[string]bool{}, map[string]Item{}
+	if s.root != "" && s.id != "" && s.id != s.root {
+		s.replaced[""] = s.root
 	}
-	fresh := map[string]bool{} // "" is the workspace folder
-	if s.id != s.root {
-		fresh[""] = true
+	for rel, n := range s.seen {
+		if it, ok := s.folders[rel]; ok && otherFolder(it, n.inode, n.birth) {
+			s.replaced[rel] = folderID(n.inode, n.birth)
+		}
+	}
+	if len(s.replaced) == 0 {
+		return nil
 	}
 	at := make(map[string]entry, len(entries))
 	for _, n := range entries {
 		at[n.rel] = n
-		if it, ok := s.folders[n.rel]; ok && n.dir() && n.inode != 0 && (it.LocalInode != n.inode || it.LocalCtime != n.birth) {
-			fresh[n.rel] = true
+	}
+	whole := map[string]bool{}
+	for rel := range s.replaced {
+		whole[rel] = true
+	}
+	for _, it := range s.items {
+		if err := s.e.canceled(); err != nil {
+			return err
+		}
+		if it.State != "synced" || !s.inReplaced(it.Path) {
+			continue
+		}
+		n, ok := at[it.Path]
+		if ok && n.dir() == (it.Kind == "folder") {
+			same, err := s.same(it, n)
+			if err != nil {
+				return err
+			}
+			if same {
+				continue
+			}
+		}
+		for d := it.Path; d != ""; {
+			d = above(d)
+			delete(whole, d)
+		}
+		switch {
+		case it.HeadBack || held[it.Path] != "":
+		case ok && !n.dir() && unsettled(n.fi.ModTime(), s.e.Settle):
+			s.e.Unsettled = true // still being written: asked about when it is done
+		default:
+			s.differs[it.ID] = it
+		}
+	}
+	for rel := range whole {
+		if err := s.adopt(rel); err != nil {
+			return err
+		}
+	}
+	for rel := range s.replaced {
+		if !s.w.Asked.Allowed || !s.asked(rel) {
+			s.waiting[rel] = true
+		}
+	}
+	for id, it := range s.differs {
+		if !s.waits(it.Path) {
+			delete(s.differs, id)
+		}
+	}
+	return nil
+}
+
+// inReplaced reports whether the item at p is in a replaced folder; that folder itself is not.
+func (s *sight) inReplaced(p string) bool {
+	for p != "" {
+		p = above(p)
+		if _, ok := s.replaced[p]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// same reports whether the entry n still is the item it, unchanged, in the folders the scan saw.
+// One only its metadata of which changed is recorded again, so it is read once.
+func (s *sight) same(it Item, n entry) (bool, error) {
+	if n.dir() {
+		err := s.still(n.rel)
+		if errors.Is(err, errAway) {
+			return false, err
+		}
+		return err == nil, nil
+	}
+	f, err := s.open(n.rel)
+	if err != nil {
+		if errors.Is(err, errAway) {
+			return false, err
+		}
+		return false, nil // cannot be read: not known to be the same
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	id, ct := openedIdentity(f, fi)
+	if ct != 0 && id == it.LocalInode && ct == it.LocalCtime && fi.Size() == it.LocalSize && fi.ModTime().UnixNano() == it.LocalMtime {
+		return true, nil
+	}
+	if fi.Size() != it.Size || !s.e.sameBytes(f, it.Digest) {
+		return false, s.e.canceled()
+	}
+	it.LocalSize, it.LocalMtime, it.LocalInode, it.LocalCtime = fi.Size(), fi.ModTime().UnixNano(), id, ct
+	return true, s.e.DB.PutItem(it)
+}
+
+// adopt records the replaced folder at rel as the synced one.
+func (s *sight) adopt(rel string) error {
+	if err := s.still(rel); err != nil {
+		if errors.Is(err, errAway) {
+			return err
+		}
+		s.e.Unsettled = true
+		return nil
+	}
+	delete(s.replaced, rel)
+	if rel == "" {
+		s.id = s.root
+		return s.e.DB.Set(folderKey(s.w.ID), s.root)
+	}
+	it := s.folders[rel]
+	it.LocalInode, it.LocalCtime = s.seen[rel].inode, s.seen[rel].birth
+	s.folders[rel] = it
+	return s.e.DB.PutItem(it)
+}
+
+// adoptAccepted records the replaced folders the user accepted, once all in them was sent.
+func (s *sight) adoptAccepted() error {
+	for rel := range s.replaced {
+		if !in(s.waiting, rel) {
+			if err := s.adopt(rel); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// above is the path of the folder p is in, "" being the workspace folder.
+func above(p string) string {
+	if d := path.Dir(p); d != "." {
+		return d
+	}
+	return ""
+}
+
+// waits reports that nothing at rel is sent: it is in a replaced folder the user has not
+// accepted.
+func (s *sight) waits(rel string) bool { return in(s.waiting, above(rel)) }
+
+// asked reports whether the question was about the folder at rel as it is now, and about each
+// one above it: the same folders were replaced, by the same ones.
+func (s *sight) asked(rel string) bool {
+	if s.w.Asked.ID == "" || s.w.Asked.Root != s.root {
+		return false
+	}
+	asked := map[string]string{}
+	if s.w.Asked.Folders != "" && json.Unmarshal([]byte(s.w.Asked.Folders), &asked) != nil {
+		return false
+	}
+	for d := rel; d != ""; d = above(d) {
+		if asked[d] != s.replaced[d] {
+			return false
+		}
+	}
+	return true
+}
+
+// asking is the replaced folders that items are in, as Asked.Folders.
+func (s *sight) asking(items []Item) string {
+	in := map[string]string{}
+	for _, it := range items {
+		for d := it.Path; d != ""; {
+			d = above(d)
+			if id, ok := s.replaced[d]; ok {
+				in[d] = id
+			}
+		}
+	}
+	if len(in) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(in) // sorted by path
+	return string(b)
+}
+
+// refuse acts on a refusal: what the server has of an item changed in a folder the question was
+// about comes back, and the changed one stays beside it as a conflict copy. What was missing
+// the pull has brought back. It reports whether anything was put aside.
+func (s *sight) refuse(entries []entry) (bool, error) {
+	at := map[string]bool{}
+	for _, n := range entries {
+		at[n.rel] = !n.dir()
+	}
+	done := false
+	for _, it := range s.differs {
+		if it.Kind != "file" || !at[it.Path] || !s.asked(above(it.Path)) {
+			continue
+		}
+		err := s.still(above(it.Path))
+		if err == nil && !done {
+			// First, so a crash after this still brings it back.
+			s.w.Cursor = -1
+			err = s.e.DB.PutWorkspace(s.w)
+		}
+		if err == nil {
+			err = s.e.conflict(s.w, it.Path)
+		}
+		if err != nil {
+			if err := s.e.itemErr(s.w, it.Path, err); err != nil {
+				return done, err
+			}
+			continue
+		}
+		done, it.State = true, "stale"
+		if err := s.e.DB.PutItem(it); err != nil {
+			return done, err
+		}
+	}
+	return done, nil
+}
+
+// record keeps which folders hold the synced items where that is not known yet: after an
+// upgrade, or on a disk that did not say. A folder counts once every item in it is seen there.
+func (s *sight) record() error {
+	if s.root == "" {
+		return nil
+	}
+	fresh := map[string]bool{} // "" is the workspace folder
+	if s.id == "" {
+		fresh[""] = true
+	}
+	for rel, n := range s.seen {
+		if it, ok := s.folders[rel]; ok && n.inode != 0 && s.replaced[rel] == "" && (it.LocalInode != n.inode || it.LocalCtime != n.birth) {
+			fresh[rel] = true
 		}
 	}
 	if len(fresh) == 0 {
@@ -150,28 +484,17 @@ func (s *sight) record(entries []entry) error {
 		if it.State != "synced" || !in(fresh, it.Path) {
 			continue
 		}
-		n, ok := at[it.Path]
-		if !ok || n.dir() != (it.Kind == "folder") {
-			return nil
-		}
-		fi, err := os.Lstat(n.p)
-		if err != nil || inode(n.p, fi) != n.inode || n.dir() && birth(n.p, fi) != n.birth {
+		l, err := s.list(above(it.Path))
+		if err != nil {
 			return nil // a later pass records it
 		}
-	}
-	if s.still() != nil {
-		return nil
+		mode, ok := l.names[path.Base(it.Path)]
+		if !ok || !mode.IsRegular() && !mode.IsDir() || mode.IsDir() != (it.Kind == "folder") {
+			return nil // or a link to it, on another disk
+		}
 	}
 	for rel := range fresh {
-		if rel == "" {
-			if err := s.e.DB.Set(folderKey(s.w.ID), s.root); err != nil {
-				return err
-			}
-			continue
-		}
-		it := s.folders[rel]
-		it.LocalInode, it.LocalCtime = at[rel].inode, at[rel].birth
-		if err := s.e.DB.PutItem(it); err != nil {
+		if err := s.adopt(rel); err != nil {
 			return err
 		}
 	}
@@ -183,7 +506,7 @@ func in(dirs map[string]bool, p string) bool {
 	if dirs[""] {
 		return true
 	}
-	for ; p != "."; p = path.Dir(p) {
+	for ; p != ""; p = above(p) {
 		if dirs[p] {
 			return true
 		}

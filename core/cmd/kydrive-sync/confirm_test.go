@@ -34,7 +34,7 @@ func TestConfirmDeletesAnswersTheQuestionShown(t *testing.T) {
 	if q := asked(); q != "" {
 		t.Fatalf("asked %q with nothing held", q)
 	}
-	if err := d.db.Ask("w1", "q2", "", []string{"a", "b"}); err != nil {
+	if err := d.db.Ask("w1", "q2", "", "", []string{"a", "b"}); err != nil {
 		t.Fatal(err)
 	}
 	var out struct{}
@@ -43,5 +43,14 @@ func TestConfirmDeletesAnswersTheQuestionShown(t *testing.T) {
 	}
 	if err := ctl("ConfirmDeletes", map[string]any{"Workspace": "w1", "Question": asked(), "Allow": true}, &out); err != nil || !allowed() {
 		t.Fatalf("an answer to the question shown: %v, allowed %v", err, allowed())
+	}
+	for folders, want := range map[string]bool{"": false, `{"a":"1-2"}`: true} {
+		if err := d.db.Ask("w1", "q3", "", folders, []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+		var s Status
+		if err := ctl("Status", struct{}{}, &s); err != nil || s.Workspaces[0].HeldReplaced != want {
+			t.Fatalf("%q: %+v %v", folders, s, err)
+		}
 	}
 }

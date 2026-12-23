@@ -2,8 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
 )
@@ -297,13 +299,16 @@ func TestFolderReplacedInsideTheWorkspace(t *testing.T) {
 	v.write("a/1.txt", "1 again")
 	v.sync()
 	v.all("in another folder with a file in it")
-	if held(v) != 1 {
-		t.Fatalf("%d held, want 1", held(v))
+	if held(v) != 2 || v.remote("a/1.txt") != "1" { // one missing, one changed
+		t.Fatalf("%d held, want 2; a/1.txt is %q", held(v), v.remote("a/1.txt"))
 	}
 	if err := v.answer(true); err != nil {
 		t.Fatal(err)
 	}
 	v.sync()
+	if v.remote("a/1.txt") != "1 again" {
+		t.Fatal("the confirmed file was not sent")
+	}
 	if got := v.r.Paths(t, v.ws); slices.Contains(got, "a/2.txt") || !slices.Contains(got, "a/1.txt") || held(v) != 0 {
 		t.Fatalf("the server has %v, %d held", got, held(v))
 	}
@@ -322,7 +327,7 @@ func TestSightOfAPath(t *testing.T) {
 	v := setup(t, fewFiles)
 	ws, _ := v.e.DB.Workspaces()
 	items, _ := v.e.DB.Items(v.ws)
-	see := v.e.sight(ws[0], "1", items)
+	see := v.e.sight(ws[0], v.e.DB.Get(folderKey(v.ws)), items, nil)
 	check := func(p string, want bool) {
 		t.Helper()
 		if gone, other, err := see.gone(p); gone != want || other || err != nil {
@@ -336,7 +341,7 @@ func TestSightOfAPath(t *testing.T) {
 	check("a/1.txt", false) // listed a moment ago
 	os.RemoveAll(v.path("c"))
 	v.write("c", "a file")
-	see = v.e.sight(ws[0], "1", items)
+	see = v.e.sight(ws[0], v.e.DB.Get(folderKey(v.ws)), items, nil)
 	check("c/3.txt", true)
 	check("a/1.txt", true)
 }
@@ -386,6 +391,30 @@ func TestFolderIsRecordedOnlyWhenSeenWhole(t *testing.T) {
 	}
 	if got := v.e.DB.Get(folderKey(v.ws)); got != id {
 		t.Fatalf("recorded %q, then %q with a file in a folder's place", id, got)
+	}
+}
+
+// Nor is a folder recorded for the first time while an item missing from it waits.
+func TestFolderIsNotRecordedWhileAnItemWaits(t *testing.T) {
+	v := setup(t, fewFiles)
+	if err := v.e.DB.Set(folderKey(v.ws), ""); err != nil {
+		t.Fatal(err)
+	}
+	b, err := v.e.DB.ItemAt(v.ws, "b.txt")
+	if err != nil || b == nil {
+		t.Fatalf("%v %v", b, err)
+	}
+	b.HeadBack = true
+	if err := v.e.DB.PutItem(*b); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(v.path("b.txt"))
+	w, _ := v.e.workspace(v.ws)
+	if err := v.e.push(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	if id := v.e.DB.Get(folderKey(v.ws)); id != "" {
+		t.Fatalf("recorded %s", id)
 	}
 }
 
@@ -467,7 +496,7 @@ func TestFolderRecordGoesWithTheWorkspace(t *testing.T) {
 	if v.e.DB.Get(folderKey(v.ws)) == "" {
 		t.Fatal("not recorded")
 	}
-	if err := v.e.DB.Ask(v.ws, "q", "", []string{"x"}); err != nil {
+	if err := v.e.DB.Ask(v.ws, "q", "", "", []string{"x"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.e.Choose(context.Background(), nil); err != nil {
@@ -772,17 +801,21 @@ func TestFolderDeletedHereAndMadeAgainByAPull(t *testing.T) {
 	}
 }
 
-// On a disk without folder IDs every delete is asked about, and goes once confirmed.
+// On a disk without folder IDs every delete is asked about, and goes once confirmed. Edits go.
 func TestDiskWithoutFolderIDs(t *testing.T) {
 	v := setup(t, fewFiles)
 	named := folderID
-	folderID = func(string, fs.FileInfo) string { return "" }
+	folderID = func(uint64, int64) string { return "" }
 	t.Cleanup(func() { folderID = named })
 	for i, p := range []string{"b.txt", "d.txt"} {
 		os.Remove(v.path(p))
+		v.write("c/3.txt", "edited, "+p+" gone")
 		v.sync()
 		if n := len(v.r.Paths(t, v.ws)); n != 5-i || held(v) != 1 {
 			t.Fatalf("the server has %d files, %d held", n, held(v))
+		}
+		if v.remote("c/3.txt") != "edited, "+p+" gone" {
+			t.Fatal("an edit waits too")
 		}
 		if err := v.answer(true); err != nil {
 			t.Fatal(err)
@@ -902,5 +935,542 @@ func TestFolderWithAReusedIDIsNotAMove(t *testing.T) {
 	it, _ := v.e.DB.ItemAt(w.ID, "new")
 	if got := v.r.Paths(t, v.ws); len(got) != 3 || held(v) != 0 || it == nil || it.ID == a.ID && birth(v.path("new"), fi) != 0 {
 		t.Fatalf("the server has %v, %d held, new is %+v", got, held(v), it)
+	}
+}
+
+// swapped puts another folder, with files, in the place of the one at rel, which it returns.
+func (v *env) swapped(rel string, files map[string]string) string {
+	v.t.Helper()
+	synced := v.root + "-synced"
+	rename(v.t, v.path(rel), synced)
+	mkdir(v.t, v.path(rel))
+	for p, data := range files {
+		v.write(filepath.Join(rel, p), data)
+	}
+	return synced
+}
+
+// told is how many messages to the user have text in them.
+func (v *env) told(text string) (n int) {
+	v.t.Helper()
+	all, err := v.e.DB.Activity(0)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	for _, a := range all {
+		if strings.Contains(a.Message, text) {
+			n++
+		}
+	}
+	return n
+}
+
+// server fails unless the server has exactly these files.
+func (v *env) server(when string, want map[string]string) {
+	v.t.Helper()
+	got := map[string]string{}
+	for _, p := range v.r.Paths(v.t, v.ws) {
+		got[p] = v.remote(p)
+	}
+	if !maps.Equal(got, want) {
+		v.t.Fatalf("%s: the server has %v, want %v", when, got, want)
+	}
+}
+
+// with is files with more, from pairs of path and content; "-" takes one out.
+func with(files map[string]string, more ...string) map[string]string {
+	out := maps.Clone(files)
+	for i := 0; i < len(more); i += 2 {
+		if out[more[i]] = more[i+1]; more[i+1] == "-" {
+			delete(out, more[i])
+		}
+	}
+	return out
+}
+
+// Nothing in a folder that is not the synced one is sent until the user has answered: no new
+// version, new file, new folder or move into it or out of it. The rest of the workspace syncs.
+func TestNothingIsSentFromAReplacedFolder(t *testing.T) {
+	for _, dir := range []string{"a", ""} {
+		for _, answer := range []string{"yes", "no", "back"} {
+			t.Run(fmt.Sprintf("dir=%q answer=%s", dir, answer), func(t *testing.T) {
+				v := setup(t, fewFiles)
+				in := func(p string) string { return strings.TrimPrefix(dir+"/"+p, "/") }
+				one, at := "1.txt", "a/1.txt"
+				files := map[string]string{"new.txt": "of another folder", "more/x.txt": "x"}
+				if dir == "" {
+					one = "a/1.txt"
+					files["b.txt"], files["c/3.txt"], files["a/2.txt"], files["d.txt"] = "b", "3", "2", "d"
+				} else {
+					files["2.txt"] = "2"
+				}
+				files[one] = "older content"
+				synced := v.swapped(dir, files)
+				if dir != "" {
+					rename(t, v.path("d.txt"), v.path("a/moved in.txt"))
+					v.write("b.txt", "an ordinary edit")
+				}
+				want := maps.Clone(fewFiles)
+				if dir != "" {
+					want["b.txt"] = "an ordinary edit"
+				}
+				for range 3 {
+					v.sync()
+					v.server("before the answer", want)
+				}
+				if n := v.told("Confirm only"); n != 1 {
+					t.Fatalf("told %d times", n)
+				}
+				if held(v) != 1 || !strings.Contains(v.question().Folders, `"`+dir+`":`) {
+					t.Fatalf("%d held, want 1; %+v", held(v), v.question())
+				}
+				switch answer {
+				case "back":
+					if dir != "" {
+						rename(t, v.path("a/moved in.txt"), v.path("d.txt"))
+					}
+					os.RemoveAll(v.path(dir))
+					rename(t, synced, v.path(dir))
+					v.sync()
+					v.server("once back", want)
+				case "yes":
+					if err := v.answer(true); err != nil {
+						t.Fatal(err)
+					}
+					v.sync()
+					want = with(want, at, "older content", in("new.txt"), "of another folder", in("more/x.txt"), "x")
+					if dir != "" {
+						want = with(want, "d.txt", "-", "a/moved in.txt", "d")
+					}
+					v.server("confirmed", want)
+				case "no":
+					if err := v.answer(false); err != nil {
+						t.Fatal(err)
+					}
+					for range 4 {
+						v.sync()
+					}
+					if v.read(at) != "1" || v.remote(at) != "1" {
+						t.Fatalf("a/1.txt is %q here, %q there", v.read(at), v.remote(at))
+					}
+					copies := 0
+					for _, p := range v.r.Paths(t, v.ws) {
+						if strings.HasPrefix(p, "a/1 (conflict") && v.remote(p) == "older content" {
+							copies++
+						}
+					}
+					if copies != 1 || v.remote(in("new.txt")) != "of another folder" {
+						t.Fatalf("the server has %v", v.r.Paths(t, v.ws))
+					}
+				}
+				if held(v) != 0 || v.question() != (Asked{}) {
+					t.Fatalf("%d still held, %+v", held(v), v.question())
+				}
+				// The folder there is the synced one now.
+				v.write(at, "edited later")
+				v.sync()
+				if v.remote(at) != "edited later" || held(v) != 0 {
+					t.Fatalf("a later edit: %q, %d held", v.remote(at), held(v))
+				}
+			})
+		}
+	}
+}
+
+// What was in a replaced folder and is now elsewhere is not moved on the server either.
+func TestMoveOutOfAReplacedFolderWaits(t *testing.T) {
+	v := setup(t, fewFiles)
+	synced := v.swapped("a", map[string]string{"2.txt": "2"})
+	rename(t, filepath.Join(synced, "1.txt"), v.path("out.txt"))
+	for range 2 {
+		v.sync()
+		v.server("before the answer", fewFiles)
+		if held(v) != 1 {
+			t.Fatalf("%d held, want 1", held(v))
+		}
+	}
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	v.server("confirmed", with(fewFiles, "a/1.txt", "-", "out.txt", "1"))
+}
+
+// An app that saves a document as a new folder: asked, and sent whole once confirmed. A copy of
+// a folder with the same content is not asked about, and what is new in it goes.
+func TestDocumentSavedAsANewFolder(t *testing.T) {
+	doc := map[string]string{"doc/text": "one", "doc/image": "i", "doc/old": "o"}
+	v := setup(t, doc)
+	v.swapped("doc", map[string]string{"text": "two", "image": "i", "new": "n"})
+	v.sync()
+	v.server("saved", doc)
+	if held(v) != 2 {
+		t.Fatalf("%d held, want 2", held(v))
+	}
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	want := map[string]string{"doc/text": "two", "doc/image": "i", "doc/new": "n"}
+	v.server("confirmed", want)
+	v.write("doc/text", "three") // it is the synced one at once
+	v.sync()
+	want["doc/text"] = "three"
+	if v.server("edited after", want); held(v) != 0 {
+		t.Fatalf("%d held", held(v))
+	}
+
+	os.RemoveAll(v.root + "-synced")
+	v.swapped("doc", map[string]string{"text": "three", "image": "i", "new": "n", "newer": "nn"})
+	v.sync()
+	v.server("a copy", with(want, "doc/newer", "nn"))
+	if held(v) != 0 {
+		t.Fatalf("%d held", held(v))
+	}
+}
+
+// A file still being written in a replaced folder is not asked about yet, nor sent.
+func TestReplacedFolderBeingWritten(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"1.txt": "half", "2.txt": "2"})
+	v.e.Settle = time.Hour
+	v.sync()
+	if v.server("being written", fewFiles); held(v) != 0 || !v.e.Unsettled {
+		t.Fatalf("%d held, unsettled %v", held(v), v.e.Unsettled)
+	}
+	v.e.Settle = 0
+	v.sync()
+	if v.server("written", fewFiles); held(v) != 1 {
+		t.Fatalf("%d held, want 1", held(v))
+	}
+}
+
+// A listing and the folder it is of come from the same folder, also when another takes its
+// place in between.
+func TestListingIsOfTheFolderItNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps a folder being read in its place")
+	}
+	v := setup(t, fewFiles)
+	w, _ := v.e.workspace(v.ws)
+	items, _ := v.e.DB.Items(v.ws)
+	see := v.e.sight(w, v.e.DB.Get(folderKey(v.ws)), items, nil)
+	testInList = func(rel string) {
+		if rel == "a" {
+			testInList = nil
+			v.swapped("a", nil)
+		}
+	}
+	t.Cleanup(func() { testInList = nil })
+	if gone, other, err := see.gone("a/1.txt"); gone || other || err != nil {
+		t.Fatalf("gone %v, other %v, %v: the synced folder has it", gone, other, err)
+	}
+	see.lists = map[string]*folderList{}
+	if gone, other, err := see.gone("a/1.txt"); !gone || !other || err != nil {
+		t.Fatalf("gone %v, other %v, %v: another folder, without it", gone, other, err)
+	}
+}
+
+// A folder that another takes the place of once the one above it is listed says nothing about
+// what was in it, and is no failure: the next scan decides.
+func TestFolderReplacedBeforeItsListing(t *testing.T) {
+	v := setup(t, fewFiles)
+	w, _ := v.e.workspace(v.ws)
+	items, _ := v.e.DB.Items(v.ws)
+	entries, err := v.e.scan(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	see := v.e.sight(w, v.e.DB.Get(folderKey(v.ws)), items, entries)
+	if _, err := see.list(""); err != nil {
+		t.Fatal(err)
+	}
+	v.swapped("a", nil)
+	if gone, _, err := see.gone("a/1.txt"); gone || err != nil {
+		t.Fatalf("gone %v, %v", gone, err)
+	}
+}
+
+// The disk goes once its folder is listed: many files deleted before that are not asked about
+// now, as the question would be about a folder that is not there.
+func TestDiskPulledBeforeTheQuestion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps a folder being read in its place")
+	}
+	files := map[string]string{}
+	for i := range 30 {
+		files[fmt.Sprintf("f%02d.txt", i)] = "x"
+	}
+	v := setup(t, files)
+	for i := range 25 {
+		os.Remove(v.path(fmt.Sprintf("f%02d.txt", i)))
+	}
+	testInList = func(rel string) {
+		if rel == "" {
+			testInList = nil
+			rename(t, v.path(""), v.root+"-disk")
+		}
+	}
+	t.Cleanup(func() { testInList = nil })
+	w, _ := v.e.workspace(v.ws)
+	if err := v.e.push(context.Background(), w); !errors.Is(err, errAway) || held(v) != 0 || len(v.r.Paths(t, v.ws)) != 30 {
+		t.Fatalf("push: %v, %d held, the server has %d files", err, held(v), len(v.r.Paths(t, v.ws)))
+	}
+}
+
+// An answer is for the folders that were there when it was asked: another one in the place of
+// the workspace folder or one in it, with the same files missing, is asked about anew. So is
+// one put where the workspace folder was missing.
+func TestAnswerIsForTheFoldersAsked(t *testing.T) {
+	for _, dir := range []string{"a", "", "gone"} {
+		for _, before := range []bool{false, true} { // the answer, or after it
+			t.Run(fmt.Sprintf("dir=%q before=%v", dir, before), func(t *testing.T) {
+				v := setup(t, fewFiles)
+				if dir == "gone" {
+					rename(t, v.path(""), v.root+"-synced")
+				} else {
+					v.swapped(dir, nil)
+				}
+				v.sync()
+				asked := v.question()
+				at := v.path(strings.TrimSuffix(dir, "gone"))
+				if !before {
+					if err := v.answer(true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if dir != "gone" {
+					rename(t, at, v.root+"-first")
+				}
+				mkdir(t, at)
+				if err := os.WriteFile(filepath.Join(at, "new.txt"), []byte("other"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				v.sync()
+				v.server("in another folder", fewFiles)
+				if q := v.question(); q.ID == asked.ID || q.Allowed || held(v) == 0 {
+					t.Fatalf("asked %+v after %+v, %d held", q, asked, held(v))
+				}
+				if err := v.e.ConfirmDeletes(v.ws, asked.ID, true); err == nil {
+					t.Fatal("the answer to the first question was taken")
+				}
+			})
+		}
+	}
+}
+
+// The same while no folder is recorded yet, so none counts as replaced: the question is about
+// the workspace folder it was asked in, and another one asks its own.
+func TestAnswerBeforeTheFolderIsRecorded(t *testing.T) {
+	v := setup(t, fewFiles)
+	if err := v.e.DB.Set(folderKey(v.ws), ""); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(v.path("b.txt"))
+	v.sync()
+	asked := v.question()
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
+	v.swapped("", with(fewFiles, "b.txt", "-"))
+	v.sync()
+	v.server("in another folder", fewFiles)
+	if q := v.question(); q.ID == asked.ID || q.Allowed || held(v) != 1 {
+		t.Fatalf("asked %+v after %+v, %d held", q, asked, held(v))
+	}
+}
+
+// A folder replaced while changes are sent: what is read from then on is not of the synced
+// folder, and is not sent.
+func TestFolderReplacedWhileChangesAreSent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps a folder with an open file in its place")
+	}
+	for _, dir := range []string{"a", ""} {
+		t.Run(fmt.Sprintf("dir=%q", dir), func(t *testing.T) {
+			v := setup(t, fewFiles)
+			v.write("a/1.txt", "1 edited")
+			v.write("a/2.txt", "2 edited")
+			v.write("a/sub/x.txt", "x")
+			sent := false
+			v.front(func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet && !sent {
+					sent = true
+					files := map[string]string{"1.txt": "other", "2.txt": "other", "sub/x.txt": "other"}
+					if dir == "" {
+						files = map[string]string{"a/1.txt": "other", "a/2.txt": "other", "a/sub/x.txt": "other"}
+					}
+					v.swapped(dir, files)
+				}
+				return false
+			})
+			w, _ := v.e.workspace(v.ws)
+			err := v.e.push(context.Background(), w)
+			if (err != nil) != (dir == "") || dir != "" && !v.e.Unsettled {
+				t.Fatalf("push: %v, unsettled %v", err, v.e.Unsettled)
+			}
+			for _, p := range v.r.Paths(t, v.ws) {
+				if v.remote(p) == "other" {
+					t.Fatalf("%s of the other folder was sent", p)
+				}
+			}
+		})
+	}
+}
+
+// A folder made meanwhile can get the number of the one it replaced: when it was made tells.
+func TestFolderWithAReusedIDIsNotTheOneSeen(t *testing.T) {
+	v := setup(t, fewFiles)
+	w, _ := v.e.workspace(v.ws)
+	items, _ := v.e.DB.Items(v.ws)
+	fi, err := os.Stat(v.path("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := entry{rel: "a", p: v.path("a"), fi: fi, inode: inode(v.path("a"), fi), birth: birth(v.path("a"), fi)}
+	see := v.e.sight(w, v.e.DB.Get(folderKey(v.ws)), items, []entry{n})
+	if err := see.still("a"); err != nil {
+		t.Fatal(err)
+	}
+	n.birth++
+	see = v.e.sight(w, v.e.DB.Get(folderKey(v.ws)), items, []entry{n})
+	if err := see.still("a"); !errors.Is(err, errSwapped) {
+		t.Fatalf("made at another time: %v", err)
+	}
+}
+
+// The same for what is not read: a folder made, a move and a delete. What was to move is not
+// deleted in its old place either.
+func TestFolderReplacedBeforeARequest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps a folder with an open file in its place")
+	}
+	other := map[string]string{"sub/x.txt": "other", "moved.txt": "other"}
+	for name, change := range map[string]func(*env){
+		"folder": func(v *env) { v.write("a/0.txt", "new"); mkdir(v.t, v.path("a/sub")) },
+		"move":   func(v *env) { v.write("a/0.txt", "new"); rename(v.t, v.path("b.txt"), v.path("a/moved.txt")) },
+		"delete": func(v *env) { os.Remove(v.path("a/1.txt")); os.Remove(v.path("a/2.txt")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setup(t, fewFiles)
+			change(v)
+			var after []string
+			swapped := false
+			v.front(func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodGet {
+					return false
+				}
+				if swapped && !strings.Contains(r.URL.Path, "/upload-sessions") {
+					after = append(after, r.Method+" "+r.URL.Path)
+				}
+				if !swapped {
+					swapped = true
+					v.swapped("a", other)
+				}
+				return false
+			})
+			w, _ := v.e.workspace(v.ws)
+			if err := v.e.push(context.Background(), w); err != nil {
+				t.Fatal(err)
+			}
+			if !swapped || len(after) != 0 || !v.e.Unsettled {
+				t.Fatalf("replaced %v, then sent %v; unsettled %v", swapped, after, v.e.Unsettled)
+			}
+			if !slices.Contains(v.r.Paths(t, v.ws), "b.txt") {
+				t.Fatal("b.txt was deleted")
+			}
+		})
+	}
+}
+
+// A refusal brings back the server's version however often its download fails, and what is
+// missing meanwhile is no delete.
+func TestRefusalWhileDownloadsFail(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"1.txt": "older content", "2.txt": "2"})
+	v.sync()
+	if err := v.answer(false); err != nil {
+		t.Fatal(err)
+	}
+	fail := true
+	v.front(func(w http.ResponseWriter, r *http.Request) bool {
+		if fail && strings.HasSuffix(r.URL.Path, "/download") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		}
+		return false
+	})
+	now := v.e.Now
+	v.e.Now = func() time.Time { // names the conflict copy, just before the file is put aside
+		if v.read("a/1.txt") == "older content" {
+			if w, _ := v.e.workspace(v.ws); w.Cursor != -1 {
+				t.Errorf("put aside with the cursor at %d: a crash then loses the way back", w.Cursor)
+			}
+		}
+		return now()
+	}
+	for range 3 {
+		v.sync()
+		if v.remote("a/1.txt") != "1" || held(v) != 0 {
+			t.Fatalf("the server has %v, %d held", v.r.Paths(t, v.ws), held(v))
+		}
+	}
+	fail = false
+	for range 2 {
+		v.sync()
+	}
+	if v.read("a/1.txt") != "1" {
+		t.Fatal("not restored")
+	}
+}
+
+// A refusal is for the folder asked about: what is changed in another one put there since stays,
+// and is asked about.
+func TestRefusalIsForTheFoldersAsked(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"1.txt": "older content", "2.txt": "2"})
+	v.sync()
+	asked := v.question()
+	if err := v.answer(false); err != nil {
+		t.Fatal(err)
+	}
+	rename(t, v.path("a"), v.root+"-first")
+	v.write("a/1.txt", "third")
+	v.write("a/2.txt", "2")
+	v.sync()
+	v.server("another folder", fewFiles)
+	if q := v.question(); v.read("a/1.txt") != "third" || held(v) != 1 || q.ID == asked.ID || q.Refused {
+		t.Fatalf("a/1.txt is %q, %d held, %+v", v.read("a/1.txt"), held(v), q)
+	}
+}
+
+// A folder that another takes the place of while a refusal is acted on: what is in that one is
+// not put aside from then on.
+func TestFolderReplacedDuringARefusal(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"1.txt": "older content", "2.txt": "older content"})
+	v.sync()
+	if err := v.answer(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now, first := v.e.Now, true
+	v.e.Now = func() time.Time { // just before the first of the two is put aside
+		if first {
+			first = false
+			rename(t, v.path("a"), v.root+"-first")
+			v.write("a/1.txt", "third")
+			v.write("a/2.txt", "third")
+		}
+		return now()
+	}
+	w, _ := v.e.workspace(v.ws)
+	if err := v.e.push(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	if v.exists("a/1.txt") == v.exists("a/2.txt") || !v.e.Unsettled {
+		t.Fatalf("on disk %v, unsettled %v", tree(t, v.path("a")), v.e.Unsettled)
 	}
 }

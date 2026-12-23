@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -52,6 +53,38 @@ func TestUnreadableFolderDeletesNothing(t *testing.T) {
 			}
 			v.sync()
 			v.all("readable again")
+		})
+	}
+}
+
+// With a link in the place of a file or folder, not every item was seen here: which folder holds
+// them stays unknown, and so every delete is asked about.
+func TestFolderWithALinkIsNotRecorded(t *testing.T) {
+	aliases = true
+	t.Cleanup(func() { aliases = runtime.GOOS == "darwin" })
+	for _, rel := range []string{"a", "b.txt", "empty"} {
+		t.Run(rel, func(t *testing.T) {
+			v := setup(t, fewFiles)
+			mkdir(t, v.path("empty"))
+			v.sync()
+			if err := v.e.DB.Set(folderKey(v.ws), ""); err != nil {
+				t.Fatal(err)
+			}
+			rename(t, v.path(rel), v.root+"-elsewhere")
+			if rel == "empty" { // a Finder alias
+				v.write(rel, "book\x00\x00\x00\x00mark")
+			} else if err := os.Symlink(v.root+"-elsewhere", v.path(rel)); err != nil {
+				t.Fatal(err)
+			}
+			v.sync()
+			if id := v.e.DB.Get(folderKey(v.ws)); id != "" {
+				t.Fatalf("recorded %s", id)
+			}
+			os.Remove(v.path("d.txt"))
+			v.sync()
+			if v.all("linked"); held(v) != 1 {
+				t.Fatalf("%d held, want 1", held(v))
+			}
 		})
 	}
 }

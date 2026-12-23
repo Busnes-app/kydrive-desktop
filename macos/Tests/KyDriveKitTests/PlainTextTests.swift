@@ -32,7 +32,17 @@ final class PlainTextTests: XCTestCase {
         assertPlain { ConflictRow(issue: Issue(path: $0, detail: "kept")) }
         assertPlain { ConflictRow(issue: Issue(path: "a.txt", detail: $0)) }
         assertPlain { HeldDeletesBanner(workspace: WorkspaceStatus(id: "w", name: $0, heldDeletes: 30), model: model) }
+        assertPlain { HeldDeletesBanner(workspace: WorkspaceStatus(id: "w", name: $0, heldDeletes: 30, heldReplaced: true), model: model) }
         assertPlain { AccessCheckBanner(workspace: WorkspaceStatus(id: "w", name: $0, accessCheck: true, unuploaded: 2)) }
+    }
+
+    // Files that wait because a folder was replaced are not said to be deleted.
+    func testHeldBannerText() throws {
+        let json = #"{"ID":"w","Name":"Docs","Dir":"Docs","HeldDeletes":3,"HeldQuestion":"q","HeldReplaced":true,"AccessCheck":false,"Unuploaded":0}"#
+        var w = try JSONDecoder().decode(WorkspaceStatus.self, from: Data(json.utf8))
+        XCTAssertEqual(HeldDeletesBanner.text(w), "3 items of Docs are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it.")
+        w.heldReplaced = false
+        XCTAssertEqual(HeldDeletesBanner.text(w), "3 items were deleted from Docs on this computer.")
     }
 
     // A paused workspace says so, and how much waits to upload.

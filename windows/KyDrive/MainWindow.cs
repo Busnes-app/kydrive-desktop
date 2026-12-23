@@ -331,9 +331,9 @@ sealed class MainWindow : Window
                 Severity = InfoBarSeverity.Warning,
                 IsOpen = true,
                 IsClosable = false,
-                Message = $"{w.HeldDeletes} items were deleted from {w.Name} on this computer.",
-                Content = Row(Act("Delete from " + Brand.Name + " too", () => Run(c => c.ConfirmDeletes(w.ID, w.HeldQuestion, true))),
-                              Act("Restore them", () => Run(c => c.ConfirmDeletes(w.ID, w.HeldQuestion, false)))),
+                Message = w.HeldText(),
+                Content = Row(Act(w.HeldReplaced ? "Use what is here" : "Delete from " + Brand.Name + " too", () => Run(c => c.ConfirmDeletes(w.ID, w.HeldQuestion, true))),
+                              Act(w.HeldReplaced ? "Restore from " + Brand.Name : "Restore them", () => Run(c => c.ConfirmDeletes(w.ID, w.HeldQuestion, false)))),
             });
     }
 

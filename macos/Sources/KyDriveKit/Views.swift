@@ -377,12 +377,18 @@ struct HeldDeletesBanner: View {
     let model: AppModel
     var fill = false
     var body: some View {
-        Banner(danger: false, verbatim: "\(workspace.heldDeletes) items were deleted from \(workspace.name) on this computer.", fill: fill) {
-            Button("Delete from " + Brand.name + " too") { Task { await model.confirmDeletes(workspace: workspace.id, question: workspace.heldQuestion, allow: true) } }
+        Banner(danger: false, verbatim: HeldDeletesBanner.text(workspace), fill: fill) {
+            Button(workspace.heldReplaced ? "Use what is here" : "Delete from " + Brand.name + " too") { Task { await model.confirmDeletes(workspace: workspace.id, question: workspace.heldQuestion, allow: true) } }
                 .buttonStyle(KyButtonStyle(kind: .danger))
-            Button("Restore them") { Task { await model.confirmDeletes(workspace: workspace.id, question: workspace.heldQuestion, allow: false) } }
+            Button(workspace.heldReplaced ? "Restore from " + Brand.name : "Restore them") { Task { await model.confirmDeletes(workspace: workspace.id, question: workspace.heldQuestion, allow: false) } }
                 .buttonStyle(KyButtonStyle())
         }
+    }
+
+    static func text(_ w: WorkspaceStatus) -> String {
+        w.heldReplaced
+            ? String(w.heldDeletes) + " items of " + w.name + " are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it."
+            : String(w.heldDeletes) + " items were deleted from " + w.name + " on this computer."
     }
 }
 

@@ -16,8 +16,13 @@ public sealed record DriveAccount(string ID, string Server, string User, string 
 
 // HeldQuestion names the held deletes; ConfirmDeletes sends it back.
 // AccessCheck: paused while access is checked, every file kept; Unuploaded: edits waiting.
-public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0, string? HeldQuestion = null)
+public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0, string? HeldQuestion = null, bool HeldReplaced = false)
 {
+    // HeldReplaced: they are missing from, or changed in, folders that were replaced.
+    public string HeldText() => HeldReplaced
+        ? $"{HeldDeletes} items of {Name} are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it."
+        : $"{HeldDeletes} items were deleted from {Name} on this computer.";
+
     // What a paused workspace shows, so it is never taken for a synced one.
     public string AccessCheckText() =>
         $"Access to {Name} is being checked; syncing is paused and its files are kept." + Unuploaded switch

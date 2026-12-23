@@ -190,16 +190,18 @@ Kirigami.ApplicationWindow {
                     theme: root.ky
                     kind: "warning"
                     visible: modelData.HeldDeletes > 0
-                    text: i18n("%1 items were deleted from %2 on this computer.", modelData.HeldDeletes, modelData.Name)
+                    text: modelData.HeldReplaced === true
+                        ? i18n("%1 items of %2 are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it.", modelData.HeldDeletes, modelData.Name)
+                        : i18n("%1 items were deleted from %2 on this computer.", modelData.HeldDeletes, modelData.Name)
                     KyButton {
                         theme: root.ky
                         kind: "danger"
-                        text: i18n("Delete from %1 too", brandName)
+                        text: modelData.HeldReplaced === true ? i18n("Use what is here") : i18n("Delete from %1 too", brandName)
                         onClicked: Core.confirmDeletes(modelData.ID, modelData.HeldQuestion || "", true)
                     }
                     KyButton {
                         theme: root.ky
-                        text: i18n("Restore them")
+                        text: modelData.HeldReplaced === true ? i18n("Restore from %1", brandName) : i18n("Restore them")
                         onClicked: Core.confirmDeletes(modelData.ID, modelData.HeldQuestion || "", false)
                     }
                 }

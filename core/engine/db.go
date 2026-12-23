@@ -42,12 +42,15 @@ type Workspace struct {
 	Asked         Asked // what the user is asked about them, or has confirmed
 }
 
-// Asked is the question of the large-delete guard: which items are missing, and from which
-// folder. A confirmation is for exactly those items (DB.AskedItems).
+// Asked is the question of the large-delete guard: which items are missing, or changed in a
+// folder that was replaced, and in which folders. A confirmation is for exactly those items
+// (DB.AskedItems) in exactly those folders.
 type Asked struct {
-	ID      string // made from the items and the folder; "" is no question
+	ID      string // made from the items and the folders; "" is no question
 	Root    string // the workspace folder's ID (folderID), "" where it has none, or askedGone
-	Allowed bool   // confirmed; kept until all of it is deleted
+	Folders string // the replaced folders (JSON: ID by path, "" being the workspace folder), "" is none
+	Allowed bool   // confirmed; kept until all of it is sent
+	Refused bool   // refused, with replaced folders: what changed in them is put aside next
 }
 
 type Issue struct {
@@ -71,7 +74,7 @@ CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, d
 CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('file','folder')), parent TEXT NOT NULL, name TEXT NOT NULL,
  revision INTEGER NOT NULL, digest TEXT NOT NULL, size INTEGER NOT NULL, mtime TEXT NOT NULL, path TEXT NOT NULL,
  local_size INTEGER NOT NULL, local_mtime INTEGER NOT NULL, local_inode INTEGER NOT NULL, local_ctime INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, head_back INTEGER NOT NULL DEFAULT 0, UNIQUE(workspace, path));
-CREATE TABLE IF NOT EXISTS questions(workspace TEXT PRIMARY KEY, question TEXT NOT NULL, root TEXT NOT NULL, allowed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS questions(workspace TEXT PRIMARY KEY, question TEXT NOT NULL, root TEXT NOT NULL, folders TEXT NOT NULL DEFAULT '', answer INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS question_items(workspace TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(workspace,item)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS items_parent ON items(workspace, parent);
 CREATE TABLE IF NOT EXISTS issues(id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, created INTEGER NOT NULL);
@@ -194,7 +197,7 @@ func (d *DB) leavingCause(workspace string) deleteCause {
 var leavingCauses = map[deleteCause]string{causeUnchoose: "unchoose", causeLost: "lost"}
 
 func (d *DB) workspaces(where string) ([]Workspace, error) {
-	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,COALESCE(question,''),COALESCE(root,''),COALESCE(allowed,0) FROM workspaces LEFT JOIN questions ON workspace=id ` + where + ` ORDER BY dir`)
+	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,COALESCE(question,''),COALESCE(root,''),COALESCE(folders,''),COALESCE(answer,0) FROM workspaces LEFT JOIN questions ON workspace=id ` + where + ` ORDER BY dir`)
 	if err != nil {
 		return nil, err
 	}
@@ -202,15 +205,17 @@ func (d *DB) workspaces(where string) ([]Workspace, error) {
 	var out []Workspace
 	for rows.Next() {
 		var w Workspace
-		if err := rows.Scan(&w.ID, &w.Name, &w.Dir, &w.Cursor, &w.Deletes, &w.Asked.ID, &w.Asked.Root, &w.Asked.Allowed); err != nil {
+		var answer int
+		if err := rows.Scan(&w.ID, &w.Name, &w.Dir, &w.Cursor, &w.Deletes, &w.Asked.ID, &w.Asked.Root, &w.Asked.Folders, &answer); err != nil {
 			return nil, err
 		}
+		w.Asked.Allowed, w.Asked.Refused = answer == answerYes, answer == answerNo
 		out = append(out, w)
 	}
 	return out, rows.Err()
 }
 
-// PutWorkspace records w, all but its question (Ask, Allow, EndAsked).
+// PutWorkspace records w, all but its question (Ask, Allow, Refuse, EndAsked).
 func (d *DB) PutWorkspace(w Workspace) error {
 	_, err := d.db.Exec(`INSERT INTO workspaces(id,name,dir,cursor,deletes) VALUES(?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET name=excluded.name, dir=excluded.dir, cursor=excluded.cursor, deletes=excluded.deletes`,
@@ -218,16 +223,19 @@ func (d *DB) PutWorkspace(w Workspace) error {
 	return err
 }
 
-// Ask records that the deletes of items, missing from the folder root, wait for the user's
-// answer to question id. A confirmation given before is over. allow_deletes is an older
+// The answers in questions; 0 is none yet.
+const answerYes, answerNo = 1, 2
+
+// Ask records that items, missing from the folder root or changed in the replaced folders,
+// wait for the user's answer to question id. A confirmation given before is over. allow_deletes is an older
 // release's confirmation, which was for any delete: it stays 0, so that one asks again.
-func (d *DB) Ask(workspace, id, root string, items []string) error {
+func (d *DB) Ask(workspace, id, root, folders string, items []string) error {
 	tx, err := d.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO questions(workspace,question,root,allowed) VALUES(?,?,?,0)`, workspace, id, root); err != nil {
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO questions(workspace,question,root,folders) VALUES(?,?,?,?)`, workspace, id, root, folders); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM question_items WHERE workspace=?`, workspace); err != nil {
@@ -246,7 +254,7 @@ func (d *DB) Ask(workspace, id, root string, items []string) error {
 
 // Allow confirms question id, and reports whether that is the one asked.
 func (d *DB) Allow(workspace, id string) (bool, error) {
-	res, err := d.db.Exec(`UPDATE questions SET allowed=1 WHERE workspace=? AND question=?`, workspace, id)
+	res, err := d.db.Exec(`UPDATE questions SET answer=? WHERE workspace=? AND question=?`, answerYes, workspace, id)
 	if err != nil {
 		return false, err
 	}
@@ -254,7 +262,19 @@ func (d *DB) Allow(workspace, id string) (bool, error) {
 	return n == 1, err
 }
 
-// EndAsked forgets workspace's question and any confirmation of it.
+// Refuse keeps the refusal of workspace's question until a push has acted on it.
+func (d *DB) Refuse(workspace string) error {
+	_, err := d.db.Exec(`UPDATE questions SET answer=? WHERE workspace=?`, answerNo, workspace)
+	return err
+}
+
+// AskedIn moves workspace's question to the folder root.
+func (d *DB) AskedIn(workspace, root string) error {
+	_, err := d.db.Exec(`UPDATE questions SET root=? WHERE workspace=?`, root, workspace)
+	return err
+}
+
+// EndAsked forgets workspace's question and any answer to it.
 func (d *DB) EndAsked(workspace string) error {
 	for _, q := range []string{`DELETE FROM questions WHERE workspace=?`, `DELETE FROM question_items WHERE workspace=?`, `UPDATE workspaces SET deletes=0,allow_deletes=0 WHERE id=?`} {
 		if _, err := d.db.Exec(q, workspace); err != nil {

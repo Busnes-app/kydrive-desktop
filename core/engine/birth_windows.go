@@ -2,6 +2,7 @@ package engine
 
 import (
 	"io/fs"
+	"os"
 	"syscall"
 )
 
@@ -11,4 +12,13 @@ func birth(_ string, fi fs.FileInfo) int64 {
 		return st.CreationTime.Nanoseconds()
 	}
 	return 0
+}
+
+// openedBirth is birth of the open folder f.
+func openedBirth(f *os.File, _ fs.FileInfo) int64 {
+	var info syscall.ByHandleFileInformation
+	if syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &info) != nil {
+		return 0
+	}
+	return info.CreationTime.Nanoseconds()
 }

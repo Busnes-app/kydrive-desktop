@@ -48,6 +48,7 @@ type WorkspaceStatus struct {
 	ID, Name, Dir string
 	HeldDeletes   int    // local deletes waiting for ConfirmDeletes
 	HeldQuestion  string // names exactly those; ConfirmDeletes sends it back
+	HeldReplaced  bool   // they are missing from, or changed in, folders that were replaced
 	AccessCheck   bool   // access is being checked: nothing syncs, every file is kept
 	Unuploaded    int    // while AccessCheck: files added or edited here that have not uploaded
 }
@@ -63,7 +64,7 @@ func (c *Core) Status(_ struct{}, out *Status) error {
 		checking, unuploaded := d.db.AccessCheck(w.ID)
 		s := WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded}
 		if w.Deletes > 0 {
-			s.HeldQuestion = w.Asked.ID
+			s.HeldQuestion, s.HeldReplaced = w.Asked.ID, w.Asked.Folders != ""
 		}
 		out.Workspaces = append(out.Workspaces, s)
 	}
