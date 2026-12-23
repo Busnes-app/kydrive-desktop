@@ -508,7 +508,7 @@ func TestLargeDeletePauses(t *testing.T) {
 		t.Fatalf("held deletes %d", ws[0].Deletes)
 	}
 	t.Run("refuse restores", func(t *testing.T) {
-		v.e.ConfirmDeletes(v.ws, false)
+		v.answer(false)
 		v.sync()
 		if got := tree(t, v.path("")); len(got) != 30 {
 			t.Fatalf("local has %d files", len(got))
@@ -519,7 +519,7 @@ func TestLargeDeletePauses(t *testing.T) {
 			os.Remove(v.path(fmt.Sprintf("f%02d.txt", i)))
 		}
 		v.sync()
-		v.e.ConfirmDeletes(v.ws, true)
+		v.answer(true)
 		v.sync()
 		if n := len(v.r.Paths(t, v.ws)); n != 5 {
 			t.Fatalf("server has %d files", n)

@@ -201,8 +201,11 @@ func folderName(name string) string {
 	return name
 }
 
-// ConfirmDeletes answers the large-delete guard. Refusing re-downloads what was deleted.
-func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
+// ConfirmDeletes answers the large-delete guard. Refusing re-downloads what was deleted; of what
+// changed in a replaced folder both versions are kept (sight.refuse).
+// Allowing is an answer to question (Asked.ID), so it covers what the user was shown and
+// nothing that went missing since: to an older question it is refused.
+func (e *Engine) ConfirmDeletes(workspace, question string, allow bool) error {
 	ws, err := e.DB.Workspaces()
 	if err != nil {
 		return err
@@ -212,12 +215,21 @@ func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
 			return err
 		}
 		if w.ID == workspace {
-			if allow {
-				w.AllowDeletes = true
-			} else {
+			if !allow {
 				w.Deletes, w.Cursor = 0, -1
+				end := e.DB.EndAsked
+				if w.Asked.Folders != "" {
+					end = e.DB.Refuse
+				}
+				return errors.Join(end(w.ID), e.DB.PutWorkspace(w))
 			}
-			return e.DB.PutWorkspace(w)
+			if w.Deletes == 0 {
+				return nil // nothing waits any more
+			}
+			if ok, err := e.DB.Allow(w.ID, question); ok || err != nil {
+				return err
+			}
+			return fmt.Errorf("the files missing from %s are not the ones you were asked about any more. Nothing was sent to %s; look at the new question", w.Name, brand.Name)
 		}
 	}
 	return fmt.Errorf("workspace %s is not synced", workspace)
@@ -225,6 +237,57 @@ func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
 
 // Sync runs one full pass over every chosen workspace: pull, then a scan and push.
 func (e *Engine) Sync(ctx context.Context) error { return e.fail(e.sync(ctx, true)) }
+
+// madePrefix names a folder until it is moved into its place. One that a crash left is empty.
+const madePrefix = ".kydrive-new-"
+
+// makeWorkspaceFolder makes the folder at p, where nothing may be, and returns its ID
+// (folderID). The ID is read from the open folder under a name of its own, which is then moved
+// into place without replacing anything, so it is never that of another folder that took the
+// place meanwhile. It is "" where that cannot be told: a disk with no safe move, or no folder IDs.
+func (e *Engine) makeWorkspaceFolder(p string) (string, error) {
+	if err := os.MkdirAll(e.Root, 0o755); err != nil {
+		return "", err
+	}
+	left, err := os.ReadDir(e.Root)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range left {
+		if strings.HasPrefix(d.Name(), madePrefix) {
+			os.Remove(filepath.Join(e.Root, d.Name())) // only if empty
+		}
+	}
+	made := filepath.Join(e.Root, madePrefix+crand.Text())
+	if err := os.Mkdir(made, 0o755); err != nil {
+		return "", err
+	}
+	id, err := idAt(made)
+	if err == nil {
+		err = renameNew(made, p)
+	}
+	if err != nil {
+		os.Remove(made)
+	}
+	if errors.Is(err, errNoSafeMove) {
+		return "", os.Mkdir(p, 0o755)
+	}
+	return id, err
+}
+
+// idAt is the ID (folderID) of the folder at p. It is closed again: Windows moves no open one.
+func idAt(p string) (string, error) {
+	r, err := os.OpenRoot(p)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	id, born, err := opened(r)
+	return folderID(id, born), err
+}
+
+// testMade, set only by tests, runs once the workspace folder is made for confirmed deletes.
+var testMade func()
 
 // Poll pulls server changes only.
 func (e *Engine) Poll(ctx context.Context) error { return e.fail(e.sync(ctx, false)) }
@@ -312,7 +375,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			failed = errors.Join(failed, fmt.Errorf("%s: %s is a link; %s does not sync through links. Move the folder back to sync it", w.Name, e.dir(w), brand.Name))
 			continue
 		}
-		if w.Cursor >= 0 && !w.AllowDeletes && list[i].Role != "reader" && missing(e.dir(w)) {
+		if w.Cursor >= 0 && !(w.Asked.Allowed && w.Asked.Root == AskedGone) && list[i].Role != "reader" && missing(e.dir(w)) {
 			// A pull would recreate the folder and the push then trash what is missing from it,
 			// so the guard is armed first. Confirmed deletes still pull first: the server may
 			// have new files in the folders about to be trashed.
@@ -329,6 +392,25 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 				continue // held for ConfirmDeletes
 			}
 		}
+		if w.Asked.Allowed && w.Asked.Root == AskedGone && local {
+			// The pull needs a folder. Only this one, made here, is covered by the answer about
+			// the folder that was missing; one that someone else put there is asked about.
+			id, err := e.makeWorkspaceFolder(e.dir(w))
+			if err != nil && !errors.Is(err, fs.ErrExist) {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+				continue
+			}
+			if testMade != nil {
+				testMade()
+			}
+			if id != "" {
+				if err := e.DB.AskedIn(w.ID, id); err != nil {
+					return err
+				}
+				w.Asked.Root = id // or the pull puts off what changed there (unanswered), and the push trashes it unseen
+			}
+		}
+		w.reader = list[i].Role == "reader"
 		err := e.pull(ctx, w, list[i].Head)
 		if refused(err) {
 			if err := e.suspect(w, again, true); err != nil {
@@ -1428,8 +1510,12 @@ func (e *Engine) sameContent(p, digest string) bool {
 		return false
 	}
 	defer f.Close()
+	return e.sameBytes(f, digest)
+}
+
+func (e *Engine) sameBytes(r io.Reader, digest string) bool {
 	h := sha256.New()
-	if _, err := io.Copy(h, cancelReader{e, f}); err != nil {
+	if _, err := io.Copy(h, cancelReader{e, r}); err != nil {
 		return false
 	}
 	return hex.EncodeToString(h.Sum(nil)) == digest

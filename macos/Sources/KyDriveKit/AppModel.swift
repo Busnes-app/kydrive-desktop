@@ -171,8 +171,9 @@ public final class AppModel: ObservableObject {
 
     func unlink(removeFiles: Bool) async { await act("RemoveAccount", ["RemoveFiles": removeFiles]); await selectAccount("") }
     func pause(_ paused: Bool) async { await act("Pause", ["Paused": paused]) }
-    func confirmDeletes(workspace: String, allow: Bool) async {
-        await act("ConfirmDeletes", ["Workspace": workspace, "Allow": allow])
+    // question is the one that was shown (heldQuestion): the core refuses to delete for an older one.
+    func confirmDeletes(workspace: String, question: String, allow: Bool) async {
+        await act("ConfirmDeletes", ["Workspace": workspace, "Question": question, "Allow": allow])
     }
     func choose(_ ids: [String]) async {
         await act("Choose", ["IDs": ids])
