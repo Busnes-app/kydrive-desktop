@@ -53,8 +53,8 @@ private slots:
     void eachAppHasItsOwnId()
     {
         const bool ky = QStringLiteral(KY_BRAND_NAME) == QLatin1String("KyDrive");
-        QCOMPARE(QStringLiteral(KY_APP_ID) == QLatin1String("com.kysecurity.drive"), ky);
-        QCOMPARE(QStringLiteral(KY_STATE) == QLatin1String("kydrive"), ky);
+        QCOMPARE(QStringLiteral(KY_APP_ID), ky ? QStringLiteral("com.kysecurity.drive") : QStringLiteral("com.krotri.drive"));
+        QCOMPARE(QStringLiteral(KY_STATE), ky ? QStringLiteral("kydrive") : QStringLiteral("krotri-drive"));
         QCOMPARE(QStringLiteral(KY_PROGRAM), ky ? QStringLiteral("kydrive-desktop") : QStringLiteral("krotri-drive"));
         QCOMPARE(QStringLiteral(KY_CORE), ky ? QStringLiteral("kydrive-sync") : QStringLiteral("krotri-drive-sync"));
         QVERIFY(Autostart::defaultFile().endsWith(QStringLiteral("/autostart/" KY_APP_ID ".desktop")));

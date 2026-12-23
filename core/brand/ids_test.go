@@ -18,6 +18,9 @@ func TestEachAppKeepsItsOwnPlaces(t *testing.T) {
 	if ky.ID != "com.kysecurity.drive" || ky.State != "kydrive" || ky.Folder != "KyDrive" || ky.App != "kydrive-desktop" || ky.Core != "kydrive-sync" {
 		t.Errorf("KyDrive moved: %+v", ky)
 	}
+	if krotri.ID != "com.krotri.drive" || krotri.State != "krotri-drive" || krotri.Folder != "Krotri Drive" || krotri.App != "krotri-drive" || krotri.Core != "krotri-drive-sync" {
+		t.Errorf("Krotri Drive moved: %+v", krotri)
+	}
 	if ky.ID == krotri.ID || ky.State == krotri.State || ky.Folder == krotri.Folder || ky.App == krotri.App || ky.Core == krotri.Core {
 		t.Errorf("the apps share something: %+v %+v", ky, krotri)
 	}

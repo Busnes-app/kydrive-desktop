@@ -3,6 +3,7 @@
     python3 scripts/test_channel.py"""
 
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -52,9 +53,28 @@ class Channel(unittest.TestCase):
     def test_nothing_to_publish(self):
         self.refused("no app", "ky", self.repo())
 
-    @unittest.skipUnless("placeholder" in KROTRI, "the owner has chosen Krotri Drive's ID")
-    def test_placeholder(self):
-        self.refused("placeholder", "krotri", self.repo((KROTRI, "Krotri Drive")))
+    def test_the_ids_are_permanent(self):
+        self.assertEqual((KY, KROTRI), ("com.kysecurity.drive", "com.krotri.drive"))
+
+    def test_krotri_drive_passes(self):
+        code, out = self.check("krotri", self.repo((KROTRI, "Krotri Drive")))
+        self.assertEqual(code, 0, out)
+
+    def test_kydrive_under_krotris_id(self):
+        self.refused("KyDrive", "krotri", self.repo((KROTRI, "KyDrive")))
+
+    def test_another_id_in_the_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for part in ("scripts", "linux/packaging", "assets"):
+                (Path(tmp) / part).mkdir(parents=True)
+            for f in ("scripts/check-channel.py", "assets/brand-build.json", "assets/brand-build-ky.json"):
+                shutil.copy(ROOT / f, Path(tmp) / f)
+            moved = {**APPS, "krotri": {**APPS["krotri"], "id": "com.krotri.files"}}
+            (Path(tmp) / "linux/packaging/apps.json").write_text(json.dumps(moved))
+            r = subprocess.run([Path(tmp) / "scripts/check-channel.py", "krotri", self.repo(("com.krotri.files", "Krotri Drive"))],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("not com.krotri.drive", r.stderr)
 
 
 if __name__ == "__main__":

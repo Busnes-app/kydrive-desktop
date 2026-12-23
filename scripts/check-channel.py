@@ -4,8 +4,8 @@
     check-channel.py ky build-flatpak/repo
 
 An update replaces the app a person already has, so KyDrive's channel may hold nothing but KyDrive.
-The IDs are in linux/packaging/apps.json; one that is still a placeholder is refused, because an ID
-can never change after a release. Needs ostree."""
+The IDs are in linux/packaging/apps.json. One can never change after a release, so this check also
+holds that file to the IDs the owner chose. Needs ostree."""
 
 import json
 import subprocess
@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
+IDS = {"ky": "com.kysecurity.drive", "krotri": "com.krotri.drive"}
 
 
 def ostree(repo, *args):
@@ -21,8 +22,8 @@ def ostree(repo, *args):
 
 def main(app, repo):
     app_id = json.loads((root / "linux/packaging/apps.json").read_text())[app]["id"]
-    if "placeholder" in app_id:
-        sys.exit(f"{app_id} is a placeholder. The owner chooses the ID in linux/packaging/apps.json before any release.")
+    if app_id != IDS[app]:
+        sys.exit(f"linux/packaging/apps.json says {app_id}, not {IDS[app]}: installed copies would get no more updates.")
     build = {"ky": "brand-build-ky.json", "krotri": "brand-build.json"}[app]
     want = json.loads((root / "assets" / build).read_text())["products"]["kydrive"]["native"]["name"]
     names = []

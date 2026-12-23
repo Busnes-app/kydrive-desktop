@@ -57,8 +57,8 @@ This builds KyDrive, which asks for the address of a server. `-DKY_BRAND=krotri`
 built by `go build -tags krotri -o krotri-drive-sync`, builds Krotri Drive, which offers Krotri Account
 (`drive.krotri.app`) first. They are two apps with their own application ID, programs
 (`krotri-drive` and `krotri-drive-sync`), sync folder, state folder and keyring entries
-(`linux/packaging/apps.json`), so both can be installed, as Flatpaks or into one prefix. Krotri Drive's ID is a
-placeholder; do not publish it. To test it against staging, start it with
+(`linux/packaging/apps.json`), so both can be installed, as Flatpaks or into one prefix. Krotri Drive's ID is
+`com.krotri.drive`. It is not released yet. To test it against staging, start it with
 `KROTRI_DOMAIN=staging.krotri.app`; domains outside `krotri.app` are ignored.
 
 The tag `httpsonly`, which the Flatpak uses, leaves out plain http to a server on the same machine;
