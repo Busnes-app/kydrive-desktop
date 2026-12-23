@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -137,6 +138,34 @@ func (v *env) remote(rel string) string {
 		v.t.Fatalf("%s is not on the server", rel)
 	}
 	return string(b)
+}
+
+// The state database is the file at its path, whatever characters a folder above it has.
+func TestStateInAFolderWithAnOddName(t *testing.T) {
+	for _, name := range []string{"a#b", "100%", "a%41b", "a?mode=memory&b", "a b ü"} {
+		if runtime.GOOS == "windows" && strings.Contains(name, "?") {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), name, "state.db")
+			if err := os.Mkdir(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, was := range []string{"", "kept"} {
+				db, err := Open(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var mode string
+				err = errors.Join(db.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode))
+				got := db.Get("x")
+				err = errors.Join(err, db.Set("x", "kept"), db.Close())
+				if fi, serr := os.Stat(file); err != nil || serr != nil || fi.Size() == 0 || got != was || mode != "wal" {
+					t.Fatalf("%v, %v, read %q, want %q, journal %s", err, serr, got, was, mode)
+				}
+			}
+		})
+	}
 }
 
 // tree lists every regular file under dir, relative and slash-separated.
