@@ -8,4 +8,5 @@ const (
 	State   = "krotri-drive"
 	Folder  = "Krotri Drive"
 	Keyring = "Krotri Drive"
+	Core    = "krotri-drive-sync"
 )

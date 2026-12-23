@@ -217,7 +217,11 @@ jobs:
           FILE: ${{ matrix.file }}
         run: scripts/flatpak.sh "$FILE"
       - name: Both binaries are in the bundle
-        run: test -x build-flatpak/app/files/bin/kydrive-sync && test -x build-flatpak/app/files/bin/kydrive-desktop
+        env:
+          KY_BRAND: ${{ matrix.brand }}
+        run: |
+          python3 -Ic 'import json, sys; a = json.load(open(sys.argv[1]))[sys.argv[2]]; print(a["app"], a["core"], sep="\n")' linux/packaging/apps.json "$KY_BRAND" | sort > "$RUNNER_TEMP/want"
+          find build-flatpak/app/files/bin -type f -perm -100 -printf '%f\n' | sort | diff "$RUNNER_TEMP/want" -
       - name: Validate metadata
         run: |
           appstreamcli validate --no-net build-flatpak/app/files/share/metainfo/*.metainfo.xml

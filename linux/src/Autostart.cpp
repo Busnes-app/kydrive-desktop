@@ -86,7 +86,7 @@ void Autostart::setEnabled(bool on)
         msg << QString() << QVariantMap{{QStringLiteral("handle_token"), token},
                                         {QStringLiteral("reason"), tr("Keep your %1 folder in sync after you sign in.").arg(QStringLiteral(KY_BRAND_NAME))},
                                         {QStringLiteral("autostart"), on},
-                                        {QStringLiteral("commandline"), QStringList{QStringLiteral("kydrive-desktop"), QStringLiteral("--background")}}};
+                                        {QStringLiteral("commandline"), QStringList{QStringLiteral(KY_PROGRAM), QStringLiteral("--background")}}};
         if (const QDBusMessage reply = bus.call(msg); reply.type() == QDBusMessage::ErrorMessage) {
             bus.disconnect(QStringLiteral("org.freedesktop.portal.Desktop"), m_request, QStringLiteral("org.freedesktop.portal.Request"),
                            QStringLiteral("Response"), this, SLOT(portalResponse(uint, QVariantMap)));

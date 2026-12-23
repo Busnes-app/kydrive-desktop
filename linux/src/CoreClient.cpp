@@ -224,7 +224,7 @@ void CoreClient::replaceIfOlder()
 }
 
 // Q8: the released 0.6.0 core reports no version and has no Quit. While it is idle it is sent
-// SIGTERM, once, after checking the socket's peer is this user's kydrive-sync; the next call
+// SIGTERM, once, after checking the socket's peer is this user's core; the next call
 // then starts this shell's core. A peer that cannot be seen (the Flatpak's own PID namespace),
 // or an unversioned core still answering a minute later, leaves a notice instead.
 void CoreClient::endUnversioned()
@@ -242,7 +242,7 @@ void CoreClient::endUnversioned()
             const ssize_t n = pidfd < 0 ? -1 : readlink(QStringLiteral("/proc/%1/exe").arg(peer.pid).toLocal8Bit().constData(), exe, sizeof exe - 1);
             // An upgraded package leaves "/usr/bin/kydrive-sync (deleted)".
             const QString name = n > 0 ? QFileInfo(QString::fromLocal8Bit(exe, n)).fileName() : QString();
-            const bool ended = (name == QStringLiteral("kydrive-sync") || name == QStringLiteral("kydrive-sync (deleted)"))
+            const bool ended = (name == QStringLiteral(KY_CORE) || name == QStringLiteral(KY_CORE " (deleted)"))
                 && syscall(SYS_pidfd_send_signal, pidfd, SIGTERM, nullptr, 0) == 0;
             if (pidfd >= 0)
                 close(pidfd);

@@ -2,7 +2,7 @@
 Type=Application
 Name=@KY_NAME@
 Comment=Keep @KY_NAME@ workspaces in a folder on this device
-Exec=kydrive-desktop
+Exec=@KY_PROGRAM@
 Icon=@KY_APP_ID@
 Categories=Network;FileTransfer;Qt;KDE;
 X-GNOME-Autostart-enabled=true

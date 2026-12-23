@@ -10,15 +10,18 @@ out=$(realpath -m "${1:?usage: KY_BRAND=ky|krotri scripts/flatpak.sh OUTPUT.flat
 cd "$(dirname "$0")/.."
 dir=linux/packaging/flatpak
 manifest=$dir/com.kysecurity.drive.yml
-id=$(python3 -Ic 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["id"])' linux/packaging/apps.json "$brand") \
+names=$(python3 -Ic 'import json, sys; a = json.load(open(sys.argv[1]))[sys.argv[2]]; print(a["id"], a["app"], a["core"])' linux/packaging/apps.json "$brand") \
   || { echo "KY_BRAND must be ky or krotri, not '$brand'" >&2; exit 2; }
+read -r id app core <<<"$names"
 if [ "$brand" = krotri ]; then
-  # The same manifest with Krotri Drive's ID, folders and switches, beside the original for its relative paths.
+  # The same manifest with Krotri Drive's ID, folders, program names and switches, beside the original for its relative paths.
   krotri=$dir/.krotri.yml
   trap 'rm -f "$krotri"' EXIT
   sed -e "s/com\.kysecurity\.drive/$id/" -e 's|~/KyDrive|~/Krotri Drive|' -e 's/-DKY_BRAND=ky/-DKY_BRAND=krotri/' \
-    -e 's/go build -tags=httpsonly /go build -tags=krotri,httpsonly /' "$manifest" >"$krotri"
-  if ! grep -q -- '-DKY_BRAND=krotri' "$krotri" || ! grep -q 'build -tags=krotri,httpsonly ' "$krotri" || grep -q '~/KyDrive\|kysecurity' "$krotri"; then
+    -e 's/go build -tags=httpsonly /go build -tags=krotri,httpsonly /' \
+    -e "s/^command: .*/command: $app/" -e "s|/app/bin/kydrive-sync|/app/bin/$core|" "$manifest" >"$krotri"
+  if ! grep -q -- '-DKY_BRAND=krotri' "$krotri" || ! grep -q 'build -tags=krotri,httpsonly ' "$krotri" || ! grep -qx "command: $app" "$krotri" \
+    || ! grep -q -- "-o /app/bin/$core " "$krotri" || grep -q '~/KyDrive\|kysecurity' "$krotri"; then
     echo "the manifest changed: it does not become Krotri Drive's" >&2; exit 1
   fi
   manifest=$krotri

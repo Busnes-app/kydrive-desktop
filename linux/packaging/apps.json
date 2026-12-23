@@ -1,4 +1,4 @@
 {
-  "ky": {"id": "com.kysecurity.drive", "state": "kydrive", "folder": "KyDrive"},
-  "krotri": {"id": "app.krotri.placeholder", "state": "krotri-drive", "folder": "Krotri Drive"}
+  "ky": {"id": "com.kysecurity.drive", "state": "kydrive", "folder": "KyDrive", "app": "kydrive-desktop", "core": "kydrive-sync"},
+  "krotri": {"id": "app.krotri.placeholder", "state": "krotri-drive", "folder": "Krotri Drive", "app": "krotri-drive", "core": "krotri-drive-sync"}
 }

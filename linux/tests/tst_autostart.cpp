@@ -22,6 +22,7 @@ public:
     struct Request {
         QString path;
         bool autostart;
+        QStringList command;
     };
     QList<Request> requests;
 
@@ -38,7 +39,8 @@ public Q_SLOTS:
         const QString path = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
                                  .arg(QDBusConnection::sessionBus().baseService().mid(1).replace(QLatin1Char('.'), QLatin1Char('_')),
                                       options.value(QStringLiteral("handle_token")).toString());
-        requests.append({path, options.value(QStringLiteral("autostart")).toBool()});
+        requests.append({path, options.value(QStringLiteral("autostart")).toBool(),
+                         options.value(QStringLiteral("commandline")).toStringList()});
         return QDBusObjectPath(path);
     }
 };
@@ -53,6 +55,8 @@ private slots:
         const bool ky = QStringLiteral(KY_BRAND_NAME) == QLatin1String("KyDrive");
         QCOMPARE(QStringLiteral(KY_APP_ID) == QLatin1String("com.kysecurity.drive"), ky);
         QCOMPARE(QStringLiteral(KY_STATE) == QLatin1String("kydrive"), ky);
+        QCOMPARE(QStringLiteral(KY_PROGRAM), ky ? QStringLiteral("kydrive-desktop") : QStringLiteral("krotri-drive"));
+        QCOMPARE(QStringLiteral(KY_CORE), ky ? QStringLiteral("kydrive-sync") : QStringLiteral("krotri-drive-sync"));
         QVERIFY(Autostart::defaultFile().endsWith(QStringLiteral("/autostart/" KY_APP_ID ".desktop")));
         // KDBusService makes the bus name so; a Flatpak may own no other than its ID.
         QStringList bus = QStringLiteral(KY_APP_DOMAIN).split(QLatin1Char('.'));
@@ -153,6 +157,7 @@ private slots:
         a.setEnabled(true);
         a.setEnabled(false); // while the first is open
         QCOMPARE(portal.requests.size(), 1);
+        QCOMPARE(portal.requests[0].command, (QStringList{QStringLiteral(KY_PROGRAM), Autostart::backgroundArg()}));
         portal.answer(0, 0, true);
         QTRY_COMPARE(portal.requests.size(), 2);
         QVERIFY(!portal.requests[1].autostart);
