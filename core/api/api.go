@@ -140,7 +140,8 @@ type Client struct {
 	Pins  *Pins // the session's TLS pin; nil sends over system trust alone (linking)
 }
 
-// Fresh is c on connections of its own, with the same credential and pin.
+// Fresh is c on connections of its own, each closed after its answer, with the same credential
+// and pin.
 func (c *Client) Fresh() *Client {
 	f := *c
 	if c.Pins != nil {
@@ -155,7 +156,9 @@ func (c *Client) Fresh() *Client {
 		tr, ok = http.DefaultTransport.(*http.Transport)
 	}
 	if ok {
-		base.Transport = tr.Clone()
+		tr = tr.Clone()
+		tr.DisableKeepAlives = true // nobody closes this copy, so it keeps no connection
+		base.Transport = tr
 	}
 	f.HTTP = &base
 	return &f
