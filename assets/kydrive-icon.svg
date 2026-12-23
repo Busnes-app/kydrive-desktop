@@ -1,6 +1,6 @@
 <!-- The Krotri Drive icon: the suite's Drive mark (krotri-site assets/icons/drive.svg) on Heather. scripts/icons.sh renders every app icon from this file. #b0a5c3 is white at 52% over the tile. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254">
-  <rect x="163" y="162" width="927" height="928" rx="203" fill="#5b4482"/>
+  <rect x="163" y="162" width="928" height="928" rx="203" fill="#5b4482"/>
   <g transform="translate(199.6 199.1) scale(13.34)">
     <path fill="#b0a5c3" d="M10,18.5 A4.5,4.5 0 0 1 14.5,14 L25.2,14 A4.5,4.5 0 0 1 28.8,15.8 L31.8,19.8 L49.5,19.8 A4.5,4.5 0 0 1 54,24.3 L54,25.6 L10,25.6 Z"/>
     <path fill="#b0a5c3" d="M10,28 L54,28 L54,46.5 A4.5,4.5 0 0 1 49.5,51 L14.5,51 A4.5,4.5 0 0 1 10,46.5 Z"/>

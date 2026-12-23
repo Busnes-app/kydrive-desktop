@@ -11,8 +11,8 @@ trap 'rm -rf "$tmp"' EXIT
 
 # The edge-to-edge view: the rounded square's own box.
 crop() { # svg out
-	sed 's/width="1254" height="1254" viewBox="0 0 1254 1254"/width="927" height="928" viewBox="163 162 927 928"/' "$1" >"$2"
-	grep -q 'viewBox="163 162 927 928"' "$2" || { echo "crop failed: the header of $1 changed" >&2; exit 1; }
+	sed 's/width="1254" height="1254" viewBox="0 0 1254 1254"/width="928" height="928" viewBox="163 162 928 928"/' "$1" >"$2"
+	grep -q 'viewBox="163 162 928 928"' "$2" || { echo "crop failed: the header of $1 changed" >&2; exit 1; }
 }
 crop "$src" "$tmp/full.svg"
 crop "$root/assets/kydrive-icon-ky.svg" "$tmp/ky.svg"
