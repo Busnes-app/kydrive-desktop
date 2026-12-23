@@ -33,7 +33,7 @@ func main() {
 	case len(os.Args) > 1 && os.Args[1] == "ctl":
 		os.Exit(ctl(sock, os.Args[2:]))
 	case len(os.Args) > 1:
-		fmt.Fprintln(os.Stderr, "usage: kydrive-sync [ctl METHOD [JSON-PARAMS]]")
+		fmt.Fprintln(os.Stderr, "usage: "+brand.Core+" [ctl METHOD [JSON-PARAMS]]")
 		os.Exit(2)
 	}
 	if runtime.GOOS == "windows" {
@@ -49,7 +49,7 @@ func main() {
 		log.Fatal("could not initialize KyDrive; check state permissions and whether another core is running")
 	}
 	ln, err := d.listen()
-	if errors.Is(err, errRootUsed) {
+	if errors.Is(err, errRootUsed) || errors.Is(err, errRootLock) {
 		log.Fatal(err)
 	}
 	if err != nil {
@@ -118,7 +118,7 @@ func moveState(old, dir string) error {
 
 func ctl(sock string, args []string) int {
 	if len(args) == 0 || len(args) > 2 {
-		fmt.Fprintln(os.Stderr, "usage: kydrive-sync ctl METHOD [JSON-PARAMS]\nmethods: Accounts AddAccount RemoveAccount Status Link SignIn CancelLink Unlink Workspaces Choose Pause Conflicts Activity ConfirmDeletes Files FilePath MoveFile DeleteFile AddFile Quit")
+		fmt.Fprintln(os.Stderr, "usage: "+brand.Core+" ctl METHOD [JSON-PARAMS]\nmethods: Accounts AddAccount RemoveAccount Status Link SignIn CancelLink Unlink Workspaces Choose Pause Conflicts Activity ConfirmDeletes Files FilePath MoveFile DeleteFile AddFile Quit")
 		return 2
 	}
 	params := "{}"

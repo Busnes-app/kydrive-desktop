@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -50,4 +52,74 @@ func TestTwoAppsNeverSyncOneFolder(t *testing.T) {
 		t.Fatalf("after the first app ended: %v", err)
 	}
 	again.Close()
+}
+
+// A lock that cannot be had is no permission to sync: not at the start, nor in a later pass.
+func TestNoSyncWithoutTheFolderLock(t *testing.T) {
+	core := func(root string) *daemon {
+		state := t.TempDir()
+		d, err := newDaemon(state, root, filepath.Join(state, "s"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.db.Close() })
+		return d
+	}
+	for _, no := range []syscall.Errno{syscall.ENOLCK, syscall.EOPNOTSUPP, syscall.EBADF} {
+		flock = func(int, int) error { return no }
+		_, err := core(t.TempDir()).listen()
+		flock = syscall.Flock
+		if !errors.Is(err, errRootLock) {
+			t.Errorf("%v: %v", no, err)
+		}
+	}
+	// A link in the lock's place leads out of the folder.
+	linked, outside := t.TempDir(), filepath.Join(t.TempDir(), "x")
+	if err := os.Symlink(outside, filepath.Join(linked, rootLock)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core(linked).listen(); !errors.Is(err, errRootLock) || strings.Contains(err.Error(), linked) {
+		t.Errorf("link: %v", err)
+	}
+	if _, err := os.Lstat(outside); err == nil {
+		t.Error("the link was followed")
+	}
+
+	// The folder is made after the start, and another app has it by then.
+	root := filepath.Join(t.TempDir(), "late")
+	d := core(root)
+	ln, err := d.listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.Create(filepath.Join(root, rootLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	d.token, d.state = "t", "idle"
+	d.pass(t.Context(), true)
+	if d.state != "error" || d.lastErr != errRootUsed.Error() {
+		t.Errorf("a pass in another app's folder: %s %q", d.state, d.lastErr)
+	}
+	other.Close()
+	if err := d.holdRoot(root); err != nil {
+		t.Errorf("after the other app ended: %v", err)
+	}
+	// Someone removes the lock file: the core takes the new one instead of trusting the old.
+	if err := os.Remove(filepath.Join(root, rootLock)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.holdRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := core(root).holdRoot(root); !errors.Is(err, errRootUsed) {
+		t.Errorf("after the lock file was replaced: %v", err)
+	}
 }

@@ -42,15 +42,15 @@ type daemon struct {
 	open            func(url string) error
 	exit            func(code int) // os.Exit; Quit calls it
 
-	lock             *os.File        // held for the daemon's life: one core per state directory
-	rootLocks        []*os.File      // held likewise: one app per sync folder
-	memory           *engine.Memory  // retry backoff and announced failures, across passes
-	work             sync.Mutex      // one engine operation at a time
-	mu               sync.Mutex      // guards the fields below
-	key              *api.SigningKey // signs token's requests; nil for a computer linked before signing
-	pin              api.Pin         // token's TLS pin, kept with it in the keyring
-	pins             *api.Pins       // enforces pin for token's session
-	credentialUnread bool            // saved credential/pin unavailable: recover before reauthentication
+	lock             *os.File            // held for the daemon's life: one core per state directory
+	rootLocks        map[string]*os.File // by folder, held likewise: one app per sync folder
+	memory           *engine.Memory      // retry backoff and announced failures, across passes
+	work             sync.Mutex          // one engine operation at a time
+	mu               sync.Mutex          // guards the fields below
+	key              *api.SigningKey     // signs token's requests; nil for a computer linked before signing
+	pin              api.Pin             // token's TLS pin, kept with it in the keyring
+	pins             *api.Pins           // enforces pin for token's session
+	credentialUnread bool                // saved credential/pin unavailable: recover before reauthentication
 	token,
 	state, // unlinked, idle, syncing, revoked, signed_out or error
 	lastErr string
@@ -110,8 +110,9 @@ func newDaemon(dir, root, sock string) (*daemon, error) {
 }
 
 var (
-	errRunning  = errors.New("another kydrive-sync is already running")
+	errRunning  = errors.New("another " + brand.Core + " is already running")
 	errRootUsed = errors.New("another app is already syncing the " + brand.Name + " folder")
+	errRootLock = errors.New("the " + brand.Name + " folder cannot be locked against other apps, so it is not synced")
 )
 
 // listen opens the socket in an owner-only directory, refusing to replace a live core. The
@@ -122,8 +123,10 @@ func (d *daemon) listen() (net.Listener, error) {
 		return nil, err
 	}
 	d.lock = lock
-	if d.rootLocks, err = lockRoots(d.root, d.root+" Accounts"); err != nil {
-		return nil, err
+	for _, dir := range []string{d.root, d.root + " Accounts"} {
+		if err := d.holdRoot(dir); err != nil {
+			return nil, err
+		}
 	}
 	dir := filepath.Dir(d.sock)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -181,7 +184,7 @@ func (d *daemon) serve(ctx context.Context, ln net.Listener) {
 func call(sock, method string, params []byte, out any) error {
 	c, err := net.DialTimeout("unix", sock, 5*time.Second)
 	if err != nil {
-		return fmt.Errorf("kydrive-sync is not running: %w", err)
+		return fmt.Errorf(brand.Core+" is not running: %w", err)
 	}
 	cl := jsonrpc.NewClient(c)
 	defer cl.Close()
@@ -281,6 +284,15 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 	d.passCancel = cancel
 	d.mu.Unlock()
 	defer func() { cancel(); d.mu.Lock(); d.passCancel = nil; d.mu.Unlock() }()
+	// Again each time: the folder may be new, or not the one that was locked.
+	if err := d.holdRoot(d.root); err != nil {
+		d.mu.Lock()
+		if d.token != "" && d.db.Get("paused") == "" && d.state != "revoked" && d.state != "signed_out" {
+			d.state, d.lastErr = "error", err.Error()
+		}
+		d.mu.Unlock()
+		return
+	}
 	e := d.engine()
 	e.Context = ctx
 	// A wipe the server asked for continues even after the credential is gone.
