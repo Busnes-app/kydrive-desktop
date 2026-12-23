@@ -151,6 +151,18 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 				}
 				continue
 			}
+			if api.Status(err) >= 500 {
+				// The server may have moved it. Sent again as new and deleted at its old place, the
+				// file would become a conflict copy of itself: the next pull tells instead.
+				ws.moved[from.ID] = true
+				if n.dir() {
+					ws.dirs[n.rel] = true
+				}
+				if err := e.itemErr(w, n.rel, err); err != nil {
+					return err
+				}
+				continue
+			}
 			// Not movable: it becomes a create here and a delete below.
 			if err := e.itemErr(w, n.rel, err); err != nil {
 				return err
@@ -545,6 +557,12 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			}
 		case s == 0 || s == 401:
 			return err
+		case s >= 500:
+			// It may be done, or not yet: asked again next pass, still confirmed.
+			busy[it.ID] = true
+			if err := e.itemErr(w, it.Path, err); err != nil {
+				return err
+			}
 		default:
 			e.warn("%s refused to delete %s: %v", brand.Name, it.Path, err)
 			w.Cursor = -1 // a fresh snapshot restores it

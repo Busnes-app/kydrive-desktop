@@ -580,6 +580,12 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 	sfi, serr := os.Lstat(src)
 	rename := renameNew
 	if dfi, err := os.Lstat(dst); err == nil {
+		// Moved here first, and the server's answer to that was lost: it is in place already.
+		if it, err := e.DB.ItemAt(w.ID, from); err != nil {
+			return false, err
+		} else if errors.Is(serr, fs.ErrNotExist) && it != nil && it.LocalInode != 0 && it.LocalInode == inode(dst, dfi) && dfi.IsDir() == (it.Kind == "folder") {
+			return true, e.DB.MoveTree(w.ID, from, to)
+		}
 		if serr != nil || !os.SameFile(sfi, dfi) {
 			return false, nil
 		}
