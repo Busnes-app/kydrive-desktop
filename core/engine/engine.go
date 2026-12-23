@@ -481,23 +481,6 @@ func (e *Engine) edits(w Workspace, each func(rel string) error) error {
 	return e.canceled()
 }
 
-// firstFolder records which folder w is synced in while nothing is yet, so a wipe knows it before
-// the first pass has ended. Once there are records, a pass must have seen them all (sight.record).
-func (e *Engine) firstFolder(w Workspace) error {
-	if e.DB.Get(folderKey(w.ID)) != "" {
-		return nil
-	}
-	items, err := e.DB.Items(w.ID)
-	if err != nil || len(items) > 0 {
-		return err
-	}
-	id, err := idAt(e.dir(w))
-	if err != nil {
-		return err
-	}
-	return e.DB.Set(folderKey(w.ID), id)
-}
-
 // recordFolders records which folder holds a reader's synced files, as a push does.
 func (e *Engine) recordFolders(w Workspace, held map[string]string) error {
 	root, err := idAt(e.dir(w))
@@ -656,19 +639,15 @@ func (e *Engine) isSynced(w Workspace) bool {
 	return err == nil && id != "" && id == e.DB.Get(folderKey(w.ID))
 }
 
-// hasCopies reports whether a synced copy of w, or one left aside, is still recorded.
+// hasCopies reports whether a synced copy of w is still recorded; forget waits for its asides.
 func (e *Engine) hasCopies(w Workspace) (bool, error) {
 	items, err := e.DB.Items(w.ID)
-	if err != nil {
-		return false, err
-	}
-	asides, err := e.DB.Asides(w.ID)
-	return len(asides) > 0 || slices.ContainsFunc(items, func(it Item) bool { return it.Kind == "file" && it.State == "synced" }), err
+	return slices.ContainsFunc(items, func(it Item) bool { return it.Kind == "file" && it.State == "synced" }), err
 }
 
 // findSynced reports whether the synced folder of w is there and, when it is not, whether copies
-// in it are recorded. Right after an upgrade no pass has recorded the folder yet: it is then the
-// one that has every synced item by name (sight.record).
+// in it are recorded. During the first pass and right after an upgrade the folder is not recorded
+// yet: it is then the one that has every synced item by name (sight.record).
 func (e *Engine) findSynced(w Workspace) (there, copies bool, err error) {
 	if e.DB.Get(folderKey(w.ID)) == "" {
 		if err := e.recordFolders(w, nil); err != nil {

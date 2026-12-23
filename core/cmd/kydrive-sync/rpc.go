@@ -514,9 +514,7 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 	if in.RemoveFiles {
 		// Recorded first, like a wipe the server asks for: a file that cannot go yet (open
 		// elsewhere) is removed by a later pass, and Link waits for it.
-		err := d.engine().StartWipe()
-		d.setFilesWait(err)
-		if errors.As(err, new(*engine.WipeWaits)) {
+		if err := d.engine().StartWipe(); errors.As(err, new(*engine.WipeWaits)) {
 			wiped = errors.New("unlinked. " + err.Error())
 		} else if err != nil {
 			wiped = errors.New("unlinked, but files from this computer are not all removed yet; " + brand.Name + " removes them once no app is using them, and linking waits until then: " + err.Error())

@@ -153,4 +153,21 @@ func TestOrgNotActiveIsAskedAgain(t *testing.T) {
 	if st := status(t, ctl); st.State != "idle" || st.Error != "" {
 		t.Fatalf("after the return: %+v", st)
 	}
+	// A new link does not wait for what the old one was told.
+	refusal.Store(`{"error":"KyDrive is not active for your organization","code":"org_not_active"}`)
+	d.pass(t.Context(), false)
+	refusal.Store("")
+	if err := ctl("Unlink", map[string]bool{"RemoveFiles": false}, &out); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	d.lastSync = 0
+	d.mu.Unlock()
+	if err := ctl("Link", LinkArgs{Server: srv.URL}, &out); err != nil {
+		t.Fatal(err)
+	}
+	d.pass(t.Context(), false)
+	if st := status(t, ctl); st.LastSync == 0 || st.State != "idle" {
+		t.Fatalf("a new link: %+v", st)
+	}
 }

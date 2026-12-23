@@ -131,6 +131,7 @@ func TestWipeWaitsForItsDisk(t *testing.T) {
 				left(t, v, disk)
 				before := tree(t, v.root)
 				var err error
+				said, _ := v.e.DB.Activity(0)
 				if server {
 					v.r.Revoke(t, true)
 					err = v.e.Sync(context.Background())
@@ -148,6 +149,9 @@ func TestWipeWaitsForItsDisk(t *testing.T) {
 					reopen(t, v)
 					server = false
 					err = v.e.ResumeWipe()
+				}
+				if now, _ := v.e.DB.Activity(0); len(now) != len(said)+1 {
+					t.Fatalf("said %d times: %+v", len(now)-len(said), now)
 				}
 				os.RemoveAll(v.root)
 				rename(t, disk, v.root)
@@ -261,6 +265,11 @@ func TestKeepFilesIsForMissingFolders(t *testing.T) {
 	if err := v.e.KeepFiles(); err != nil {
 		t.Fatal(err)
 	}
+	rename(t, v.root, v.root+"-disk")
+	if err := v.e.KeepFiles(); err != nil {
+		t.Fatal(err)
+	}
+	rename(t, v.root+"-disk", v.root)
 	if all, _ := v.e.DB.Bindings(); len(all) != 1 {
 		t.Fatal("forgotten without a wipe")
 	}
@@ -391,5 +400,58 @@ func TestKeepFilesRemembersAnAside(t *testing.T) {
 	}
 	if all, _ := v.e.DB.Bindings(); len(all) != 0 {
 		t.Fatalf("still bound: %+v", all)
+	}
+}
+
+// Another folder takes the synced one's place before the wipe lists its files: finding none of
+// them there does not mean that they are gone.
+func TestDiskPulledBeforeTheWipeLists(t *testing.T) {
+	v := setup(t, fewFiles)
+	real, disk := folderID, v.root+"-disk"
+	defer func() { folderID = real }()
+	folderID = func(id uint64, born int64) string {
+		if _, err := os.Stat(disk); err != nil {
+			rename(t, v.root, disk)
+			mkdir(t, v.root)
+			mkdir(t, v.path(""))
+		}
+		return real(id, born)
+	}
+	if err := v.e.StartWipe(); !errors.As(err, new(*WipeWaits)) {
+		t.Fatal(err)
+	}
+	folderID = real
+	os.RemoveAll(v.root)
+	rename(t, disk, v.root)
+	if err := v.e.ResumeWipe(); err != nil || len(tree(t, v.root)) != 0 {
+		t.Fatalf("%v, on disk %v", err, tree(t, v.root))
+	}
+}
+
+// On a disk that gives folders no ID the synced one cannot be told from another: files stay.
+func TestWipeOnADiskWithoutIDs(t *testing.T) {
+	real := folderID
+	defer func() { folderID = real }()
+	folderID = func(uint64, int64) string { return "" }
+	v := setup(t, fewFiles)
+	before := tree(t, v.root)
+	if err := v.e.StartWipe(); !errors.As(err, new(*WipeWaits)) || !slices.Equal(tree(t, v.root), before) {
+		t.Fatalf("%v, on disk %v", err, tree(t, v.root))
+	}
+}
+
+// A copy that a pass has taken for the synced folder is the synced one, a reader's too.
+func TestWipeAfterAPassTookACopy(t *testing.T) {
+	for _, reader := range []bool{false, true} {
+		t.Run("reader="+strconv.FormatBool(reader), func(t *testing.T) {
+			v := setup(t, fewFiles)
+			v.r.(*fake).reader = reader
+			rename(t, v.root, v.root+"-disk")
+			copyTree(t, v.root+"-disk", v.root)
+			v.sync()
+			if err := v.e.StartWipe(); err != nil || len(tree(t, v.root)) != 0 {
+				t.Fatalf("%v, on disk %v", err, tree(t, v.root))
+			}
+		})
 	}
 }

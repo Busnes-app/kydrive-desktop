@@ -240,9 +240,6 @@ func (e *Engine) snapshot(ctx context.Context, w Workspace) error {
 	if err := os.MkdirAll(e.dir(w), 0o755); err != nil {
 		return err
 	}
-	if err := e.firstFolder(w); err != nil {
-		return err
-	}
 	retries, err := e.DB.Retries(w.ID)
 	if err != nil {
 		return err
