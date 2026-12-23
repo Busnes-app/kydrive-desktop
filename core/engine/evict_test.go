@@ -453,6 +453,44 @@ func TestEvictIsNotDoneWhileItsFolderIsMovedAway(t *testing.T) {
 	}
 }
 
+// The same for a folder in it that stays, because one in it is another one: what is saved in it goes to
+// Unsynced/ once it is back.
+func TestEvictIsNotDoneWhileAFolderThatStaysIsMovedAway(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps an open folder in its place")
+	}
+	defer func() { testBeforeSweep = nil }()
+	for how, end := range ending {
+		t.Run(how, func(t *testing.T) {
+			v := setup(t, map[string]string{"a/in/1.txt": "1", "a/2.txt": "2", "b.txt": "b"})
+			v.swapped("a/in", map[string]string{"mine.txt": "mine"})
+			moved := v.root + "-moved"
+			testBeforeSweep = func() {
+				testBeforeSweep = nil
+				v.write("a/late.txt", "late")
+				rename(t, v.path("a"), moved)
+			}
+			if err := end(t, v); how != "unchoose" && !errors.Is(err, errWent) || how == "unchoose" && err != nil {
+				t.Fatal(err)
+			}
+			if all, _ := v.e.DB.Bindings(); len(all) != 1 {
+				t.Fatalf("%d bound", len(all))
+			}
+			rename(t, moved, v.path("a"))
+			again := end
+			if how == "unchoose" {
+				again = func(_ *testing.T, v *env) error { return v.e.Sync(t.Context()) } // it is leaving
+			}
+			if err := again(t, v); err != nil || !slices.Equal(contents(t, v.root), []string{"Docs/a/in/mine.txt=mine", "Unsynced/Docs/a/late.txt=late"}) {
+				t.Fatalf("%v, on disk %v", err, contents(t, v.root))
+			}
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 {
+				t.Fatalf("%d bound", len(all))
+			}
+		})
+	}
+}
+
 // The same with a folder in it that is left as it is, so that the workspace folder would stay too.
 func TestEvictIsNotDoneWhileAKeptFolderIsMovedAway(t *testing.T) {
 	if runtime.GOOS == "windows" {

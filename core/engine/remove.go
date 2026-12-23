@@ -507,17 +507,18 @@ func (r *remover) sweep(top *os.Root) error {
 	return failed
 }
 
-// late is errLate if something came since into a folder that stays, below the open folder top.
+// late is errLate if something came since into a folder that stays, below the open folder top, and an
+// error if that folder is not there any more.
 func (r *remover) late(top *os.Root) error {
 	for _, b := range r.been {
 		if !r.kept[b.rel] {
 			continue
 		}
 		dir, err := down(top, cmp.Or(b.rel, "."), nil)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+		if err != nil && r.whole {
+			return went(filepath.Join(r.e.dir(r.w), filepath.FromSlash(b.rel)), err)
 		} else if err != nil {
-			return err
+			return err // a wipe looks again
 		}
 		names, err := namesIn(dir)
 		dir.Close()

@@ -261,7 +261,7 @@ func (e *Engine) makeWorkspaceFolder(p string) (string, error) {
 		return "", err
 	}
 	for _, d := range left {
-		if strings.HasPrefix(d.Name(), madePrefix) {
+		if d.IsDir() && strings.HasPrefix(d.Name(), madePrefix) {
 			os.Remove(filepath.Join(e.Root, d.Name())) // only if empty
 		}
 	}
