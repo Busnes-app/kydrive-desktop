@@ -338,7 +338,7 @@ func (s *sight) settle(entries []entry, held map[string]string) error {
 			}
 		}
 		for _, it := range s.written {
-			if print, ok := asked[it.ID]; ok && print != s.prints[it.ID] && !s.waits(it.Path) {
+			if _, ok := asked[it.ID]; ok {
 				s.restless = append(s.restless, it.Path)
 			}
 		}
