@@ -1,0 +1,17 @@
+PRAGMA foreign_keys=OFF;
+BEGIN TRANSACTION;
+CREATE TABLE config(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+INSERT INTO config VALUES('identity_checked','1');
+INSERT INTO config VALUES('wipe','1');
+CREATE TABLE workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, dir TEXT NOT NULL UNIQUE, cursor INTEGER NOT NULL, deletes INTEGER NOT NULL DEFAULT 0, allow_deletes INTEGER NOT NULL DEFAULT 0);
+INSERT INTO workspaces VALUES('id0001','Docs','Docs',-1,0,0);
+CREATE TABLE items(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('file','folder')), parent TEXT NOT NULL, name TEXT NOT NULL,
+ revision INTEGER NOT NULL, digest TEXT NOT NULL, size INTEGER NOT NULL, mtime TEXT NOT NULL, path TEXT NOT NULL,
+ local_size INTEGER NOT NULL, local_mtime INTEGER NOT NULL, local_inode INTEGER NOT NULL, local_ctime INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, UNIQUE(workspace, path));
+INSERT INTO items VALUES('id0003','id0001','folder','','keep',0,'',0,'','keep',0,0,143896040,0,'synced');
+INSERT INTO items VALUES('id0004','id0001','file','id0003','b.txt',1,'420d77211636880ab2e915931993678572e8a3af3918d4fd8ce3714266bc7b28',10,'2026-01-02T03:04:05Z','keep/b.txt',10,1767323045000000000,143896049,1798005982014301682,'synced');
+CREATE TABLE issues(id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE retries(id TEXT NOT NULL, workspace TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY(workspace,id));
+CREATE TABLE activity(id INTEGER PRIMARY KEY, created INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
+CREATE INDEX items_parent ON items(workspace, parent);
+COMMIT;

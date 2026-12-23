@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"io/fs"
 	"maps"
 	"net/url"
@@ -271,7 +270,7 @@ func (e *Engine) sameCopy(it *Item, n entry) bool {
 // aliases is whether Finder aliases exist here (macOS); a variable for tests.
 var aliases = runtime.GOOS == "darwin"
 
-// finderAlias reports a Finder alias: a bookmark file, which starts "book\0\0\0\0mark".
+// finderAlias reports a Finder alias at p (isAlias).
 func finderAlias(p string) bool {
 	if !aliases {
 		return false
@@ -284,9 +283,7 @@ func finderAlias(p string) bool {
 		return false
 	}
 	defer f.Close()
-	b := make([]byte, 12)
-	_, err = io.ReadFull(f, b)
-	return err == nil && string(b) == "book\x00\x00\x00\x00mark"
+	return isAlias(f)
 }
 
 // unsettled reports a file written within settle. A future mtime (an archive from another

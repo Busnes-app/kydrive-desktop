@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,10 +36,22 @@ func answering(t *testing.T) (*httptest.Server, *atomic.Value, *atomic.Int32) {
 	return srv, &refusal, &asked
 }
 
+// synced records the folder of workspace id as the one its files were synced in, as a pass does.
+func synced(t *testing.T, d *daemon, id, dir string) {
+	t.Helper()
+	is, err := engine.IDAt(filepath.Join(d.root, dir))
+	if err := errors.Join(err, d.db.Set("folder:"+id, is)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // boundAway records a synced file in a folder that is not there.
 func boundAway(t *testing.T, d *daemon) {
 	t.Helper()
 	if err := d.db.PutWorkspace(engine.Workspace{ID: "w1", Name: "Docs", Dir: "Docs", Cursor: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.db.Set("folder:w1", "1-1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.db.PutItem(engine.Item{ID: "f1", Workspace: "w1", Kind: "file", Name: "a.txt", Path: "a.txt", State: "synced"}); err != nil {
@@ -110,6 +123,54 @@ func TestUnlinkDoesNotWaitForAFolder(t *testing.T) {
 	}
 	if err := ctl("Unlink", map[string]bool{"RemoveFiles": false}, &out); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A folder that can't be recognised for certain is not emptied, and the person is told to do it.
+// Unlinking says so before anything changes.
+func TestAnUnrecognisedFolderIsSaid(t *testing.T) {
+	srv, refusal, _ := answering(t)
+	d, ctl := start(t, srv)
+	var out struct{}
+	if err := ctl("Link", LinkArgs{Server: srv.URL}, &out); err != nil {
+		t.Fatal(err)
+	}
+	boundAway(t, d)
+	d.db.Set("folder:w1", "") // no pass has recorded it
+	if err := ctl("Unlink", map[string]bool{"RemoveFiles": true}, &out); err == nil || !strings.Contains(err.Error(), "delete them yourself") || !status(t, ctl).Linked {
+		t.Fatalf("unlink answered %v", err)
+	}
+	refusal.Store(`{"error":"device_revoked","wipe":true}`)
+	d.pass(t.Context(), false)
+	const text = "this folder can't be recognised for certain, so its files were not removed. Delete them yourself"
+	if st := status(t, ctl); !st.FilesWait || !strings.Contains(st.Error, text) {
+		t.Fatalf("status: %+v", st)
+	}
+	if err := ctl("KeepFiles", struct{}{}, &out); err != nil || status(t, ctl).FilesWait {
+		t.Fatalf("%v, %+v", err, status(t, ctl))
+	}
+}
+
+// An update of the app doesn't go on with a removal that an older one recorded after one answer.
+// A keyring that can't be read is not a missing credential: the link stays as well.
+func TestOldWipeKeepsTheFiles(t *testing.T) {
+	for _, unread := range []bool{false, true} {
+		srv := server(t)
+		d, _ := start(t, srv)
+		file := filepath.Join(d.root, "Docs", "a.txt")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte("a"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(d.db.PutWorkspace(engine.Workspace{ID: "w1", Name: "Docs", Dir: "Docs", Cursor: -1}), d.db.Set("wipe", "1")); err != nil {
+			t.Fatal(err)
+		}
+		synced(t, d, "w1", "Docs")
+		d.credentialUnread = unread
+		d.pass(t.Context(), false)
+		all, err := d.db.Bindings()
+		if _, serr := os.Stat(file); err != nil || serr != nil || d.db.Get("wipe") != "" || (len(all) == 1) != unread {
+			t.Fatalf("unread %v: %v, %v, wipe %q, bindings %+v", unread, err, serr, d.db.Get("wipe"), all)
+		}
 	}
 }
 

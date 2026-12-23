@@ -457,6 +457,22 @@ func (d *DB) EndHeadBack(workspace string) error {
 
 const under = `workspace=? AND (path=? OR substr(path,1,length(?)+1)=?||'/')`
 
+// Emptied forgets, after a wipe, workspace's items and which folder they were in.
+func (d *DB) Emptied(workspace string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM items WHERE workspace=?`, workspace); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM config WHERE key IN (?,?)`, folderKey(workspace), madeKey(workspace)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // DropTree forgets the item at path and everything below it.
 func (d *DB) DropTree(workspace, path string) error {
 	_, err := d.db.Exec(`DELETE FROM items WHERE `+under, workspace, path, path, path)

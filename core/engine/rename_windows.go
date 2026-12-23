@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -25,4 +26,29 @@ func renameNew(src, dst string) error {
 		return &os.LinkError{Op: "rename", Old: src, New: dst, Err: err}
 	}
 	return nil
+}
+
+// renameNewFrom is renameNew for the file name in the open folder dir. Windows has no such move
+// for an open folder here, so it goes by path, once the file open in dir is seen to be the one at
+// that path: while it is open, no folder above it can be moved or replaced.
+func renameNewFrom(dir *os.Root, name, dst string) error {
+	f, err := dir.Open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	src := filepath.Join(dir.Name(), name)
+	if at, err := os.Lstat(src); err != nil || !os.SameFile(fi, at) {
+		return errAway
+	}
+	return renameNew(src, dst)
+}
+
+// renameNewIn is renameNew within the open folder dir.
+func renameNewIn(dir *os.Root, src, dst string) error {
+	return renameNewFrom(dir, src, filepath.Join(dir.Name(), dst))
 }

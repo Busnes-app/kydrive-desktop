@@ -463,7 +463,11 @@ func (c *Core) KeepFiles(_ struct{}, _ *struct{}) error {
 
 func wipeUnfinished(err error) error {
 	if away := (*engine.WipeWaits)(nil); errors.As(err, &away) {
-		return errors.New("files from this computer's previous link are not all removed yet. " + away.Error() + ". Connect the disk, or choose to keep the files")
+		do := "Connect the disk, or choose to keep the files"
+		if len(away.Folders) == 0 {
+			do = "Choose to keep the files to go on"
+		}
+		return errors.New("files from this computer's previous link are not all removed yet. " + away.Error() + ". " + do)
 	}
 	return errors.New("files from this computer's previous link are not all removed yet; close any app using them and try again: " + err.Error())
 }
@@ -498,7 +502,9 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 	// The person is here to choose, so this removal does not begin by waiting for a disk.
 	if in.RemoveFiles {
 		away := (*engine.WipeWaits)(nil)
-		if err := d.engine().WipeCan(); errors.As(err, &away) {
+		if err := d.engine().WipeCan(); errors.As(err, &away) && len(away.Folders) == 0 {
+			return fmt.Errorf("not unlinked: %s can't recognise %s for certain, so it would not remove the files in it. Unlink and keep the files, and delete them yourself", brand.Name, strings.Join(away.Unsure, " and "))
+		} else if away != nil {
 			return fmt.Errorf("not unlinked: %s is not the folder %s synced, as when a disk is disconnected. Connect the disk, or unlink and keep the files", strings.Join(away.Folders, " and "), brand.Name)
 		} else if err != nil {
 			return err
