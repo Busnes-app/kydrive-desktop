@@ -114,7 +114,7 @@ func TestAFailedKeepFilesIsStillShown(t *testing.T) {
 			boundAway(t, d)
 			err := d.db.Set("wipe", "confirmed")
 			if over {
-				err = errors.Join(err, d.db.PutAside("w1", ".kydrive-aside-1.txt", "a.txt", "another-root"))
+				err = errors.Join(err, d.db.PutAside("w1", ".kydrive-aside-1.txt", "a.txt", "another-root", ""))
 			} else { // Mine/a is another folder than the one synced, and a link is in the place of b.txt
 				mine := filepath.Join(d.root, "Mine")
 				err = errors.Join(err, os.MkdirAll(filepath.Join(mine, "a"), 0o700),

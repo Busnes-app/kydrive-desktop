@@ -120,8 +120,10 @@ func (s *sight) folder(rel string) (*os.Root, error) {
 }
 
 // opened is the inode or file ID of the open folder r, and when it was made.
-func opened(r *os.Root) (uint64, int64, error) {
-	f, err := r.Open(".")
+func opened(r *os.Root) (uint64, int64, error) { return openedAt(r, ".") }
+
+func openedAt(r *os.Root, name string) (uint64, int64, error) {
+	f, err := r.Open(name)
 	if err != nil {
 		return 0, 0, err
 	}

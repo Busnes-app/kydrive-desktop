@@ -85,7 +85,7 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 	})
 	for _, l := range leftovers {
 		if err == nil {
-			err = e.dropMoved(w, path.Base(l[1]))
+			err = e.dropMoved(w, l[0])
 		}
 		if err == nil {
 			err = e.keepLeftover(w, l[0], l[1])
@@ -94,12 +94,20 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 	return out, err
 }
 
-// dropMoved forgets the aside called name that is not where it was: it was found elsewhere in w, moved
-// there with its folder.
-func (e *Engine) dropMoved(w Workspace, name string) error {
+// dropMoved forgets the aside that is not where it was: it is the file found at p in w, moved there
+// with its folder. A copy of it has another ID, and leaves the record to the original.
+func (e *Engine) dropMoved(w Workspace, p string) error {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	id := folderID(inode(p, fi), birth(p, fi))
+	if !certain(id) {
+		return nil
+	}
 	asides, err := e.DB.Asides(w.ID)
 	for ar := range asides {
-		if err == nil && path.Base(ar) == name && missing(filepath.Join(e.dir(w), filepath.FromSlash(ar))) {
+		if err == nil && e.DB.asideID(w.ID, ar) == id && missing(filepath.Join(e.dir(w), filepath.FromSlash(ar))) {
 			err = e.DB.DropAside(w.ID, ar)
 		}
 	}

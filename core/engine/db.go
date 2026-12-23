@@ -367,31 +367,39 @@ func (d *DB) Asides(workspace string) (map[string]string, error) {
 		if err := rows.Scan(&k, &v); err != nil {
 			return nil, err
 		}
-		_, r := cutAside(v)
+		_, _, r := cutAside(v)
 		out[k[len(prefix):]] = r
 	}
 	return out, rows.Err()
 }
 
 // PutAside records, before the move, that the file at r goes aside to rel in the sync root
-// with the ID root ("" if it has none).
-func (d *DB) PutAside(workspace, rel, r, root string) error {
-	return d.Set(asideKey(workspace, rel), root+"\n"+r)
+// with the ID root ("" if it has none). id is the file's own ID (fileID).
+func (d *DB) PutAside(workspace, rel, r, root, id string) error {
+	return d.Set(asideKey(workspace, rel), root+" "+id+"\n"+r)
 }
 
-// cutAside splits an aside's record in the ID of its sync root and its real path.
-func cutAside(v string) (root, r string) {
-	root, r, ok := strings.Cut(v, "\n")
+// cutAside splits an aside's record in the ID of its sync root, its own (each "" in a record
+// from before there was one) and its real path.
+func cutAside(v string) (root, id, r string) {
+	ids, r, ok := strings.Cut(v, "\n")
 	if !ok {
-		return "", v
+		return "", "", v
 	}
-	return root, r
+	root, id, _ = strings.Cut(ids, " ")
+	return root, id, r
 }
 
 // asideRoot is the ID of the sync root the aside at rel was left in, "" if it had none.
 func (d *DB) asideRoot(workspace, rel string) string {
-	root, _ := cutAside(d.Get(asideKey(workspace, rel)))
+	root, _, _ := cutAside(d.Get(asideKey(workspace, rel)))
 	return root
+}
+
+// asideID is the ID of the file set aside at rel, "" if its record has none.
+func (d *DB) asideID(workspace, rel string) string {
+	_, id, _ := cutAside(d.Get(asideKey(workspace, rel)))
+	return id
 }
 
 // asideCount counts the asides recorded for all workspaces.
