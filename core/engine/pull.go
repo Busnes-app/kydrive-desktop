@@ -675,6 +675,9 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 		return e.skip(w, it, "a local file or link has this name")
 	}
 	it.LocalInode = inode(p, fi)
+	if old == nil || old.State == "skipped" {
+		syncDir(filepath.Dir(p))
+	}
 	if old != nil && old.State == "skipped" {
 		// No longer blocked: what was skipped below it comes with a snapshot.
 		return cmpErr(e.keep(it), errSnapshot)
@@ -882,7 +885,18 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	} else if err != nil {
 		return err
 	}
+	syncDir(filepath.Dir(p))
 	return e.record(w, f, rel, tfi, id, ct)
+}
+
+// syncDir makes a new name in dir survive a power cut. The record of a download or a new folder
+// is written after it: a record without its file reads as deleted here, and would be deleted on
+// the server. Best effort: some file systems, and Windows, cannot sync a folder.
+var syncDir = func(dir string) {
+	if f, err := os.Open(dir); err == nil {
+		f.Sync()
+		f.Close()
+	}
 }
 
 // remove applies a server-side removal: synced copies go, unuploaded edits move to Unsynced/.

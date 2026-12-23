@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,7 +93,25 @@ type Error struct {
 	Wipe   bool   `json:"wipe"`
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("server answered %d: %s", e.Status, e.Code) }
+// Error repeats only KyDrive's own texts: it is shown, logged and stored, and anything between
+// here and the server could have written another.
+func (e *Error) Error() string {
+	if slices.Contains(knownTexts, e.Code) {
+		return fmt.Sprintf("server answered %d: %s", e.Status, e.Code)
+	}
+	return fmt.Sprintf("server answered %d", e.Status)
+}
+
+// knownTexts are KyDrive-server's answers to the calls made here (internal/api driveError,
+// deviceAuth and internal/drive's conflicts).
+var knownTexts = []string{
+	"device_revoked", "Authentication required", "Invalid device credential", "Signed device credential required",
+	workspaceDenied, cursorExpired, "Not found", "Invalid drive input", "This workspace is end-to-end encrypted", "This service stores only end-to-end encrypted files. Use the KyDrive app.",
+	"The upload took too long; send it again", "Upload or workspace quota exceeded", "Request body too large", "Too many attempts",
+	"revision conflict", "revision conflict: name exists", "revision conflict: name or file exists", "revision conflict: folder changed since head",
+	"revision conflict: upload is completing", "revision conflict: upload already started", "revision conflict: upload incomplete",
+	"Drive operation failed", "Internal server error",
+}
 
 // cursorExpired is the server's own answer to a change cursor older than it keeps.
 const cursorExpired = "Change cursor expired; take a new snapshot"
@@ -196,8 +215,11 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(res.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(res.Body, maxAnswer)).Decode(out)
 }
+
+// maxAnswer bounds a JSON answer: a full page (1000 changes) is about 1 MiB.
+var maxAnswer int64 = 32 << 20
 
 // Account is the account a device credential belongs to. User is its current username.
 type Account struct {
@@ -356,6 +378,9 @@ func (c *Client) Upload(ctx context.Context, workspace string, u Upload, r io.Re
 		}
 		if err := c.call(ctx, "GET", path, nil, &s); err != nil {
 			return File{}, err
+		}
+		if s.Received < 0 || s.Received > u.Size {
+			return File{}, fmt.Errorf("the server answered an impossible upload offset")
 		}
 		off = s.Received
 	}

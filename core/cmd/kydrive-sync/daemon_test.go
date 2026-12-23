@@ -125,6 +125,26 @@ func TestSocketIsOwnerOnly(t *testing.T) {
 	}
 }
 
+// The state database names every synced file, so a folder that was already there, open to
+// others, is closed to them.
+func TestStateFolderIsOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits; Windows relies on the per-user profile ACL")
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, err := newDaemon(dir, filepath.Join(t.TempDir(), "KyDrive"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.db.Close()
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("mode %v, %v", fi.Mode().Perm(), err)
+	}
+}
+
 // TestTokenOnlyInKeyring links through the daemon and checks the token and signing key reached
 // the keyring and no file under the config directory, sync root or socket directory.
 func TestTokenOnlyInKeyring(t *testing.T) {

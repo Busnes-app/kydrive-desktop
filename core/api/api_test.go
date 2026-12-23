@@ -203,3 +203,60 @@ func TestRevokeSelf(t *testing.T) {
 		}
 	}
 }
+
+// Text that is not KyDrive's own (a proxy's, a changed server's) must not reach the window, the
+// notices or the state database through an error.
+func TestUnknownServerTextIsNotRepeated(t *testing.T) {
+	answer := func(status int, text string) string {
+		c := client(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"error":%q}`, text)
+		})
+		_, err := c.Workspaces(context.Background())
+		if err == nil {
+			t.Fatal("no error")
+		}
+		return err.Error()
+	}
+	if got := answer(500, "Call +1 555 0100 to restore your files"); got != "server answered 500" {
+		t.Errorf("unknown text: %q", got)
+	}
+	if got := answer(413, "Upload or workspace quota exceeded"); got != "server answered 413: Upload or workspace quota exceeded" {
+		t.Errorf("KyDrive's own text: %q", got)
+	}
+}
+
+func TestAnswerSizeIsLimited(t *testing.T) {
+	old := maxAnswer
+	maxAnswer = 1000
+	defer func() { maxAnswer = old }()
+	c := client(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `[{"id":"w1","name":"`+strings.Repeat("a", 2000)+`"}]`)
+	})
+	if ws, err := c.Workspaces(context.Background()); err == nil {
+		t.Fatalf("read %d bytes past the limit", len(ws[0].Name))
+	}
+}
+
+// A server that answers an offset outside the file, or never moves on, must not keep an upload
+// running or make it read outside the file.
+func TestUploadRefusesAnImpossibleOffset(t *testing.T) {
+	for _, received := range []int64{-1, 11} {
+		c := client(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case "PUT":
+				w.WriteHeader(409)
+			case "GET":
+				fmt.Fprintf(w, `{"id":"s","received":%d}`, received)
+			default:
+				if strings.HasSuffix(r.URL.Path, "/complete") {
+					t.Error("completed an upload the server cannot have")
+				}
+				io.WriteString(w, `{"id":"s"}`)
+			}
+		})
+		if _, err := c.Upload(context.Background(), "w1", Upload{Name: "a", Size: 10}, strings.NewReader("0123456789")); err == nil || !strings.Contains(err.Error(), "offset") {
+			t.Errorf("received %d: %v", received, err)
+		}
+	}
+}

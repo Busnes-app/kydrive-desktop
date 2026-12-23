@@ -68,6 +68,10 @@ func newDaemon(dir, root, sock string) (*daemon, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	// It may have been there before, open to others; the database names every synced file.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, err
+	}
 	db, err := engine.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
 		return nil, err
