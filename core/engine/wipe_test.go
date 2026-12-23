@@ -76,7 +76,7 @@ func TestWipeIsConfirmedByTwoRoutes(t *testing.T) {
 	for _, route := range []string{"/api/drive/device", "/api/drive/workspaces"} {
 		for name, other := range others {
 			t.Run(filepath.Base(route)+", "+name, func(t *testing.T) {
-				v := setup(t, fewFiles)
+				v := setupOn(t, newFake(t), fewFiles)
 				f := v.r.(*fake)
 				before := tree(t, v.root)
 				v.r.Revoke(t, true)
@@ -284,7 +284,7 @@ func TestKeepFilesIsForMissingFolders(t *testing.T) {
 
 // A reader's folder is known too, though nothing is ever pushed from it.
 func TestReadersFilesAreWiped(t *testing.T) {
-	v := setup(t, map[string]string{})
+	v := setupOn(t, newFake(t), map[string]string{})
 	f := v.r.(*fake)
 	f.reader = true
 	v.r.Put(t, v.ws, "a/1.txt", []byte("1"))
@@ -300,7 +300,7 @@ func TestReadersFilesAreWiped(t *testing.T) {
 func TestOrgNotActiveKeepsEverything(t *testing.T) {
 	for _, at := range []string{"/api/drive/workspaces", "/changes", "/download", "/upload-sessions", "/complete", "/folders", "/trash", "/location"} {
 		t.Run(filepath.Base(at), func(t *testing.T) {
-			v := setup(t, fewFiles)
+			v := setupOn(t, newFake(t), fewFiles)
 			f := v.r.(*fake)
 			v.r.Put(t, v.ws, "theirs.txt", []byte("theirs"))
 			v.write("new/mine.txt", "mine")
@@ -333,7 +333,7 @@ func TestOrgNotActiveKeepsEverything(t *testing.T) {
 
 // The first pass may take hours: a wipe during it knows the folder already.
 func TestWipeDuringTheFirstPass(t *testing.T) {
-	v := setup(t, map[string]string{})
+	v := setupOn(t, newFake(t), map[string]string{})
 	ctx := context.Background()
 	if err := errors.Join(v.e.Choose(ctx, nil), v.e.Sync(ctx)); err != nil || v.exists("") {
 		t.Fatal(err, "still there")
@@ -444,7 +444,7 @@ func TestWipeOnADiskWithoutIDs(t *testing.T) {
 func TestWipeAfterAPassTookACopy(t *testing.T) {
 	for _, reader := range []bool{false, true} {
 		t.Run("reader="+strconv.FormatBool(reader), func(t *testing.T) {
-			v := setup(t, fewFiles)
+			v := setupOn(t, newFake(t), fewFiles)
 			v.r.(*fake).reader = reader
 			rename(t, v.root, v.root+"-disk")
 			copyTree(t, v.root+"-disk", v.root)
