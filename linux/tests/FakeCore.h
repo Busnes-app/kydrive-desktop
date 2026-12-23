@@ -46,6 +46,7 @@ public:
         return {};
     }
     qint64 activityId = 7;
+    qint64 activityCreated = 0;
     QString activityMessage = QStringLiteral("Lost access to Docs");
     QJsonObject status{{QStringLiteral("Linked"), true}, {QStringLiteral("State"), QStringLiteral("idle")}};
     QJsonArray workspaces;
@@ -69,7 +70,7 @@ private:
         else if (method == QStringLiteral("Core.Workspaces"))
             result = workspaces;
         else if (method == QStringLiteral("Core.Activity"))
-            result = QJsonArray{QJsonObject{{QStringLiteral("ID"), activityId}, {QStringLiteral("Level"), QStringLiteral("warn")}, {QStringLiteral("Message"), activityMessage}}};
+            result = QJsonArray{QJsonObject{{QStringLiteral("ID"), activityId}, {QStringLiteral("Created"), activityCreated}, {QStringLiteral("Level"), QStringLiteral("warn")}, {QStringLiteral("Message"), activityMessage}}};
         else if (method == QStringLiteral("Core.Files")) {
             result = files[req[QStringLiteral("params")].toArray().first().toObject()[QStringLiteral("Path")].toString()];
             if (!answerFiles) {

@@ -21,6 +21,7 @@ class CoreClient : public QObject
     Q_PROPERTY(QVariantMap status READ status NOTIFY statusChanged)
     Q_PROPERTY(QVariantList workspaces READ workspaces NOTIFY workspacesChanged)
     Q_PROPERTY(QVariantList conflicts READ conflicts NOTIFY conflictsChanged)
+    Q_PROPERTY(QVariantList notices READ notices NOTIFY noticesChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(bool linking READ linking NOTIFY linkingChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
@@ -55,7 +56,11 @@ public:
     QVariantList conflicts() const { return m_conflicts; }
     bool connected() const { return m_socket.state() == QLocalSocket::ConnectedState; }
     bool linking() const { return m_linking; }
-    QString error() const { return m_error; }
+    QString error() const { return m_farewell.isEmpty() ? m_error : m_farewell; }
+    // The core's latest warnings (Message as plain text, Created), newest first: a notification
+    // only says that there is one.
+    QVariantList notices() const { return m_notices; }
+    Q_INVOKABLE void clearNotices();
 
     void call(const QString& method, const QVariantMap& params, Reply done = {});
     void setQuitCooldownMs(qint64 ms) { m_quitCooldownMs = ms; }
@@ -63,7 +68,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void loadWorkspaces();
     Q_INVOKABLE void link(const QString& server, const QString& name, bool selfHosted = false);
-    Q_INVOKABLE void clearError() { setError({}); }
+    Q_INVOKABLE void clearError() { setFarewell({}); setError({}); }
     Q_INVOKABLE void signIn();
     Q_INVOKABLE void cancelLink();
     Q_INVOKABLE void unlink(bool removeFiles);
@@ -79,6 +84,7 @@ signals:
     void statusChanged();
     void workspacesChanged();
     void conflictsChanged();
+    void noticesChanged();
     void connectedChanged();
     void linkingChanged();
     void errorChanged();
@@ -89,6 +95,7 @@ private:
     void readReplies();
     void failAll(const QString& error);
     void setError(const QString& error);
+    void setFarewell(const QString& message);
     Reply reportErrors(Reply done = {});
     void replaceIfOlder();
     void endUnversioned();
@@ -116,5 +123,8 @@ private:
     QVariantMap m_status;
     QVariantList m_workspaces;
     QVariantList m_conflicts;
+    QVariantList m_notices;
     QString m_error;
+    QString m_unlinking; // what the core said of an unlink, until the account is seen to be gone
+    QString m_farewell; // the same afterwards: the next account's calls do not replace it
 };

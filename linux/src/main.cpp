@@ -103,7 +103,7 @@ int main(int argc, char* argv[])
     QObject::connect(&core, &CoreClient::statusChanged, &tray, tip);
     QObject::connect(&core, &CoreClient::connectedChanged, &tray, tip);
     Notifier warnings;
-    QObject::connect(&core, &CoreClient::warning, &warnings, [&](const QString& message) { warnings.show(QStringLiteral(KY_BRAND_NAME), message); });
+    QObject::connect(&core, &CoreClient::warning, &warnings, &Notifier::attention);
     QObject::connect(&core, &CoreClient::accountChanged, &warnings, &Notifier::clear);
     QObject::connect(&autostart, &Autostart::failed, &tray, [&](const QString& message) {
         tray.showMessage(QStringLiteral(KY_BRAND_NAME), message.toHtmlEscaped(), QStringLiteral("dialog-warning"));

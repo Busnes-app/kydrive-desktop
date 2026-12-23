@@ -2,6 +2,7 @@
 #include "CoreClient.h"
 #include "FakeCore.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QProcess>
@@ -219,6 +220,86 @@ private slots:
         client.refresh();
         QTRY_COMPARE(warning.count(), 1);
         QCOMPARE(warning.first().first().toString(), QStringLiteral("Lost access to Docs"));
+    }
+
+    // The window has what a notification only hints at: new ones, and those of the last day.
+    void noticesKeepTheText()
+    {
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("sync.sock")));
+        const auto texts = [](const CoreClient& c) {
+            QStringList out;
+            for (const auto& n : c.notices())
+                out << n.toMap().value(QStringLiteral("Message")).toString();
+            return out;
+        };
+        core.activityCreated = QDateTime::currentSecsSinceEpoch() - 2 * 24 * 60 * 60;
+        CoreClient client(dir.filePath(QStringLiteral("sync.sock")), QString());
+        QSignalSpy status(&client, &CoreClient::statusChanged);
+        client.refresh();
+        QVERIFY(status.wait());
+        QTest::qWait(100);
+        QCOMPARE(texts(client), QStringList());
+        QStringList want;
+        for (int i = 8; i < 14; ++i) {
+            core.activityId = i;
+            core.activityMessage = QStringLiteral("Lost access to <b>%1</b>").arg(i);
+            want.prepend(core.activityMessage);
+            client.refresh();
+            QTRY_COMPARE(texts(client).value(0), core.activityMessage);
+        }
+        want.removeLast();
+        QCOMPARE(texts(client), want);
+        client.clearNotices();
+        QCOMPARE(texts(client), QStringList());
+
+        core.activityCreated = QDateTime::currentSecsSinceEpoch() - 60;
+        CoreClient restarted(dir.filePath(QStringLiteral("sync.sock")), QString());
+        QSignalSpy warning(&restarted, &CoreClient::warning);
+        restarted.refresh();
+        QTRY_COMPARE(texts(restarted), QStringList{core.activityMessage});
+        QCOMPARE(warning.count(), 0);
+        restarted.selectAccount(QStringLiteral("two"));
+        QCOMPARE(texts(restarted), QStringList());
+    }
+
+    // The account goes, but the server still lists this device: that stays to be read, also when
+    // another account takes its place. A refused unlink is an ordinary error.
+    void unlinkSaysWhatRemains()
+    {
+        for (const bool another : {false, true}) {
+            QTemporaryDir dir;
+            FakeCore core(dir.filePath(QStringLiteral("sync.sock")));
+            core.accounts = QJsonArray{QJsonObject{{QStringLiteral("ID"), QStringLiteral("one")}}};
+            if (another)
+                core.accounts.append(QJsonObject{{QStringLiteral("ID"), QStringLiteral("two")}});
+            core.workspaces = QJsonArray{QJsonObject{{QStringLiteral("ID"), QStringLiteral("w")}}};
+            CoreClient client(dir.filePath(QStringLiteral("sync.sock")), QString());
+            client.selectAccount(QStringLiteral("one"));
+            QTRY_COMPARE(client.workspaces().size(), 1);
+
+            const auto answered = [&core] { return core.methods.count(QStringLiteral("Core.RemoveAccount")); };
+            core.errors[QStringLiteral("Core.RemoveAccount")] = QStringLiteral("busy");
+            client.unlink(false);
+            QTRY_COMPARE(client.error(), QStringLiteral("busy"));
+            QTest::qWait(100);
+            QCOMPARE(client.accountID(), QStringLiteral("one"));
+            QCOMPARE(answered(), 1);
+
+            const QString said = QStringLiteral("unlinked, but the server could not be told");
+            core.errors[QStringLiteral("Core.RemoveAccount")] = said;
+            core.accounts.removeFirst();
+            client.unlink(false);
+            const QString next = another ? QStringLiteral("two") : QString();
+            QTRY_COMPARE(client.accountID(), next);
+            QTRY_COMPARE(client.error(), said);
+            client.loadWorkspaces();
+            client.refresh();
+            QTest::qWait(200);
+            QCOMPARE(client.error(), said);
+            client.clearError();
+            QCOMPARE(client.error(), QString());
+        }
     }
 
     // The core falls back to its config dir, never a shared temp dir (core/cmd/kydrive-sync/main.go).

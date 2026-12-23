@@ -1,6 +1,7 @@
 #include "CoreClient.h"
 #include "Brand.h"
 
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -129,6 +130,20 @@ void CoreClient::setError(const QString& error)
     }
 }
 
+void CoreClient::setFarewell(const QString& message)
+{
+    if (message != m_farewell) {
+        m_farewell = message;
+        emit errorChanged();
+    }
+}
+
+void CoreClient::clearNotices()
+{
+    m_notices.clear();
+    emit noticesChanged();
+}
+
 CoreClient::Reply CoreClient::reportErrors(Reply done)
 {
     return [this, done](const QJsonValue& result, const QString& error) {
@@ -161,7 +176,11 @@ void CoreClient::refresh()
             }
             if (!found) {
                 const QString next = m_accounts.isEmpty() ? QString() : m_accounts.first().toMap().value(QStringLiteral("ID")).toString();
+                const QString farewell = std::exchange(m_unlinking, {});
                 if (next != m_accountID) selectAccount(next);
+                if (!farewell.isEmpty()) setFarewell(farewell);
+            } else {
+                m_unlinking.clear();
             }
         }
     });
@@ -193,8 +212,17 @@ void CoreClient::refresh()
                  const qint64 id = a[QStringLiteral("ID")].toInteger();
                  if (id <= m_lastActivity)
                      continue;
-                 if (!baseline && a[QStringLiteral("Level")].toString() == QStringLiteral("warn"))
-                     emit warning(a[QStringLiteral("Message")].toString().toHtmlEscaped());
+                 const qint64 created = a[QStringLiteral("Created")].toInteger();
+                 if (a[QStringLiteral("Level")].toString() == QStringLiteral("warn")) {
+                     // Announced before this window started, perhaps, and not read yet.
+                     if (!baseline || created > QDateTime::currentSecsSinceEpoch() - 24 * 60 * 60) {
+                         m_notices.prepend(QVariantMap{{QStringLiteral("Message"), a[QStringLiteral("Message")].toString()}, {QStringLiteral("Created"), created}});
+                         m_notices.resize(qMin<qsizetype>(m_notices.size(), 5));
+                         emit noticesChanged();
+                     }
+                     if (!baseline)
+                         emit warning(a[QStringLiteral("Message")].toString().toHtmlEscaped());
+                 }
                  m_lastActivity = id;
              }
              m_lastActivity = qMax<qint64>(m_lastActivity, 0);
@@ -296,6 +324,7 @@ void CoreClient::signIn()
 void CoreClient::waitForBrowser(const QString& method, const QVariantMap& params)
 {
     m_linking = true;
+    setFarewell({});
     emit linkingChanged();
     call(method, params, [this, method](const QJsonValue& result, const QString& error) {
         setError(error);
@@ -318,7 +347,15 @@ void CoreClient::cancelLink()
 
 void CoreClient::unlink(bool removeFiles)
 {
-    call(QStringLiteral("RemoveAccount"), {{QStringLiteral("RemoveFiles"), removeFiles}}, reportErrors([this](const QJsonValue&, const QString&) { selectAccount(QString()); }));
+    call(QStringLiteral("RemoveAccount"), {{QStringLiteral("RemoveFiles"), removeFiles}}, [this](const QJsonValue&, const QString& error) {
+        // The account can be gone and the core still have something to say: the server or the
+        // keyring did not follow. That outlives the account.
+        m_unlinking = error;
+        setError(error);
+        if (error.isEmpty())
+            selectAccount(QString());
+        refresh();
+    });
 }
 
 void CoreClient::choose(const QStringList& ids)
@@ -354,11 +391,12 @@ void CoreClient::selectAccount(const QString& id)
     ++m_selection;
     m_accountID = id;
     m_owner.clear();
-    m_workspaces.clear(); m_conflicts.clear(); m_status.clear();
+    m_workspaces.clear(); m_conflicts.clear(); m_status.clear(); m_notices.clear();
+    setFarewell({});
     m_lastActivity = -1;
     setError({});
     emit accountChanged();
-    emit workspacesChanged(); emit conflictsChanged(); emit statusChanged(); emit accountsChanged();
+    emit workspacesChanged(); emit conflictsChanged(); emit noticesChanged(); emit statusChanged(); emit accountsChanged();
     refresh();
     if (!id.isEmpty()) loadWorkspaces();
 }
