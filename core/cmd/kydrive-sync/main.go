@@ -36,15 +36,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: "+brand.Core+" [ctl METHOD [JSON-PARAMS]]")
 		os.Exit(2)
 	}
-	if runtime.GOOS == "windows" {
-		// Earlier releases kept state in roaming %APPDATA%.
-		if cfg, err := os.UserConfigDir(); err == nil {
-			if err := moveState(filepath.Join(cfg, "kydrive"), dir); err != nil {
-				log.Fatal("could not initialize KyDrive; check state permissions and whether another core is running")
+	d, err := lockedDaemon(dir, root, sock, func() error {
+		if runtime.GOOS == "windows" {
+			// Earlier releases kept state in roaming %APPDATA%.
+			if cfg, err := os.UserConfigDir(); err == nil {
+				return moveState(filepath.Join(cfg, "kydrive"), dir)
 			}
 		}
-	}
-	d, err := newDaemon(dir, root, sock)
+		return nil
+	})
 	if err != nil {
 		log.Fatal("could not initialize KyDrive; check state permissions and whether another core is running")
 	}

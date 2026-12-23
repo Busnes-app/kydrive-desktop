@@ -38,7 +38,8 @@ const Unsynced = "Unsynced"
 
 type Engine struct {
 	Root     string
-	Device   string // names conflict copies
+	Hold     func() error // nil, or fails while another app may use Root; asked before every operation
+	Device   string       // names conflict copies
 	DB       *DB
 	API      *api.Client
 	Settle   time.Duration // a local file uploads once unchanged this long
@@ -255,6 +256,9 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 	var failed error
 	for _, w := range ws {
 		if err := e.canceled(); err != nil {
+			return err
+		}
+		if err := e.checkRoot(); err != nil { // a pass can be long
 			return err
 		}
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
@@ -1080,6 +1084,9 @@ func (e *Engine) checkRoot() error {
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return errors.New("cannot inspect account sync folder")
+	}
+	if e.Hold != nil {
+		return e.Hold()
 	}
 	return nil
 }

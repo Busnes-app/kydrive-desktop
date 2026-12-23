@@ -17,8 +17,14 @@ var flock = syscall.Flock // tests replace it
 
 // holdRoot keeps other apps out of a sync folder for as long as this core runs. KyDrive and
 // Krotri Drive use different folders, but a link can lead both to one. Without a certain lock
-// nothing is synced. A folder that does not exist yet is locked by the pass after it is made.
+// nothing here is read or changed: the engine asks before every operation (engine.Hold). A
+// folder that does not exist has nothing to protect; a pass makes it before it asks.
 func (d *daemon) holdRoot(dir string) error {
+	d.rootMu.Lock()
+	defer d.rootMu.Unlock()
+	if d.ended {
+		return errEnded
+	}
 	p := filepath.Join(dir, rootLock)
 	if held := d.rootLocks[dir]; held != nil {
 		ours, err := held.Stat()

@@ -43,7 +43,9 @@ type daemon struct {
 	exit            func(code int) // os.Exit; Quit calls it
 
 	lock             *os.File            // held for the daemon's life: one core per state directory
+	rootMu           sync.Mutex          // guards rootLocks and ended
 	rootLocks        map[string]*os.File // by folder, held likewise: one app per sync folder
+	ended            bool                // closed: it takes no lock again
 	memory           *engine.Memory      // retry backoff and announced failures, across passes
 	work             sync.Mutex          // one engine operation at a time
 	mu               sync.Mutex          // guards the fields below
@@ -109,20 +111,65 @@ func newDaemon(dir, root, sock string) (*daemon, error) {
 	return d, nil
 }
 
+// lockedDaemon is newDaemon under the state lock, taken before anything is read: a second core
+// would otherwise move or migrate what the first one uses. first runs in between.
+func lockedDaemon(dir, root, sock string, first func() error) (*daemon, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := lockState(filepath.Join(dir, "lock"))
+	if err != nil {
+		return nil, err
+	}
+	if err = first(); err == nil {
+		var d *daemon
+		if d, err = newDaemon(dir, root, sock); err == nil {
+			d.lock = lock
+			return d, nil
+		}
+	}
+	lock.Close()
+	return nil, err
+}
+
+// close gives up the database, then every lock, as the end of the process would. Whoever takes
+// a folder next finds nothing of this daemon still at work: its later operations fail.
+func (d *daemon) close() error {
+	d.rootMu.Lock()
+	defer d.rootMu.Unlock()
+	d.ended = true
+	err := d.db.Close()
+	for dir, f := range d.rootLocks {
+		f.Close()
+		delete(d.rootLocks, dir)
+	}
+	if d.lock != nil {
+		d.lock.Close()
+	}
+	return err
+}
+
 var (
+	errEnded    = errors.New("this " + brand.Core + " has ended")
 	errRunning  = errors.New("another " + brand.Core + " is already running")
 	errRootUsed = errors.New("another app is already syncing the " + brand.Name + " folder")
 	errRootLock = errors.New("the " + brand.Name + " folder cannot be locked against other apps, so it is not synced")
 )
 
 // listen opens the socket in an owner-only directory, refusing to replace a live core. The
-// state lock comes first: two cores started together can both find no socket.
-func (d *daemon) listen() (net.Listener, error) {
-	lock, err := lockState(filepath.Join(d.dir, "lock"))
-	if err != nil {
-		return nil, err
+// state lock comes first: two cores started together can both find no socket. After an error
+// the daemon is closed.
+func (d *daemon) listen() (ln net.Listener, err error) {
+	defer func() {
+		if err != nil {
+			d.close()
+		}
+	}()
+	if d.lock == nil {
+		if d.lock, err = lockState(filepath.Join(d.dir, "lock")); err != nil {
+			return nil, err
+		}
 	}
-	d.lock = lock
 	for _, dir := range []string{d.root, d.root + " Accounts"} {
 		if err := d.holdRoot(dir); err != nil {
 			return nil, err
@@ -140,7 +187,7 @@ func (d *daemon) listen() (net.Listener, error) {
 		return nil, errRunning
 	}
 	os.Remove(d.sock)
-	ln, err := net.Listen("unix", d.sock)
+	ln, err = net.Listen("unix", d.sock)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +255,7 @@ func (d *daemon) engine() *engine.Engine {
 	token, key, pins := d.token, d.key, d.session()
 	d.mu.Unlock()
 	return &engine.Engine{Root: d.root, Device: d.db.Get("device"), DB: d.db, Settle: settle, Now: time.Now, Memory: d.memory,
+		Hold:     func() error { return d.holdRoot(d.root) },
 		API:      &api.Client{Base: d.db.Get("server"), Token: token, Key: key, HTTP: d.http, Pins: pins},
 		CaseFold: runtime.GOOS == "windows" || runtime.GOOS == "darwin", WinNames: runtime.GOOS == "windows"}
 }
@@ -308,6 +356,10 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 	d.state = "syncing"
 	d.mu.Unlock()
 
+	// Made before it is locked, so that nothing is ever downloaded into an unlocked folder.
+	if err := os.MkdirAll(d.root, 0o700); err != nil {
+		log.Print("could not create the sync folder") // the engine reports what follows from it
+	}
 	e = d.engine() // retry may have recovered a credential from the keyring
 	e.Context = ctx
 	var err error
@@ -458,14 +510,23 @@ func (d *daemon) retireRevokedCredential() error {
 	return err
 }
 
-// forget deletes the credential and its signing key from the keyring. The caller holds d.mu.
-func (d *daemon) forget() {
+// forget deletes the credential and its signing key from the keyring; left reports that it is
+// still there, for a later pass to delete. The caller holds d.mu.
+func (d *daemon) forget() (left bool) {
 	if id := d.credentialID(); id != "" {
-		if err := keyring.Delete(keyringService, id); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		if err := ringDelete(id); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 			log.Printf("keyring: %v", err)
+			left = true
+			// The next pass tries again (finishCredentialMigrationLocked).
+			if d.db.Get("credential_migration") == "" {
+				if err := d.db.Set("credential_migration", id); err != nil {
+					log.Print("could not note the credential to delete")
+				}
+			}
 		}
 	}
 	d.token, d.key, d.pin, d.pins, d.credentialUnread = "", nil, api.Pin{}, nil, false
+	return left
 }
 
 func openBrowser(url string) error {

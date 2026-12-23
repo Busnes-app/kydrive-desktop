@@ -47,7 +47,7 @@ func TestSignInWaitsForMigrationPinRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.db.Close()
+	defer d.close()
 	d.http.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: f.roots}
 	if err := (&api.Client{Base: f.srv.URL, HTTP: d.http}).Reach(t.Context()); err != nil {
 		t.Fatal("unvouched leaf is not trusted by the test system roots")
@@ -110,7 +110,7 @@ func TestSignInWaitsForUnreadCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.db.Close()
+	defer d.close()
 	opened := false
 	d.open = func(string) error { opened = true; return errors.New("browser must not open") }
 	if err := (&Core{d: d, ctx: t.Context()}).SignIn(struct{}{}, &struct{}{}); err == nil || opened {
@@ -138,7 +138,7 @@ func TestSignInCanPinReadLegacyCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.db.Close()
+	defer d.close()
 	d.http.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: f.roots}
 	d.state = "signed_out"
 	d.open = func(raw string) error {

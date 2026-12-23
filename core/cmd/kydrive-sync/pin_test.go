@@ -389,7 +389,8 @@ func TestLinkAfterUnlinkTrustsOnFirstUse(t *testing.T) {
 	f := newPinFixture(t)
 	d, ctl, _ := pinnedSignedOut(t, f, api.Pin{Leaf: retiredLeaf, Floor: 7})
 	var out struct{}
-	if err := ctl("Unlink", map[string]bool{"RemoveFiles": false}, &out); err != nil {
+	// The server of the old pin cannot be told, and that is said.
+	if err := ctl("Unlink", map[string]bool{"RemoveFiles": false}, &out); err == nil || !strings.Contains(err.Error(), "unlinked, but the server could not be told") {
 		t.Fatal(err)
 	}
 	if err := ctl("Link", map[string]string{"Server": f.srv.URL, "Name": "laptop"}, &out); err != nil {

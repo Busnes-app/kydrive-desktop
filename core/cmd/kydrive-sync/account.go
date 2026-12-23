@@ -90,14 +90,14 @@ func (d *daemon) migrateCredentialLocked() error {
 	if old == target || (d.db.Get("account_id") == id && strings.HasPrefix(old, target+":")) {
 		return d.finishCredentialMigrationLocked()
 	}
-	value, err := migrationGet(keyringService, old)
+	value, err := ringGet(old)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("%w: could not read credential for migration", errKeyringUnavailable)
 	}
-	prior, err := migrationGet(keyringService, target)
+	prior, err := ringGet(target)
 	if err == nil && prior != value {
 		return errors.New("this account already has a different device link")
 	}
@@ -108,7 +108,7 @@ func (d *daemon) migrateCredentialLocked() error {
 	if err := d.finishCredentialMigrationLocked(); err != nil {
 		return err
 	}
-	if err := migrationSet(keyringService, target, value); err != nil {
+	if err := ringSet(target, value); err != nil {
 		return fmt.Errorf("%w: could not migrate account credential", errKeyringUnavailable)
 	}
 	if err := d.db.SetConfig(map[string]string{"credential_migration": old, "account_id": id, "credential_slot": target}); err != nil {
@@ -125,7 +125,7 @@ func (d *daemon) finishCredentialMigrationLocked() error {
 		return nil
 	}
 	if source != d.credentialID() {
-		if err := migrationDelete(keyringService, source); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		if err := ringDelete(source); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 			return fmt.Errorf("%w: could not finish credential migration", errKeyringUnavailable)
 		}
 	}

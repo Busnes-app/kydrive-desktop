@@ -121,14 +121,14 @@ WHEN NEW.key='credential_slot' BEGIN SELECT RAISE(FAIL,'pointer commit unavailab
 					}
 				}
 				// Simulate process loss before cleanup: restart follows the old durable pointer.
-				if err := d.db.Close(); err != nil {
+				if err := d.close(); err != nil {
 					t.Fatal(err)
 				}
 				restored, err := newDaemon(dir, root, "")
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer restored.db.Close()
+				defer restored.close()
 				restored.http, restored.open = d.http, d.open
 				if restored.token != token || restored.pin != pin || restored.credentialID() != old || restored.db.Get("credential_migration") != "" {
 					t.Fatal("restart activated staged credentials or lost original pin")
@@ -223,7 +223,7 @@ BEGIN SELECT RAISE(FAIL,'cleanup marker unavailable'); END`); err != nil {
 						t.Fatal("failed retirement changed old item")
 					}
 				}
-				if err := d.db.Close(); err != nil {
+				if err := d.close(); err != nil {
 					t.Fatal(err)
 				}
 				if fault == "marker" {
@@ -236,7 +236,7 @@ BEGIN SELECT RAISE(FAIL,'cleanup marker unavailable'); END`); err != nil {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer restored.db.Close()
+				defer restored.close()
 				restored.http, restored.open = d.http, d.open
 				if restored.credentialID() != slot {
 					t.Fatal("restart lost committed physical pointer")

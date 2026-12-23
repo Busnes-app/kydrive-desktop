@@ -17,7 +17,7 @@ func TestTwoAppsNeverSyncOneFolder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { d.db.Close() })
+		t.Cleanup(func() { d.close() })
 		return d
 	}
 	if err := os.Mkdir(filepath.Join(home, "A"), 0o700); err != nil {
@@ -62,7 +62,7 @@ func TestNoSyncWithoutTheFolderLock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { d.db.Close() })
+		t.Cleanup(func() { d.close() })
 		return d
 	}
 	for _, no := range []syscall.Errno{syscall.ENOLCK, syscall.EOPNOTSUPP, syscall.EBADF} {

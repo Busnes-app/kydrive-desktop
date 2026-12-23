@@ -131,14 +131,14 @@ func TestHostedDeviceIdentityDoesNotRequireLocalID(t *testing.T) {
 				assertState()
 			}
 			current := d.credentialID()
-			if err := d.db.Close(); err != nil {
+			if err := d.close(); err != nil {
 				t.Fatal(err)
 			}
 			restored, err := newDaemon(dir, root, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer restored.db.Close()
+			defer restored.close()
 			restored.http, restored.open = f.primary.http, f.primary.open
 			d = restored
 			d.pass(t.Context(), false)
