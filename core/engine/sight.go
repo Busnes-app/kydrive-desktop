@@ -32,6 +32,7 @@ type sight struct {
 	replaced map[string]string // by path ("" is the workspace folder): the ID of a folder that is not the synced one
 	waiting  map[string]bool   // those of them the user has not accepted: nothing in them is sent
 	differs  map[string]Item   // by ID: what is missing from those, or changed in them
+	unsure   map[string]bool   // by path: the items in replaced folders not known yet to be the same or not, and every folder above them
 }
 
 type folderList struct {
@@ -229,10 +230,11 @@ func otherFolder(it Item, id uint64, born int64) bool {
 // settle looks at every folder that is not the synced one. One that has all that was synced in
 // it, with the same content, is a copy of it (a folder copied back, a new disk) and is the
 // synced one from here on. In any other, nothing is sent until the user has accepted it
-// (Asked): what is in it may be older than what the server has, or no part of it. held is what
-// waits for something else than the user, by path.
+// (Asked): what is in it may be older than what the server has, or no part of it. What differs
+// that the question did not name is asked about anew, with the folder. held is what waits for
+// something else than the user, by path.
 func (s *sight) settle(entries []entry, held map[string]string) error {
-	s.replaced, s.waiting, s.differs = map[string]string{}, map[string]bool{}, map[string]Item{}
+	s.replaced, s.waiting, s.differs, s.unsure = map[string]string{}, map[string]bool{}, map[string]Item{}, map[string]bool{}
 	if s.root != "" && s.id != "" && s.id != s.root {
 		s.replaced[""] = s.root
 	}
@@ -273,12 +275,15 @@ func (s *sight) settle(entries []entry, held map[string]string) error {
 			d = above(d)
 			delete(whole, d)
 		}
-		switch {
-		case it.HeadBack || held[it.Path] != "":
-		case ok && !n.dir() && unsettled(n.fi.ModTime(), s.e.Settle):
-			s.e.Unsettled = true // still being written: asked about when it is done
-		default:
+		written := ok && !n.dir() && unsettled(n.fi.ModTime(), s.e.Settle)
+		if !written && !it.HeadBack && held[it.Path] == "" {
 			s.differs[it.ID] = it
+			continue
+		}
+		s.e.Unsettled = s.e.Unsettled || written // asked about when it is done
+		s.unsure[""] = true
+		for p := it.Path; p != ""; p = above(p) {
+			s.unsure[p] = true
 		}
 	}
 	for rel := range whole {
@@ -289,6 +294,20 @@ func (s *sight) settle(entries []entry, held map[string]string) error {
 	for rel := range s.replaced {
 		if !s.w.Asked.Allowed || !s.asked(rel) {
 			s.waiting[rel] = true
+		}
+	}
+	if s.w.Asked.Allowed && len(s.differs) > 0 {
+		covered, err := s.e.DB.AskedItems(s.w.ID)
+		if err != nil {
+			return err
+		}
+		for id, it := range s.differs {
+			for d := it.Path; d != "" && !covered[id]; {
+				d = above(d)
+				if _, ok := s.replaced[d]; ok {
+					s.waiting[d] = true
+				}
+			}
 		}
 	}
 	for id, it := range s.differs {
@@ -363,16 +382,20 @@ func (s *sight) adopt(rel string) error {
 	return s.e.DB.PutItem(it)
 }
 
-// adoptAccepted records the replaced folders the user accepted, once all in them was sent.
-func (s *sight) adoptAccepted() error {
+// adoptAccepted records the replaced folders the user accepted, once all in them was sent. One
+// with an item not known yet to be the same stays as it is, as does the answer: open.
+func (s *sight) adoptAccepted() (open bool, err error) {
 	for rel := range s.replaced {
-		if !in(s.waiting, rel) {
-			if err := s.adopt(rel); err != nil {
-				return err
-			}
+		if in(s.waiting, rel) {
+			continue
+		}
+		if s.unsure[rel] {
+			open = true
+		} else if err := s.adopt(rel); err != nil {
+			return false, err
 		}
 	}
-	return nil
+	return open, nil
 }
 
 // above is the path of the folder p is in, "" being the workspace folder.

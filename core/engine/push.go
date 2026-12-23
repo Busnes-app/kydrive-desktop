@@ -208,6 +208,9 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 			}
 			continue
 		}
+		if it != nil && see.unsure[n.rel] && !n.dir() {
+			continue // may have settled since: the next pass asks if it differs
+		}
 		if from != nil {
 			err := see.still(above(n.rel))
 			if errors.Is(err, errSwapped) {
@@ -622,8 +625,16 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	}
 	if len(all) == 0 {
 		if !folderGone {
-			if err := errors.Join(see.record(), see.adoptAccepted()); err != nil {
+			if err := see.record(); err != nil {
 				return err
+			}
+			open, err := see.adoptAccepted()
+			if err != nil {
+				return err
+			}
+			if open {
+				w.Deletes = 0
+				return e.DB.PutWorkspace(w)
 			}
 		}
 		if w.Deletes == 0 && w.Asked.ID == "" {
@@ -708,14 +719,17 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			w.Cursor = -1 // a fresh snapshot restores it
 		}
 	}
-	// A confirmed delete that waits stays confirmed.
+	// A confirmed delete that waits stays confirmed, as does a folder with an item that does.
 	w.Deletes = 0
 	if len(busy) == 0 {
-		if err := see.adoptAccepted(); err != nil {
+		open, err := see.adoptAccepted()
+		if err != nil {
 			return err
 		}
-		if err := e.DB.EndAsked(w.ID); err != nil {
-			return err
+		if !open {
+			if err := e.DB.EndAsked(w.ID); err != nil {
+				return err
+			}
 		}
 	}
 	return e.DB.PutWorkspace(w)

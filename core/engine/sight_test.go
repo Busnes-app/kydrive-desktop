@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1142,6 +1143,272 @@ func TestReplacedFolderBeingWritten(t *testing.T) {
 	v.sync()
 	if v.server("written", fewFiles); held(v) != 1 {
 		t.Fatalf("%d held, want 1", held(v))
+	}
+}
+
+// A confirmation does not cover what was still being written, or waited for something else, when
+// it was asked for: the folder is not the synced one, and the answer stays, until that is known.
+// What then differs is asked about, also by a core started in between.
+func TestConfirmedFolderWithAnItemNotAssessed(t *testing.T) {
+	for _, c := range []struct{ dir, gone, file string }{{"a", "a/1.txt", "a/2.txt"}, {"", "a/1.txt", "a/2.txt"}, {"", "b.txt", "d.txt"}} {
+		for _, wait := range []string{"written", "head", "held"} {
+			for _, restart := range []bool{false, true} {
+				for _, same := range []bool{false, true} {
+					t.Run(fmt.Sprintf("dir=%q/%s/%s/restart=%v/same=%v", c.dir, path.Base(c.file), wait, restart, same), func(t *testing.T) {
+						v := setup(t, fewFiles)
+						files := with(fewFiles, c.gone, "-", c.file, "older")
+						if c.dir == "a" {
+							files = map[string]string{"2.txt": files[c.file]}
+						}
+						v.swapped(c.dir, files)
+						known := v.notAssessed(c.file, wait)
+						push := func(when string) {
+							t.Helper()
+							if restart {
+								v.reopen()
+							}
+							w, err := v.e.workspace(v.ws)
+							if err == nil {
+								err = v.e.push(context.Background(), w)
+							}
+							if err != nil {
+								t.Fatalf("%s: %v", when, err)
+							}
+						}
+						push("asked")
+						if v.server("asked", fewFiles); held(v) != 1 {
+							t.Fatalf("%d held, want %s", held(v), c.gone)
+						}
+						if err := v.answer(true); err != nil {
+							t.Fatal(err)
+						}
+						left := with(fewFiles, c.gone, "-")
+						for range 2 {
+							push("confirmed")
+							v.server("confirmed", left)
+							if held(v) != 0 || !v.question().Allowed {
+								t.Fatalf("%d held, asked %+v", held(v), v.question())
+							}
+						}
+						known()
+						if same {
+							v.write(c.file, fewFiles[c.file])
+						}
+						push("known")
+						v.server("known", left)
+						if same {
+							if q := v.question(); held(v) != 0 || q.ID != "" {
+								t.Fatalf("the same content: %d held, asked %+v", held(v), q)
+							}
+							v.write(c.file, "edited")
+							push("edited")
+							v.server("edited, in what is the synced folder now", with(left, c.file, "edited"))
+							return
+						}
+						if q := v.question(); held(v) != 1 || q.Allowed {
+							t.Fatalf("what differs is not asked about: %d held, asked %+v", held(v), q)
+						}
+						if err := v.answer(true); err != nil {
+							t.Fatal(err)
+						}
+						push("confirmed again")
+						v.server("confirmed again", with(left, c.file, "older"))
+						if q := v.question(); held(v) != 0 || q.ID != "" {
+							t.Fatalf("%d held, asked %+v", held(v), q)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// notAssessed makes the synced file at rel one of which a push cannot tell whether it is the
+// same, until the function it returns is called: "written" to right now, waiting for the server
+// ("head", Item.HeadBack), or with a second copy of it aside ("held").
+func (v *env) notAssessed(rel, why string) func() {
+	v.t.Helper()
+	switch why {
+	case "written":
+		v.e.Settle = time.Hour
+		return func() { v.e.Settle = 0 }
+	case "head":
+		set := func(back bool) {
+			it, err := v.e.DB.ItemAt(v.ws, rel)
+			if err != nil || it == nil {
+				v.t.Fatalf("%v %v", it, err)
+			}
+			it.HeadBack = back
+			if err := v.e.DB.PutItem(*it); err != nil {
+				v.t.Fatal(err)
+			}
+		}
+		set(true)
+		return func() { set(false) }
+	default:
+		aside := path.Join(path.Dir(rel), asidePrefix+"1")
+		v.write(aside, "second")
+		if err := v.e.DB.Set(asideKey(v.ws, aside), rel); err != nil {
+			v.t.Fatal(err)
+		}
+		return func() {
+			if err := errors.Join(os.Remove(v.path(aside)), v.e.DB.Set(asideKey(v.ws, aside), "")); err != nil {
+				v.t.Fatal(err)
+			}
+		}
+	}
+}
+
+// Nor does it cover what changed in the folder after it: all of it is asked about anew.
+func TestConfirmedFolderWithALaterChange(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"2.txt": "2"})
+	v.sync()
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
+	v.write("a/2.txt", "later")
+	v.sync()
+	if v.server("changed later", fewFiles); held(v) != 2 || v.question().Allowed {
+		t.Fatalf("%d held, asked %+v", held(v), v.question())
+	}
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	if v.server("confirmed", with(fewFiles, "a/1.txt", "-", "a/2.txt", "later")); held(v) != 0 || v.question().ID != "" {
+		t.Fatalf("%d held, asked %+v", held(v), v.question())
+	}
+}
+
+// Only an answer stays for such an item: a question without one ends when nothing it named is
+// missing any more.
+func TestQuestionEndsWhileAnItemIsNotAssessed(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"2.txt": "older"})
+	v.e.Settle = time.Hour
+	v.sync()
+	if held(v) != 1 {
+		t.Fatalf("%d held, want a/1.txt", held(v))
+	}
+	v.write("a/1.txt", "1")
+	v.sync()
+	if v.server("back", fewFiles); held(v) != 0 || v.question().ID != "" {
+		t.Fatalf("%d held, asked %+v", held(v), v.question())
+	}
+	os.Remove(v.path("a/1.txt"))
+	v.sync()
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
+	v.write("a/1.txt", "1")
+	v.sync()
+	if v.server("back after the answer", fewFiles); held(v) != 0 || !v.question().Allowed {
+		t.Fatalf("%d held, asked %+v", held(v), v.question())
+	}
+}
+
+// What settles while a push runs is judged by the next one.
+func TestConfirmedFolderWithAnItemSettlingDuringThePush(t *testing.T) {
+	v := setup(t, fewFiles)
+	v.swapped("a", map[string]string{"0.txt": "new", "2.txt": "older"})
+	v.e.Settle = time.Hour
+	v.sync()
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(v.path("a/0.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	left := with(fewFiles, "a/1.txt", "-", "a/0.txt", "new")
+	v.front(func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			v.e.Settle = 0
+		}
+		return false
+	})
+	w, _ := v.e.workspace(v.ws)
+	if err := v.e.push(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	v.server("settled meanwhile", left)
+	v.sync()
+	if v.server("asked", left); held(v) != 1 || v.question().Allowed {
+		t.Fatalf("%d held, asked %+v", held(v), v.question())
+	}
+}
+
+// The answer about a missing workspace folder is for the one the pass makes, not for another
+// that takes its place right then, such as the mount point of a disk.
+func TestAnotherFolderTakesThePlaceOfTheOneMade(t *testing.T) {
+	v := setup(t, fewFiles)
+	rename(t, v.path(""), v.root+"-disk")
+	v.sync()
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
+	testMade = func() {
+		testMade = nil
+		rename(t, v.path(""), v.root+"-made")
+		mkdir(t, v.path(""))
+	}
+	t.Cleanup(func() { testMade = nil })
+	for range 2 {
+		v.sync()
+		if v.server("another folder", fewFiles); held(v) != 7 || v.question().Allowed || testMade != nil {
+			t.Fatalf("%d held, asked %+v", held(v), v.question())
+		}
+	}
+	os.Remove(v.path(""))
+	rename(t, v.root+"-disk", v.path(""))
+	v.sync()
+	if v.server("back", fewFiles); held(v) != 0 {
+		t.Fatalf("%d held once the folder is back", held(v))
+	}
+}
+
+// A folder made for confirmed deletes takes no place that is taken, and leaves nothing beside it.
+// Where the disk cannot tell it from another, the user is asked once more.
+func TestFolderMadeForConfirmedDeletes(t *testing.T) {
+	for _, disk := range []string{"ordinary", "no IDs", "taken"} {
+		t.Run(disk, func(t *testing.T) {
+			v := setup(t, fewFiles)
+			os.RemoveAll(v.path(""))
+			v.sync()
+			if err := v.answer(true); err != nil {
+				t.Fatal(err)
+			}
+			mkdir(t, filepath.Join(v.root, madePrefix+"crash"))
+			switch disk {
+			case "no IDs":
+				named := folderID
+				folderID = func(uint64, int64) string { return "" }
+				t.Cleanup(func() { folderID = named })
+			case "taken":
+				mkdir(t, v.path(""))
+			}
+			v.sync()
+			if disk != "ordinary" {
+				if v.server("asked once more", fewFiles); held(v) != 7 || v.question().Allowed {
+					t.Fatalf("%d held, asked %+v", held(v), v.question())
+				}
+				if err := v.answer(true); err != nil {
+					t.Fatal(err)
+				}
+				v.sync()
+			}
+			if v.server("confirmed", nil); held(v) != 0 || v.question().ID != "" {
+				t.Fatalf("%d held, asked %+v", held(v), v.question())
+			}
+			left, err := filepath.Glob(filepath.Join(v.root, madePrefix+"*"))
+			if err != nil || len(left) != 0 {
+				t.Fatalf("left beside it: %v, %v", left, err)
+			}
+			v.write("one.txt", "1")
+			v.sync()
+			v.server("afterwards", map[string]string{"one.txt": "1"})
+		})
 	}
 }
 

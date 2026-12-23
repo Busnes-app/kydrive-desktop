@@ -238,6 +238,54 @@ func (e *Engine) ConfirmDeletes(workspace, question string, allow bool) error {
 // Sync runs one full pass over every chosen workspace: pull, then a scan and push.
 func (e *Engine) Sync(ctx context.Context) error { return e.fail(e.sync(ctx, true)) }
 
+// madePrefix names a folder until it is moved into its place. One that a crash left is empty.
+const madePrefix = ".kydrive-new-"
+
+// makeWorkspaceFolder makes the folder at p, where nothing may be, and returns its ID
+// (folderID). The ID is read from the open folder under a name of its own, which is then moved
+// into place without replacing anything, so it is never that of another folder that took the
+// place meanwhile. It is "" where that cannot be told: a disk with no safe move, or no folder IDs.
+func (e *Engine) makeWorkspaceFolder(p string) (string, error) {
+	left, err := os.ReadDir(e.Root)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range left {
+		if strings.HasPrefix(d.Name(), madePrefix) {
+			os.Remove(filepath.Join(e.Root, d.Name())) // only if empty
+		}
+	}
+	made := filepath.Join(e.Root, madePrefix+crand.Text())
+	if err := os.Mkdir(made, 0o755); err != nil {
+		return "", err
+	}
+	id, err := idAt(made)
+	if err == nil {
+		err = renameNew(made, p)
+	}
+	if err != nil {
+		os.Remove(made)
+	}
+	if errors.Is(err, errNoSafeMove) {
+		return "", os.Mkdir(p, 0o755)
+	}
+	return id, err
+}
+
+// idAt is the ID (folderID) of the folder at p. It is closed again: Windows moves no open one.
+func idAt(p string) (string, error) {
+	r, err := os.OpenRoot(p)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	id, born, err := opened(r)
+	return folderID(id, born), err
+}
+
+// testMade, set only by tests, runs once the workspace folder is made for confirmed deletes.
+var testMade func()
+
 // Poll pulls server changes only.
 func (e *Engine) Poll(ctx context.Context) error { return e.fail(e.sync(ctx, false)) }
 
@@ -344,17 +392,18 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		if w.Asked.Allowed && w.Asked.Root == askedGone && local {
 			// The pull needs a folder. Only this one, made here, is covered by the answer about
 			// the folder that was missing; one that someone else put there is asked about.
-			if err := os.Mkdir(e.dir(w), 0o755); err == nil {
-				fi, err := os.Lstat(e.dir(w))
-				if err == nil {
-					err = e.DB.AskedIn(w.ID, folderID(inode(e.dir(w), fi), birth(e.dir(w), fi)))
-				}
-				if err != nil {
-					return err
-				}
-			} else if !errors.Is(err, fs.ErrExist) {
+			id, err := e.makeWorkspaceFolder(e.dir(w))
+			if err != nil && !errors.Is(err, fs.ErrExist) {
 				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
 				continue
+			}
+			if testMade != nil {
+				testMade()
+			}
+			if id != "" {
+				if err := e.DB.AskedIn(w.ID, id); err != nil {
+					return err
+				}
 			}
 		}
 		err := e.pull(ctx, w, list[i].Head)

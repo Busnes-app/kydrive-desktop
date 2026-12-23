@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 )
@@ -86,5 +87,28 @@ func TestFolderWithALinkIsNotRecorded(t *testing.T) {
 				t.Fatalf("%d held, want 1", held(v))
 			}
 		})
+	}
+}
+
+// On a disk with no safe move (exFAT on macOS, NFS) the folder made for confirmed deletes cannot
+// be told from another that takes its place: the user is asked once more, about that folder.
+func TestFolderMadeOnADiskWithoutASafeMove(t *testing.T) {
+	moving(t, false, nil, nil)
+	v := setup(t, fewFiles)
+	os.RemoveAll(v.path(""))
+	for _, left := range []map[string]string{fewFiles, {}} {
+		v.sync()
+		if v.server("asked", fewFiles); held(v) != 7 || v.question().Allowed {
+			t.Fatalf("%d held, asked %+v", held(v), v.question())
+		}
+		if err := v.answer(true); err != nil {
+			t.Fatal(err)
+		}
+		v.sync()
+		v.server("confirmed", left)
+	}
+	left, err := filepath.Glob(filepath.Join(v.root, madePrefix+"*"))
+	if err != nil || held(v) != 0 || len(left) != 0 || !v.exists("") {
+		t.Fatalf("%d held, %v left, %v", held(v), left, err)
 	}
 }
