@@ -2,7 +2,7 @@
 The sync core, module `github.com/Busnes-app/kydrive-desktop/core`. `kydrive-sync` runs one per user; `kydrive-sync ctl METHOD [JSON]` calls it for debugging.
 
 ## Ownership
-- `api/` — REST client for the KyDrive server, including device request signing (`sign.go`); no sync decisions.
+- `api/` — REST client for the KyDrive server, including device request signing (`sign.go`); no sync decisions. `Upload` sends only its last step again, up to five times, on a 503 with `Retry-After`: the server then saved nothing and keeps the bytes (`TestCompletionIsRetriedWhileTheServerIsBusy`).
 - `link/` — loopback + PKCE linking.
 - `engine/` — state DB (`db.go`), pull (`pull.go`), push (`push.go`), conflict/evict rules (`engine.go`).
 - `cmd/kydrive-sync/` — `account.go` owns identity hashing/credential migration; `accounts.go` owns the account registry and per-request RPC routing. The daemon owns: keyring, socket, JSON-RPC service `Core`, watcher, poll loop.

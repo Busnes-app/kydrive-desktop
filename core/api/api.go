@@ -87,6 +87,8 @@ type Error struct {
 	Status int
 	Code   string `json:"error"`
 	Wipe   bool   `json:"wipe"`
+	// RetryAfter is the wait in seconds a KyDrive answer names, or 0.
+	RetryAfter int `json:"-"`
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("server answered %d: %s", e.Status, e.Code) }
@@ -169,6 +171,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, he
 		e := &Error{}
 		json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(e)
 		e.Status = res.StatusCode
+		e.RetryAfter, _ = strconv.Atoi(res.Header.Get("Retry-After"))
 		return nil, e
 	}
 	return res, nil
@@ -343,8 +346,30 @@ func (c *Client) Upload(ctx context.Context, workspace string, u Upload, r io.Re
 		}
 		off = s.Received
 	}
-	var f File
-	return f, c.call(ctx, "POST", path+"/complete", nil, &f)
+	return c.complete(ctx, path+"/complete")
+}
+
+// completeTries bounds complete, which holds up the pass while it waits; second is for tests.
+const completeTries = 5
+
+var second = time.Second
+
+// complete saves a fully sent upload. A 503 with Retry-After is KyDrive saying that it saved
+// nothing and still holds the bytes, so only this step is sent again, after the wait it names.
+func (c *Client) complete(ctx context.Context, path string) (File, error) {
+	for try := 1; ; try++ {
+		var f File
+		err := c.call(ctx, "POST", path, nil, &f)
+		var e *Error
+		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.RetryAfter <= 0 || try == completeTries {
+			return f, err
+		}
+		select {
+		case <-ctx.Done():
+			return f, err
+		case <-time.After(time.Duration(min(e.RetryAfter, 30)) * second):
+		}
+	}
 }
 
 func (c *Client) AddFolder(ctx context.Context, workspace, parent, name string) (Folder, error) {
