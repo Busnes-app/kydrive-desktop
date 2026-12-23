@@ -246,6 +246,9 @@ const madePrefix = ".kydrive-new-"
 // into place without replacing anything, so it is never that of another folder that took the
 // place meanwhile. It is "" where that cannot be told: a disk with no safe move, or no folder IDs.
 func (e *Engine) makeWorkspaceFolder(p string) (string, error) {
+	if err := os.MkdirAll(e.Root, 0o755); err != nil {
+		return "", err
+	}
 	left, err := os.ReadDir(e.Root)
 	if err != nil {
 		return "", err
@@ -372,7 +375,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			failed = errors.Join(failed, fmt.Errorf("%s: %s is a link; %s does not sync through links. Move the folder back to sync it", w.Name, e.dir(w), brand.Name))
 			continue
 		}
-		if w.Cursor >= 0 && !(w.Asked.Allowed && w.Asked.Root == askedGone) && list[i].Role != "reader" && missing(e.dir(w)) {
+		if w.Cursor >= 0 && !(w.Asked.Allowed && w.Asked.Root == AskedGone) && list[i].Role != "reader" && missing(e.dir(w)) {
 			// A pull would recreate the folder and the push then trash what is missing from it,
 			// so the guard is armed first. Confirmed deletes still pull first: the server may
 			// have new files in the folders about to be trashed.
@@ -389,7 +392,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 				continue // held for ConfirmDeletes
 			}
 		}
-		if w.Asked.Allowed && w.Asked.Root == askedGone && local {
+		if w.Asked.Allowed && w.Asked.Root == AskedGone && local {
 			// The pull needs a folder. Only this one, made here, is covered by the answer about
 			// the folder that was missing; one that someone else put there is asked about.
 			id, err := e.makeWorkspaceFolder(e.dir(w))
@@ -406,6 +409,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 				}
 			}
 		}
+		w.reader = list[i].Role == "reader"
 		err := e.pull(ctx, w, list[i].Head)
 		if refused(err) {
 			if err := e.suspect(w, again, true); err != nil {

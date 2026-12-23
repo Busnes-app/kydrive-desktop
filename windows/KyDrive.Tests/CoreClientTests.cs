@@ -116,6 +116,9 @@ public class CoreClientTests
         var w = Assert.Single((await new CoreClient(core.Path).Status()).Workspaces!);
         Assert.Equal("3 items of Docs are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it.", w.HeldText());
         Assert.Equal("3 items were deleted from Docs on this computer.", (w with { HeldReplaced = false }).HeldText());
+        core.Status = JsonNode.Parse("""{"Linked":true,"State":"idle","Workspaces":[{"ID":"w1","Name":"Docs","Dir":"Docs","HeldDeletes":3,"HeldQuestion":"q1","HeldMissing":true}]}""")!;
+        w = Assert.Single((await new CoreClient(core.Path).Status()).Workspaces!);
+        Assert.Equal("The folder of Docs is missing on this computer, with 3 items. If it is on a disk that is not connected, connect it.", w.HeldText());
     }
 
     [Fact]

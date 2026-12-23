@@ -190,7 +190,9 @@ Kirigami.ApplicationWindow {
                     theme: root.ky
                     kind: "warning"
                     visible: modelData.HeldDeletes > 0
-                    text: modelData.HeldReplaced === true
+                    text: modelData.HeldMissing === true
+                        ? i18n("The folder of %1 is missing on this computer, with %2 items. If it is on a disk that is not connected, connect it.", modelData.Name, modelData.HeldDeletes)
+                        : modelData.HeldReplaced === true
                         ? i18n("%1 items of %2 are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it.", modelData.HeldDeletes, modelData.Name)
                         : i18n("%1 items were deleted from %2 on this computer.", modelData.HeldDeletes, modelData.Name)
                     KyButton {

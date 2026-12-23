@@ -1741,3 +1741,223 @@ func TestFolderReplacedDuringARefusal(t *testing.T) {
 		t.Fatalf("on disk %v, unsettled %v", tree(t, v.path("a")), v.e.Unsettled)
 	}
 }
+
+// What the server changed in a replaced folder waits for the answer: applied before, the change
+// would hide that the folder is another one, and all else in it would be sent.
+func TestServerChangeInAReplacedFolderWaits(t *testing.T) {
+	changes := map[string]struct {
+		change func(v *env)
+		want   []string // with this on the server
+	}{
+		"new version": {func(v *env) { v.r.Put(v.t, v.ws, "a/1.txt", []byte("newer")) }, []string{"a/1.txt", "newer"}},
+		"trashed":     {func(v *env) { v.r.Remove(v.t, v.ws, "a/1.txt") }, []string{"a/1.txt", "-"}},
+		"sub trashed": {func(v *env) { v.r.Remove(v.t, v.ws, "a/sub/4.txt") }, []string{"a/sub/4.txt", "-"}},
+		"none":        {func(v *env) {}, nil},
+		"sub renamed": {func(v *env) { v.r.Rename(v.t, v.ws, "a/sub", "under") }, []string{"a/sub/4.txt", "-", "a/under/4.txt", "4"}},
+		"renamed":     {func(v *env) { v.r.Rename(v.t, v.ws, "a/1.txt", "one.txt") }, []string{"a/1.txt", "-", "a/one.txt", "1"}},
+	}
+	for name, c := range changes {
+		for _, dir := range []string{"a", ""} {
+			for _, local := range []string{"changed", "missing"} {
+				for _, when := range []string{"before", "after", "snapshot", "refused"} { // the change, and the question or its answer
+					t.Run(fmt.Sprintf("%s/dir=%q/%s/%s", name, dir, local, when), func(t *testing.T) {
+						all := with(fewFiles, "a/sub/4.txt", "4")
+						v := setup(t, all)
+						files := with(all, "a/1.txt", "older content", "a/new.txt", "of another folder")
+						if local == "missing" {
+							delete(files, "a/1.txt")
+						}
+						if dir == "a" {
+							files = map[string]string{"2.txt": "2", "sub/4.txt": "4", "new.txt": "of another folder"}
+							if local == "changed" {
+								files["1.txt"] = "older content"
+							}
+						}
+						v.swapped(dir, files)
+						if when == "after" {
+							v.sync()
+						}
+						c.change(v)
+						if when == "snapshot" {
+							w, err := v.e.workspace(v.ws)
+							if w.Cursor = -1; err != nil || v.e.DB.PutWorkspace(w) != nil {
+								t.Fatal(err)
+							}
+						}
+						want := with(all, c.want...)
+						for range 3 {
+							v.sync()
+							v.server("before the answer", want)
+						}
+						if held(v) != 1 || v.exists("a/1.txt") != (local == "changed") || local == "changed" && v.read("a/1.txt") != "older content" {
+							t.Fatalf("%d held, want 1; here %v", held(v), tree(t, v.path("")))
+						}
+						if n := v.told("Could not"); n != 0 {
+							t.Fatalf("told of %d failures", n)
+						}
+						if err := v.answer(when != "refused"); err != nil {
+							t.Fatal(err)
+						}
+						for range 3 {
+							v.sync()
+						}
+						if v.remote("a/new.txt") != "of another folder" || held(v) != 0 || v.question() != (Asked{}) {
+							t.Fatalf("confirmed: the server has %v, %d held, %+v", v.r.Paths(t, v.ws), held(v), v.question())
+						}
+						if here := v.exists("a/1.txt") || v.exists("a/one.txt"); name == "none" && here != (local == "changed" || when == "refused") {
+							t.Fatalf("answered: here %v", tree(t, v.path("")))
+						}
+						if name == "new version" && (v.read("a/1.txt") != "newer" || v.remote("a/1.txt") != "newer") {
+							t.Fatalf("a/1.txt is %q here, %q there", v.read("a/1.txt"), v.remote("a/1.txt"))
+						}
+						if name == "trashed" && v.exists("a/1.txt") {
+							t.Fatalf("a/1.txt is back: %v", tree(t, v.path("")))
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// A folder the server moves out of a replaced folder waits there too: moved here at once, what is
+// missing in it would read as an ordinary delete.
+func TestServerMovesAFolderOutOfAReplacedFolder(t *testing.T) {
+	for _, snapshot := range []bool{false, true} {
+		v := setup(t, with(fewFiles, "a/sub/4.txt", "4"))
+		v.swapped("a", map[string]string{"1.txt": "1", "2.txt": "2"})
+		if _, err := v.e.API.MoveFolder(context.Background(), v.r.ID(t, v.ws, "a/sub"), "", "sub"); err != nil {
+			t.Fatal(err)
+		}
+		if snapshot {
+			w, err := v.e.workspace(v.ws)
+			if w.Cursor = -1; err != nil || v.e.DB.PutWorkspace(w) != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 3 {
+			v.sync()
+			v.server("before the answer", with(fewFiles, "sub/4.txt", "4"))
+		}
+		if held(v) == 0 {
+			t.Fatal("not asked")
+		}
+		if err := v.answer(false); err != nil {
+			t.Fatal(err)
+		}
+		v.sync()
+		v.sync()
+		if v.server("refused", with(fewFiles, "sub/4.txt", "4")); v.read("sub/4.txt") != "4" || held(v) != 0 {
+			t.Fatalf("refused: here %v, %d held", tree(t, v.path("")), held(v))
+		}
+	}
+}
+
+// A change made on the server after the answer comes with the next pass, and only into the
+// folder the answer was about.
+func TestServerChangeAfterTheAnswer(t *testing.T) {
+	for _, confirm := range []bool{true, false} {
+		for _, another := range []bool{false, true} {
+			t.Run(fmt.Sprintf("confirm=%v/another=%v", confirm, another), func(t *testing.T) {
+				v := setup(t, fewFiles)
+				v.swapped("a", map[string]string{"1.txt": "older content", "2.txt": "2", "new.txt": "new"})
+				v.sync()
+				if err := v.answer(confirm); err != nil {
+					t.Fatal(err)
+				}
+				if another {
+					rename(t, v.path("a"), v.root+"-first")
+					v.write("a/1.txt", "third")
+					v.write("a/2.txt", "2")
+					v.write("a/new.txt", "third")
+				}
+				v.r.Put(t, v.ws, "a/1.txt", []byte("newer"))
+				if another {
+					for range 3 {
+						v.sync()
+						v.server("another folder", with(fewFiles, "a/1.txt", "newer"))
+					}
+					if v.read("a/1.txt") != "third" || held(v) != 1 {
+						t.Fatalf("a/1.txt is %q, %d held", v.read("a/1.txt"), held(v))
+					}
+					return
+				}
+				if err := v.e.Poll(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if v.read("a/1.txt") != "newer" {
+					t.Fatalf("a/1.txt is %q", v.read("a/1.txt"))
+				}
+				for range 3 {
+					v.sync()
+				}
+				if v.remote("a/1.txt") != "newer" || v.remote("a/new.txt") != "new" || held(v) != 0 {
+					t.Fatalf("the server has %v, %d held", v.r.Paths(t, v.ws), held(v))
+				}
+			})
+		}
+	}
+}
+
+// The folder a refusal made is one like any other once another has been taken for the synced one.
+func TestFolderMadeByARefusalComesBack(t *testing.T) {
+	v := setup(t, fewFiles)
+	if err := os.RemoveAll(v.path("")); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	if err := v.answer(false); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	v.all("restored")
+	made := v.root + "-made"
+	v.copyOf(v.root + "-copy")
+	rename(t, v.path(""), made)
+	rename(t, v.root+"-copy", v.path(""))
+	v.sync()
+	if held(v) != 0 {
+		t.Fatal("a whole copy asks")
+	}
+	rename(t, v.path(""), v.root+"-copy")
+	rename(t, made, v.path(""))
+	v.write("b.txt", "older content")
+	v.write("new.txt", "new")
+	v.r.Put(t, v.ws, "b.txt", []byte("newer"))
+	for range 3 {
+		v.sync()
+		v.server("before the answer", with(fewFiles, "b.txt", "newer"))
+	}
+}
+
+// A reader sends nothing and is not asked: what the server changes comes at once.
+func TestServerChangeInAReplacedFolderOfAReader(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, fewFiles)
+	f.reader = true
+	v.swapped("a", map[string]string{"1.txt": "1", "2.txt": "older content"})
+	v.r.Put(t, v.ws, "a/1.txt", []byte("newer"))
+	v.sync()
+	if v.read("a/1.txt") != "newer" || held(v) != 0 {
+		t.Fatalf("a/1.txt is %q, %d held", v.read("a/1.txt"), held(v))
+	}
+}
+
+// Many files of a folder missing here are asked about, also when a new file of the server's has
+// made the folder again.
+func TestManyDeletedFilesInAFolderMadeAgainByAPull(t *testing.T) {
+	files := map[string]string{"b.txt": "b"}
+	for i := range 30 {
+		files[fmt.Sprintf("a/%d.txt", i)] = "x"
+	}
+	v := setup(t, files)
+	os.RemoveAll(v.path("a"))
+	v.r.Put(t, v.ws, "a/new.txt", []byte("new"))
+	for range 2 {
+		v.sync()
+		v.server("before the answer", with(files, "a/new.txt", "new"))
+	}
+	if held(v) != 30 {
+		t.Fatalf("%d held, want 30", held(v))
+	}
+}

@@ -386,7 +386,9 @@ struct HeldDeletesBanner: View {
     }
 
     static func text(_ w: WorkspaceStatus) -> String {
-        w.heldReplaced
+        w.heldMissing
+            ? "The folder of " + w.name + " is missing on this computer, with " + String(w.heldDeletes) + " items. If it is on a disk that is not connected, connect it."
+            : w.heldReplaced
             ? String(w.heldDeletes) + " items of " + w.name + " are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it."
             : String(w.heldDeletes) + " items were deleted from " + w.name + " on this computer."
     }

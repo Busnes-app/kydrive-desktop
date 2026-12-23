@@ -520,7 +520,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	var all []Item
 	see := ws.see
 	if folderGone {
-		see = e.sight(w, askedGone, items, nil)
+		see = e.sight(w, AskedGone, items, nil)
 	}
 	changed := maps.Clone(see.differs) // less what is missing
 	covered := map[string]bool{}
@@ -660,6 +660,8 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			e.warn("%d items of %s are missing on this computer, and %s cannot tell whether its folder is the one that was synced. %s Confirm only to delete them from %s too", count, w.Name, brand.Name, connect, brand.Name)
 		case elsewhere:
 			e.warn("%d items of %s are missing on this computer, and its folder, or one in it, is not the one that was synced. %s Confirm only to delete them from %s too", count, w.Name, connect, brand.Name)
+		case folderGone:
+			e.warn("The folder of %s is missing on this computer, with %d items. %s Confirm only to delete them from %s too", w.Name, count, connect, brand.Name)
 		default:
 			e.warn("%d items were deleted from %s on this computer. Confirm to delete them from %s too", count, w.Name, brand.Name)
 		}
@@ -735,9 +737,9 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	return e.DB.PutWorkspace(w)
 }
 
-// askedGone is Asked.Root when the workspace folder itself was missing. Once that is confirmed,
+// AskedGone is Asked.Root when the workspace folder itself was missing. Once that is confirmed,
 // the folder the pass makes for its pull takes its place there (DB.AskedIn).
-const askedGone = "gone"
+const AskedGone = "gone"
 
 // questionID names the question about items missing from the folder root, or changed in the
 // replaced folders (Asked.ID).

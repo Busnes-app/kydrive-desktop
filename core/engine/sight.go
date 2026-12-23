@@ -374,7 +374,7 @@ func (s *sight) adopt(rel string) error {
 	delete(s.replaced, rel)
 	if rel == "" {
 		s.id = s.root
-		return s.e.DB.Set(folderKey(s.w.ID), s.root)
+		return s.e.DB.SetConfig(map[string]string{folderKey(s.w.ID): s.root, madeKey(s.w.ID): ""})
 	}
 	it := s.folders[rel]
 	it.LocalInode, it.LocalCtime = s.seen[rel].inode, s.seen[rel].birth
@@ -396,6 +396,38 @@ func (s *sight) adoptAccepted() (open bool, err error) {
 		}
 	}
 	return open, nil
+}
+
+// unanswered reports whether it is in a replaced folder that the user has not answered about.
+// What the server changes on it waits then (wait): applied, it would hide from settle that the
+// folder is another one, and all else in that would be sent. A reader sends nothing and is not
+// asked.
+func (e *Engine) unanswered(w Workspace, it *Item) (bool, error) {
+	if w.reader || it == nil || it.Workspace != w.ID || it.State != "synced" {
+		return false, nil
+	}
+	s := &sight{e: e, w: w, id: e.DB.Get(folderKey(w.ID)), replaced: map[string]string{}}
+	for d := it.Path; d != ""; {
+		d = above(d)
+		p := s.path(d)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			continue // gone: not another one
+		}
+		id, born := inode(p, fi), birth(p, fi)
+		if d == "" {
+			if s.root = folderID(id, born); s.root != "" && s.id != "" && s.id != s.root && s.root != e.DB.Get(madeKey(w.ID)) {
+				s.replaced[""] = s.root
+			}
+			break
+		}
+		if f, err := e.DB.ItemAt(w.ID, d); err != nil {
+			return false, err
+		} else if f != nil && f.Kind == "folder" && f.State == "synced" && otherFolder(*f, id, born) {
+			s.replaced[d] = folderID(id, born)
+		}
+	}
+	return len(s.replaced) > 0 && !((w.Asked.Allowed || w.Asked.Refused) && s.asked(above(it.Path))), nil
 }
 
 // above is the path of the folder p is in, "" being the workspace folder.

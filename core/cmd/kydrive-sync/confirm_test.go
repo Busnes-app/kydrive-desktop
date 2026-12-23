@@ -53,4 +53,13 @@ func TestConfirmDeletesAnswersTheQuestionShown(t *testing.T) {
 			t.Fatalf("%q: %+v %v", folders, s, err)
 		}
 	}
+	for root, want := range map[string]bool{"1-2": false, engine.AskedGone: true} {
+		if err := d.db.Ask("w1", "q4", root, "", []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+		var s Status
+		if err := ctl("Status", struct{}{}, &s); err != nil || s.Workspaces[0].HeldMissing != want {
+			t.Fatalf("%q: %+v %v", root, s, err)
+		}
+	}
 }
