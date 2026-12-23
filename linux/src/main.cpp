@@ -55,6 +55,7 @@ int main(int argc, char* argv[])
 
     CoreClient core(CoreClient::defaultSocketPath(), QStringLiteral(KYDRIVE_SYNC_PATH));
     loadBundledFonts();
+    keepNoCompiledScreens();
     Portal portal;
     FileBrowser files(&core, &portal);
     QQmlApplicationEngine engine;

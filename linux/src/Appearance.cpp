@@ -212,3 +212,8 @@ void loadBundledFonts()
             qWarning("loadBundledFonts: failed to load %s", qPrintable(file));
     }
 }
+
+void keepNoCompiledScreens()
+{
+    qputenv("QML_DISK_CACHE", "aot"); // what was compiled into the libraries is still used
+}

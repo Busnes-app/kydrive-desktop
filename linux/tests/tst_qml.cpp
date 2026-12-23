@@ -14,6 +14,8 @@
 #include <BreezeIcons>
 #endif
 
+#include <QDirIterator>
+#include <QFile>
 #include <QIcon>
 #include <QNetworkAccessManager>
 #include <QQmlNetworkAccessManagerFactory>
@@ -147,6 +149,9 @@ private:
 private slots:
     void initTestCase()
     {
+        // As in main(): Qt decides once per process, at the first engine. The cache is this run's.
+        qputenv("XDG_CACHE_HOME", QFile::encodeName(m_settingsDir.filePath(QStringLiteral("cache"))));
+        keepNoCompiledScreens();
         s_next = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& context, const QString& message) {
             if (QByteArrayView(context.category).startsWith("kf.i18n") || message.startsWith(QLatin1String("kf.i18n")))
                 s_i18n << message;
@@ -286,6 +291,26 @@ private slots:
         QTRY_COMPARE(client.workspaces().size(), 1);
         QTRY_COMPARE(client.workspaces().first().toMap().value(QStringLiteral("ID")).toString(), QStringLiteral("b"));
         QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
+    }
+
+    void noScreenIsKeptForTheNextVersion()
+    {
+        QTemporaryDir dir;
+        const QString socket = dir.filePath(QStringLiteral("s"));
+        FakeCore core(socket);
+        fillLinked(core);
+        show(core, socket, QStringLiteral("linked"));
+        const QDir cache(m_settingsDir.filePath(QStringLiteral("cache")));
+        QStringList kept;
+        for (QDirIterator it(cache.path(), {QStringLiteral("*.qmlc"), QStringLiteral("*.jsc")}, QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+            kept << it.next();
+        QVERIFY2(kept.isEmpty(), qPrintable(kept.join(QLatin1Char('\n'))));
+        // main() asks for it too, before its engine.
+        QFile main(QFINDTESTDATA("../src/main.cpp"));
+        QVERIFY(main.open(QIODevice::ReadOnly));
+        const QByteArray source = main.readAll();
+        QVERIFY(source.contains("    keepNoCompiledScreens();"));
+        QVERIFY(source.indexOf("keepNoCompiledScreens();") < source.indexOf("QQmlApplicationEngine engine;"));
     }
 
     void unlinked()

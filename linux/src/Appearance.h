@@ -44,6 +44,11 @@ ThemeChoice migrateTheme(const QString& saved);
 // logged and the platform sans stands in.
 void loadBundledFonts();
 
+// Stops Qt keeping compiled screens in the user's cache. It tells old ones by file dates, and in
+// a Flatpak every file has the same date, so an update would go on showing the old screens.
+// Call before the first QML engine; Qt reads this once.
+void keepNoCompiledScreens();
+
 class Appearance : public QObject
 {
     Q_OBJECT
