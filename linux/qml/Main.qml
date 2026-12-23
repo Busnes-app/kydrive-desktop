@@ -414,7 +414,7 @@ Kirigami.ApplicationWindow {
                         readonly property string target: root.fixedServer || server.text
                         enabled: !Core.linking && target !== ""
                         onClicked: {
-                            const typed = Core.hostedServer !== "" && root.fixedServer === ""
+                            const typed = root.fixedServer === ""
                             if (root.addingAccount) Core.addAccount(target, deviceName.text, typed)
                             else Core.link(target, deviceName.text, typed)
                         }

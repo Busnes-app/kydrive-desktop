@@ -14,6 +14,7 @@
 - Linux: when the selected account changes or goes, everything it showed goes too: its open folder, search text, menus and dialogs, a typed address, the desktop's own file dialogs and its notifications. Notifications now come from the app itself instead of its tray icon, so phones without a tray show them.
 - Linux: dialogs no longer resize while opening on Kirigami 6.24 (Ubuntu 26.04), and the notice about deleted files reads correctly for one file. The icon is exactly square.
 - A file that takes a free name (one added or moved in the file browser, a conflict copy, one kept in `Unsynced/`, a download) can no longer replace another that takes the same name at that moment. On every OS.
+- KyDrive for Linux: an address at `krotri.app` is refused when typed, as in the Krotri build.
 - Linux: after an update the app always shows its own new screens. Qt kept the compiled ones of the version before and, in a Flatpak, could not tell them apart.
 - A download or a new folder is on the disk for good before it is recorded as synced. After a power cut the record could be there without the file, which looked like a delete. On every OS except Windows, which cannot do this for a folder.
 - An error repeats only KyDrive's own texts; any other text in an answer is left out and the number shown. Answers have a maximum size, and an upload stops at an offset the file does not have. The state folder is closed to other users also when it existed before.
