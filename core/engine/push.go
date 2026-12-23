@@ -143,6 +143,11 @@ func (e *Engine) push(ctx context.Context, w Workspace) error {
 	for _, rel := range ws.paths {
 		waiting[rel] = waitingWhy
 	}
+	if ws.see != nil {
+		for _, rel := range ws.see.restless {
+			waiting[rel] = restlessWhy
+		}
+	}
 	maps.Copy(waiting, held)
 	added, err := e.DB.SetWaiting(w.ID, waiting)
 	for _, rel := range added {
@@ -250,12 +255,18 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 			err = e.DB.PutItem(*it)
 		default:
 			err = e.upload(ctx, w, see, n, it)
+			if err != nil && it != nil {
+				see.unsettle(n.rel) // an answer stays until it is sent
+			}
 		}
 		if err := e.itemErr(w, n.rel, err); err != nil {
 			return err
 		}
 	}
-	return e.deletes(ctx, w, entries, false, ws)
+	if err := e.deletes(ctx, w, entries, false, ws); err != nil {
+		return err
+	}
+	return e.DB.Unask(w.ID, see.again) // the next pass asks
 }
 
 // sameCopy reports a changed file whose content is still the synced one, recording its new
@@ -411,6 +422,10 @@ func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, i
 		return err
 	}
 	id, ct := openedIdentity(f, fi)
+	if it != nil && see.inReplaced(n.rel) && fingerprint(fi, id) != fingerprint(n.fi, n.inode) {
+		f.Close()
+		return errSwapped // not what the user was asked about: the next pass compares it anew
+	}
 	u.Size, u.Mtime = fi.Size(), fi.ModTime()
 	sf, err := e.API.Upload(ctx, w.ID, u, f)
 	f.Close()
@@ -523,7 +538,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		see = e.sight(w, AskedGone, items, nil)
 	}
 	changed := maps.Clone(see.differs) // less what is missing
-	covered := map[string]bool{}
+	covered := map[string]string{}
 	if w.Asked.Allowed { // in these folders: see.asked
 		if covered, err = e.DB.AskedItems(w.ID); err != nil {
 			return err
@@ -601,7 +616,8 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		count++
 		all = append(all, it)
 		delete(changed, it.ID)
-		if !covered[it.ID] || !see.asked(above(it.Path)) {
+		// One that was there, changed, when the user was asked is not covered.
+		if print, ok := covered[it.ID]; !ok || print != "" || !see.asked(above(it.Path)) {
 			rest++
 			elsewhere = elsewhere || other
 		}
@@ -622,6 +638,9 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		if _, ok := changed[it.ID]; ok {
 			all = append(all, it)
 		}
+	}
+	if same, err := see.stillAsked(all); same || err != nil {
+		return err
 	}
 	if len(all) == 0 {
 		if !folderGone {
@@ -648,10 +667,6 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 	unanswered := w.Deletes > 0 && !w.Asked.Allowed
 	if len(changed) > 0 || rest > 0 && (folderGone || elsewhere || unanswered || (rest > 20 && rest*2 > total-(count-rest))) {
 		folders := see.asking(all)
-		id := questionID(see.root, folders, all)
-		if id == w.Asked.ID && w.Deletes == len(all) {
-			return nil
-		}
 		const connect = "If it is on a disk that is not connected, connect it."
 		switch {
 		case len(changed) > 0:
@@ -665,11 +680,11 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		default:
 			e.warn("%d items were deleted from %s on this computer. Confirm to delete them from %s too", count, w.Name, brand.Name)
 		}
-		ids := make([]string, len(all))
-		for i, it := range all {
-			ids[i] = it.ID
+		asked := map[string]string{}
+		for _, it := range all {
+			asked[it.ID] = see.prints[it.ID]
 		}
-		return e.DB.Ask(w.ID, id, see.root, folders, ids)
+		return e.DB.Ask(w.ID, questionID(see.root, folders, asked), see.root, folders, asked)
 	}
 	busy, err := e.changedUnder(ctx, w, items, top)
 	if err != nil {
@@ -741,15 +756,14 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 // the folder the pass makes for its pull takes its place there (DB.AskedIn).
 const AskedGone = "gone"
 
-// questionID names the question about items missing from the folder root, or changed in the
-// replaced folders (Asked.ID).
-func questionID(root, folders string, items []Item) string {
-	ids := make([]string, len(items))
-	for i, it := range items {
-		ids[i] = it.ID
+// questionID names the question about items, as given to DB.Ask (Asked.ID).
+func questionID(root, folders string, items map[string]string) string {
+	var all []string
+	for id, print := range items {
+		all = append(all, id+" "+print)
 	}
-	slices.Sort(ids)
-	sum := sha256.Sum256([]byte(root + "\n" + folders + "\n" + strings.Join(ids, "\n")))
+	slices.Sort(all)
+	sum := sha256.Sum256([]byte(root + "\n" + folders + "\n" + strings.Join(all, "\n")))
 	return hex.EncodeToString(sum[:16])
 }
 

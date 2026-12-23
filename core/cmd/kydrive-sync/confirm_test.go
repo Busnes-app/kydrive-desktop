@@ -34,7 +34,7 @@ func TestConfirmDeletesAnswersTheQuestionShown(t *testing.T) {
 	if q := asked(); q != "" {
 		t.Fatalf("asked %q with nothing held", q)
 	}
-	if err := d.db.Ask("w1", "q2", "", "", []string{"a", "b"}); err != nil {
+	if err := d.db.Ask("w1", "q2", "", "", map[string]string{"a": "", "b": ""}); err != nil {
 		t.Fatal(err)
 	}
 	var out struct{}
@@ -45,7 +45,7 @@ func TestConfirmDeletesAnswersTheQuestionShown(t *testing.T) {
 		t.Fatalf("an answer to the question shown: %v, allowed %v", err, allowed())
 	}
 	for folders, want := range map[string]bool{"": false, `{"a":"1-2"}`: true} {
-		if err := d.db.Ask("w1", "q3", "", folders, []string{"a"}); err != nil {
+		if err := d.db.Ask("w1", "q3", "", folders, map[string]string{"a": ""}); err != nil {
 			t.Fatal(err)
 		}
 		var s Status
@@ -54,7 +54,7 @@ func TestConfirmDeletesAnswersTheQuestionShown(t *testing.T) {
 		}
 	}
 	for root, want := range map[string]bool{"1-2": false, engine.AskedGone: true} {
-		if err := d.db.Ask("w1", "q4", root, "", []string{"a"}); err != nil {
+		if err := d.db.Ask("w1", "q4", root, "", map[string]string{"a": ""}); err != nil {
 			t.Fatal(err)
 		}
 		var s Status
