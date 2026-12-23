@@ -14,7 +14,7 @@
 
   Do this before you move or rename the folder yourself. If you already moved it, the app names the file in its new place and sends nothing for that workspace until you rename the file.
 - **The app asks whether the disk of the sync folder is connected:** a file it had set aside was in that folder, and what is there now is not the same folder. Connect the disk; the next pass gives the file its name back. If the disk is not coming back, create a folder named `kydrive-gone` in the sync folder: the app then stops waiting for the file, lists it, and removes that folder.
-- **Files that start with `._` on the server:** an earlier version on a Mac sent them from an exFAT or FAT disk, where macOS keeps tags and other attributes in them. New ones are not sent any more. Your documents do not need the old ones. If you delete them, they go from that disk too, and the tags kept in them are lost there.
+- **Files that start with `._` on the server:** an earlier version on a Mac sent them from an exFAT or FAT disk, where macOS keeps tags and other attributes in them. New ones are not sent any more while they lie beside their file; one without its file is sent like any other. Your documents do not need the old ones. If you delete them, they go from that disk too, and the tags kept in them are lost there.
 - **Files vanish after access changes:** check workspace grants and `~/KyDrive/Unsynced/` for edits that had not uploaded.
 - **Browser approval has no effect:** confirm that the intended core is running and linked to the same server origin.
 - **A large delete waits:** inspect the pending delete confirmation and the local cause before approving it.

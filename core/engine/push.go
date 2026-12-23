@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"io/fs"
@@ -224,26 +225,57 @@ var aliases = runtime.GOOS == "darwin"
 func finderAlias(p string) bool { return aliases && startsWith(p, "book\x00\x00\x00\x00mark") }
 
 // appleDouble reports a "._name" file in which macOS keeps the tags and other attributes of
-// name on a disk that cannot hold them (exFAT, FAT): by its header (magic and version 2), as a
-// person may give any file such a name. Without a record it is not sent; one with a record,
-// sent by an earlier version or from elsewhere, syncs on, so skipping it never reads as a delete.
-func appleDouble(p string) bool {
-	return aliases && strings.HasPrefix(filepath.Base(p), "._") && startsWith(p, "\x00\x05\x16\x07\x00\x02\x00\x00")
+// name on a disk that cannot hold them (exFAT, FAT). It counts as one only when name lies beside
+// it: one without its file is a file like any other. Without a record it is not sent; one with a
+// record, sent by an earlier version or from elsewhere, syncs on, so skipping it never reads as
+// a delete.
+func appleDouble(p string) bool { return attributes(p) && !missing(attributed(p)) }
+
+// attributed is the path of the file or folder whose attributes "._name" holds.
+func attributed(p string) string {
+	return filepath.Join(filepath.Dir(p), strings.TrimPrefix(filepath.Base(p), "._"))
+}
+
+// attributes reports the name and form of a file macOS writes attributes to, exactly, as a
+// person may give any file such a name: magic, version 2, "Mac OS X" filled up to 16 bytes, and
+// a table of entries (12 bytes each) that fits in the file.
+func attributes(p string) bool {
+	const head = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        "
+	name, ok := strings.CutPrefix(filepath.Base(p), "._")
+	if !aliases || !ok || name == "" || name == "." || name == ".." {
+		return false
+	}
+	b, size := start(p, len(head)+2)
+	if b == nil || string(b[:len(head)]) != head {
+		return false
+	}
+	n := int64(binary.BigEndian.Uint16(b[len(head):]))
+	return n > 0 && int64(len(b))+12*n <= size
 }
 
 // startsWith reports a regular file whose content starts with magic.
 func startsWith(p, magic string) bool {
-	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
-		return false // never opened: a FIFO would block
+	b, _ := start(p, len(magic))
+	return b != nil && string(b) == magic
+}
+
+// start reads the first n bytes of the regular file at p, and its size; nil if it is not one
+// or is shorter.
+func start(p string, n int) ([]byte, int64) {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, 0 // never opened: a FIFO would block
 	}
 	f, err := os.Open(p)
 	if err != nil {
-		return false
+		return nil, 0
 	}
 	defer f.Close()
-	b := make([]byte, len(magic))
-	_, err = io.ReadFull(f, b)
-	return err == nil && string(b) == magic
+	b := make([]byte, n)
+	if _, err := io.ReadFull(f, b); err != nil {
+		return nil, 0
+	}
+	return b, fi.Size()
 }
 
 // unsettled reports a file written within settle. A future mtime (an archive from another

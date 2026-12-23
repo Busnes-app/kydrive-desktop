@@ -866,15 +866,33 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		}
 		// macOS removes an AppleDouble file with its file or folder on the disks that need one.
 		// One left alone (copied to another kind of disk) goes as any file: deleted when synced,
-		// kept when never sent.
-		for _, a := range attrs[d] {
-			p := filepath.Join(d, a.Name())
-			if missing(p) || !missing(filepath.Join(d, strings.TrimPrefix(a.Name(), "._"))) {
-				continue
-			}
-			failed = errors.Join(failed, e.evictFile(w, p, a, f, neverWhy, waiting))
+		// kept when never sent. That can leave another alone (._._name), so it goes on until
+		// none goes.
+		for left, n := attrs[d], -1; len(left) != n; {
+			n = len(left)
+			left = slices.DeleteFunc(left, func(a fs.DirEntry) bool {
+				p := filepath.Join(d, a.Name())
+				if !missing(p) && !missing(attributed(p)) {
+					return false
+				}
+				if !missing(p) {
+					failed = errors.Join(failed, e.evictFile(w, p, a, f, neverWhy, waiting))
+				}
+				return true
+			})
 		}
-		os.Remove(d)
+		if os.Remove(d) != nil {
+			// Something is still there (saved meanwhile, or the attributes of such a file): the evict
+			// is not done, its records stay and the next try takes it. A folder walked says so for
+			// itself; for an aside that waits, its attributes too, forget says what to do.
+			inside, _ := os.ReadDir(d)
+			for _, a := range inside {
+				p := filepath.Join(d, a.Name())
+				if !slices.Contains(dirs, p) && !e.waitsAt(w, p, waiting) && !(attributes(p) && e.waitsAt(w, attributed(p), waiting)) {
+					failed = errors.Join(failed, fmt.Errorf("%s is still there", p))
+				}
+			}
+		}
 	}
 	if err := errors.Join(e.canceled(), failed); err != nil {
 		return err
@@ -888,6 +906,19 @@ const (
 	differsWhy  = "differs from the server's copy since it went back to an earlier state; kept here"
 )
 
+// waitsAt reports whether p is an aside that waits for its real name, or stands where a folder
+// above one was.
+func (e *Engine) waitsAt(w Workspace, p string, waiting map[string]string) bool {
+	r, _ := filepath.Rel(e.dir(w), p)
+	r = filepath.ToSlash(r)
+	for ar := range waiting {
+		if ar == r || r == "." || strings.HasPrefix(ar, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // evictFile is evict for the one file at p. A copy the server has not shown since it went back
 // is kept, whatever the evict's own facts say of the head.
 func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, why string, waiting map[string]string) error {
@@ -900,10 +931,8 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, 
 	if e.DB.Get(wipeKey) != "" && (fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || finderAlias(p)) {
 		return fmt.Errorf("%s is a link; restore the folder or remove the link before the wipe can finish", p)
 	}
-	for ar := range waiting {
-		if ar == r || r == "." || strings.HasPrefix(ar, r+"/") {
-			return nil // what stands between an aside and its record stays (forget says so)
-		}
+	if e.waitsAt(w, p, waiting) {
+		return nil // what stands between an aside and its record stays (forget says so)
 	}
 	if strings.HasPrefix(d.Name(), ".kydrive-") && strings.HasSuffix(d.Name(), ".tmp") || osJunk(d.Name()) {
 		return os.Remove(p)

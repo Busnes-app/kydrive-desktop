@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -205,41 +206,52 @@ func TestHeldAsideInARemovedFolder(t *testing.T) {
 	}
 }
 
-// However a binding ends, it stays while an aside waits, and the error says what to do.
+// However a binding ends, it stays while an aside waits, and the error says what to do,
+// with or without files in which macOS keeps the attributes of the aside and its folder.
 func TestHeldAsideKeepsItsBinding(t *testing.T) {
 	for _, end := range asideEnds {
-		t.Run(end.name, func(t *testing.T) {
-			v, ar := heldAside(t)
-			err := end.begin(v)
-			for range 2 {
-				if err == nil {
-					t.Fatal("passed with an aside waiting")
+		for _, tagged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s tagged=%v", end.name, tagged), func(t *testing.T) {
+				v, ar := heldAside(t)
+				if tagged {
+					onMac(t, true)
+					v.write("._a", double)
+					v.write("a/._"+filepath.Base(ar), double)
 				}
-				for _, s := range []string{v.path("a"), "b.txt", filepath.Base(ar)} {
-					if !strings.Contains(err.Error(), s) {
-						t.Fatalf("%v does not say %q", err, s)
+				err := end.begin(v)
+				for range 2 {
+					if err == nil {
+						t.Fatal("passed with an aside waiting")
 					}
+					for _, s := range []string{v.path("a"), "b.txt", filepath.Base(ar)} {
+						if !strings.Contains(err.Error(), s) {
+							t.Fatalf("%v does not say %q", err, s)
+						}
+					}
+					if v.read(ar) != "edited" || v.unrecovered() != 1 || !v.bound() || v.exists("top.txt") != end.keepsFiles {
+						t.Fatalf("%d records, bound %v, tree %v", v.unrecovered(), v.bound(), tree(t, v.root))
+					}
+					v.reopen()
+					err = end.again(v)
 				}
-				if v.read(ar) != "edited" || v.unrecovered() != 1 || !v.bound() || v.exists("top.txt") != end.keepsFiles {
-					t.Fatalf("%d records, bound %v, tree %v", v.unrecovered(), v.bound(), tree(t, v.root))
+				v.rename(ar, "a/b.txt")
+				if tagged { // macOS, with it
+					v.rename("a/._"+filepath.Base(ar), "a/._b.txt")
 				}
-				v.reopen()
-				err = end.again(v)
-			}
-			v.rename(ar, "a/b.txt")
-			// An edited file belongs in Unsynced/ where it can move; an unlink leaves it.
-			renameExcl = renameNoReplace
-			if err := end.again(v); err != nil {
-				t.Fatal(err)
-			}
-			b, err := os.ReadFile(filepath.Join(v.root, Unsynced, "Docs", "a", "b.txt"))
-			if end.keepsFiles {
-				b, err = os.ReadFile(v.path("a/b.txt"))
-			}
-			if err != nil || string(b) != "edited" || v.bound() || v.unrecovered() != 0 {
-				t.Fatalf("%q %v, bound %v, tree %v", b, err, v.bound(), tree(t, v.root))
-			}
-		})
+				// An edited file belongs in Unsynced/ where it can move; an unlink leaves it.
+				renameExcl = renameNoReplace
+				if err := end.again(v); err != nil {
+					t.Fatal(err)
+				}
+				b, err := os.ReadFile(filepath.Join(v.root, Unsynced, "Docs", "a", "b.txt"))
+				if end.keepsFiles {
+					b, err = os.ReadFile(v.path("a/b.txt"))
+				}
+				if err != nil || string(b) != "edited" || v.bound() || v.unrecovered() != 0 {
+					t.Fatalf("%q %v, bound %v, tree %v", b, err, v.bound(), tree(t, v.root))
+				}
+			})
+		}
 	}
 }
 
