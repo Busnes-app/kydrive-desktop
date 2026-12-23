@@ -98,12 +98,36 @@ func TestDeletedWorkspaceFolderWaitsDespiteRemoteChange(t *testing.T) {
 	if ws[0].Deletes != 3 {
 		t.Fatalf("held deletes %d, want 3", ws[0].Deletes)
 	}
-	if err := v.e.ConfirmDeletes(v.ws, false); err != nil {
+	if err := v.answer(false); err != nil {
 		t.Fatal(err)
 	}
 	v.sync()
 	if v.read("a.txt") != "a2" || v.read("c.txt") != "c" {
 		t.Fatal("refusing did not restore the files")
+	}
+}
+
+// The whole sync folder may be deleted, not only the workspace folder: both answers still work.
+func TestDeletedSyncFolderCanBeAnswered(t *testing.T) {
+	for _, confirm := range []bool{false, true} {
+		v := setup(t, map[string]string{"a.txt": "a", "b.txt": "b"})
+		if err := os.RemoveAll(v.root); err != nil {
+			t.Fatal(err)
+		}
+		v.sync()
+		if got := v.r.Paths(t, v.ws); len(got) != 2 {
+			t.Fatalf("server paths %v; the deletes did not wait", got)
+		}
+		if err := v.answer(confirm); err != nil {
+			t.Fatal(err)
+		}
+		v.sync()
+		if got := v.r.Paths(t, v.ws); confirm != (len(got) == 0) {
+			t.Fatalf("confirmed %v: server paths %v", confirm, got)
+		}
+		if !confirm && (v.read("a.txt") != "a" || v.read("b.txt") != "b") {
+			t.Fatal("refusing did not restore the files")
+		}
 	}
 }
 
@@ -166,12 +190,15 @@ func TestFailedDownloadWarnsOnce(t *testing.T) {
 // Confirmed deletes that came back before the pass do not leave the guard switched off.
 func TestConfirmedDeletesResetWhenNothingIsDeleted(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})
-	ws, _ := v.e.DB.Workspaces()
-	ws[0].Deletes, ws[0].AllowDeletes = 25, true
-	v.e.DB.PutWorkspace(ws[0])
+	if err := v.e.DB.Ask(v.ws, "q", AskedGone, "", map[string]string{"x": "", "y": ""}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
 	v.sync()
-	ws, _ = v.e.DB.Workspaces()
-	if ws[0].Deletes != 0 || ws[0].AllowDeletes {
+	ws, _ := v.e.DB.Workspaces()
+	if ws[0].Deletes != 0 || ws[0].Asked != (Asked{}) {
 		t.Fatalf("guard left at %+v", ws[0])
 	}
 }
@@ -275,7 +302,7 @@ func TestConfirmedFolderDeleteKeepsUnseenRemoteFile(t *testing.T) {
 	os.RemoveAll(v.path(""))
 	v.sync() // held
 	v.r.Put(t, v.ws, "a/new.txt", []byte("new"))
-	if err := v.e.ConfirmDeletes(v.ws, true); err != nil {
+	if err := v.answer(true); err != nil {
 		t.Fatal(err)
 	}
 	v.sync()

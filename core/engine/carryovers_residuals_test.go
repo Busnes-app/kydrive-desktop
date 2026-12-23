@@ -126,6 +126,11 @@ func TestCarryoverCancelDuringDeleteClassification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	items, err := v.e.DB.Items(v.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	see := v.e.sight(ws[0], v.e.DB.Get(folderKey(v.ws)), items, entries)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	progress := &cancelAfterProgress{Context: ctx, cancel: cancel, progressed: func() bool {
@@ -136,7 +141,7 @@ func TestCarryoverCancelDuringDeleteClassification(t *testing.T) {
 		return slices.ContainsFunc(issues, func(i Issue) bool { return i.Path == "a" && i.Kind == "skipped" })
 	}}
 	v.e.Context = progress
-	err = v.e.deletes(progress, ws[0], entries, false, &waits{})
+	err = v.e.deletes(progress, ws[0], entries, false, &waits{see: see})
 	if !progress.triggered || !errors.Is(err, context.Canceled) {
 		t.Errorf("classification ignored cancellation after first item: triggered=%v err=%v", progress.triggered, err)
 	}
