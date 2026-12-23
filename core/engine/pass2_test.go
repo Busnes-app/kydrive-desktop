@@ -74,28 +74,63 @@ func TestStuckRemovalDoesNotStopPull(t *testing.T) {
 	}
 }
 
-// S-R5: a proxy's HTML 404 on a download is not KyDrive saying the file is gone.
-func TestForeign404DownloadIsRetried(t *testing.T) {
-	v := setup(t, nil)
-	target, _ := url.Parse(v.r.URL())
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	var broken atomic.Bool
-	broken.Store(true)
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if broken.Load() && strings.HasSuffix(r.URL.Path, "/download") {
-			http.Error(w, "<html>Not Found</html>", 404)
-			return
-		}
-		proxy.ServeHTTP(w, r)
-	}))
-	defer front.Close()
-	v.via(front.URL)
+// S-R5: only KyDrive's own refusal of a download says that the file is gone. Any other answer (a
+// proxy's page, a gateway's JSON, a text this client doesn't know) keeps the download due.
+func TestForeignRefusalOfADownloadIsRetried(t *testing.T) {
+	for name, other := range map[string]func(w http.ResponseWriter){
+		"a proxy's 404":           func(w http.ResponseWriter) { http.Error(w, "<html>Not Found</html>", 404) },
+		"a proxy's 403":           func(w http.ResponseWriter) { http.Error(w, "<html>Forbidden</html>", 403) },
+		"a gateway's JSON 403":    func(w http.ResponseWriter) { reply(w, 403, map[string]string{"error": "Forbidden"}) },
+		"a gateway's JSON 404":    func(w http.ResponseWriter) { reply(w, 404, map[string]string{"error": "Not found"}) },
+		"an unknown code":         func(w http.ResponseWriter) { reply(w, 403, map[string]string{"error": "New", "code": "new"}) },
+		"the text with a 404":     func(w http.ResponseWriter) { reply(w, 404, map[string]string{"error": "Document access denied"}) },
+		"organization not active": func(w http.ResponseWriter) { orgNotActive(w) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setup(t, nil)
+			target, _ := url.Parse(v.r.URL())
+			proxy := httputil.NewSingleHostReverseProxy(target)
+			var broken atomic.Bool
+			broken.Store(true)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if broken.Load() && strings.HasSuffix(r.URL.Path, "/download") {
+					other(w)
+					return
+				}
+				proxy.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+			v.via(front.URL)
+			v.r.Put(t, v.ws, "new.txt", []byte("hello"))
+			v.e.Sync(context.Background())
+			broken.Store(false)
+			v.sync()
+			if !v.exists("new.txt") || v.read("new.txt") != "hello" {
+				t.Fatal("the file never arrived")
+			}
+		})
+	}
+}
+
+// KyDrive's own refusal, for a file trashed or out of reach since the feed was read, ends its
+// download: nothing is announced, and the feed says so next.
+func TestRefusedDownloadIsNotRetried(t *testing.T) {
+	v := setupOn(t, newFake(t), map[string]string{})
 	v.r.Put(t, v.ws, "new.txt", []byte("hello"))
-	v.e.Sync(context.Background())
-	broken.Store(false)
+	v.r.(*fake).set(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/download") {
+			return false
+		}
+		reply(w, 403, map[string]string{"error": "Document access denied"})
+		return true
+	})
+	said, _ := v.e.DB.Activity(0)
 	v.sync()
-	if !v.exists("new.txt") || v.read("new.txt") != "hello" {
-		t.Fatal("a file whose download met a proxy 404 never arrived")
+	if retries, err := v.e.DB.Retries(v.ws); err != nil || len(retries) != 0 {
+		t.Fatalf("still due: %+v, %v", retries, err)
+	}
+	if now, _ := v.e.DB.Activity(0); len(now) != len(said) {
+		t.Fatalf("announced: %+v", now)
 	}
 }
 

@@ -51,7 +51,12 @@ func TestSignInWaitsForAPendingWipe(t *testing.T) {
 	os.WriteFile(filepath.Join(ro, "kept.txt"), []byte("x"), 0o600)
 	os.Chmod(ro, 0o555)
 	defer os.Chmod(ro, 0o755)
-	d.db.Set("wipe", "1")
+	ws, err := d.db.Workspaces()
+	if err != nil || len(ws) != 1 {
+		t.Fatal(ws, err)
+	}
+	synced(t, d, ws[0].ID, ws[0].Dir)
+	d.db.Set("wipe", "confirmed")
 	var out struct{}
 	if err := ctl("SignIn", struct{}{}, &out); err == nil || !strings.Contains(err.Error(), "not all removed") {
 		t.Fatalf("signed in over an unfinished wipe: %v", err)

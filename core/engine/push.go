@@ -287,73 +287,67 @@ func (e *Engine) sameCopy(it *Item, n entry) bool {
 // tests.
 var aliases = runtime.GOOS == "darwin"
 
-// finderAlias reports a Finder alias: a bookmark file, which starts "book\0\0\0\0mark".
-func finderAlias(p string) bool { return aliases && startsWith(p, "book\x00\x00\x00\x00mark") }
+// finderAlias reports a Finder alias at p (isAlias).
+func finderAlias(p string) bool { return aliases && regular(p, isAlias) }
+
+// regular reports that p is a regular file is says yes to.
+func regular(p string, is func(*os.File) bool) bool {
+	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+		return false // never opened: a FIFO would block
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return is(f)
+}
 
 // appleDouble reports a "._name" file in which macOS keeps the tags and other attributes of
 // name on a disk that cannot hold them (exFAT, FAT). It counts as one only when name lies beside
 // it: one without its file is a file like any other. Without a record it is not sent; one with a
 // record, sent by an earlier version or from elsewhere, syncs on, so skipping it never reads as
 // a delete.
-func appleDouble(p string) bool { return attributes(p) && !missing(attributed(p)) }
-
-// attributed is the path of the file or folder whose attributes "._name" holds.
-func attributed(p string) string {
-	return filepath.Join(filepath.Dir(p), strings.TrimPrefix(filepath.Base(p), "._"))
+func appleDouble(p string) bool {
+	name := attributed(filepath.Base(p))
+	return name != "" && !missing(filepath.Join(filepath.Dir(p), name)) && regular(p, isAttributes)
 }
 
-// attributes reports the name and form of a file macOS writes attributes to, exactly, as a
-// person may give any file such a name: magic, version 2, "Mac OS X" filled up to 16 bytes, and
-// a table of entries (12 bytes each: kind, offset, length), whose data all lies after it and in
-// the file.
-func attributes(p string) bool {
+// attributed is the name of the file or folder whose attributes the file name would hold on
+// macOS, "" if there is none.
+func attributed(name string) string {
+	of, ok := strings.CutPrefix(name, "._")
+	if !aliases || !ok || of == "." || of == ".." {
+		return ""
+	}
+	return of
+}
+
+// isAttributes reports the form of a file macOS writes attributes to, exactly, as a person may
+// give any file such a name: magic, version 2, "Mac OS X" filled up to 16 bytes, and a table of
+// entries (12 bytes each: kind, offset, length), whose data all lies after it and in the file.
+func isAttributes(f *os.File) bool {
 	const head = "\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        "
-	name, ok := strings.CutPrefix(filepath.Base(p), "._")
-	if !aliases || !ok || name == "" || name == "." || name == ".." {
+	b := make([]byte, len(head)+2)
+	if _, err := io.ReadFull(f, b); err != nil || string(b[:len(head)]) != head {
 		return false
 	}
-	b, _ := start(p, len(head)+2)
-	if b == nil || string(b[:len(head)]) != head {
+	entries := make([]byte, 12*int(binary.BigEndian.Uint16(b[len(head):])))
+	if _, err := io.ReadFull(f, entries); err != nil || len(entries) == 0 {
 		return false
 	}
-	n := int(binary.BigEndian.Uint16(b[len(head):]))
-	table := len(b) + 12*n
-	b, size := start(p, table)
-	if n == 0 || b == nil {
+	fi, err := f.Stat()
+	if err != nil {
 		return false
 	}
-	for e := b[len(head)+2:]; len(e) > 0; e = e[12:] {
+	table := int64(len(b) + len(entries))
+	for e := entries; len(e) > 0; e = e[12:] {
 		at, length := int64(binary.BigEndian.Uint32(e[4:])), int64(binary.BigEndian.Uint32(e[8:]))
-		if at < int64(table) || at+length > size {
+		if at < table || at+length > fi.Size() {
 			return false
 		}
 	}
 	return true
-}
-
-// startsWith reports a regular file whose content starts with magic.
-func startsWith(p, magic string) bool {
-	b, _ := start(p, len(magic))
-	return b != nil && string(b) == magic
-}
-
-// start reads the first n bytes of the regular file at p, and its size; nil if it is not one
-// or is shorter.
-func start(p string, n int) ([]byte, int64) {
-	fi, err := os.Lstat(p)
-	if err != nil || !fi.Mode().IsRegular() {
-		return nil, 0 // never opened: a FIFO would block
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, 0
-	}
-	defer f.Close()
-	b := make([]byte, n)
-	if _, err := io.ReadFull(f, b); err != nil {
-		return nil, 0
-	}
-	return b, fi.Size()
 }
 
 // unsettled reports a file written within settle. A future mtime (an archive from another
@@ -374,7 +368,7 @@ func (e *Engine) itemErr(w Workspace, rel string, err error) error {
 		e.Memory.clear(key)
 		return nil
 	}
-	if api.Status(err) == 401 || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
+	if api.Status(err) == 401 || api.OrgNotActive(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
 		return err
 	}
 	if errors.Is(err, errSwapped) {
@@ -785,7 +779,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			if err := e.DB.PutItem(it); err != nil {
 				return err
 			}
-		case s == 0 || s == 401:
+		case s == 0 || s == 401 || api.OrgNotActive(err):
 			return err
 		default:
 			e.warn("%s refused to delete %s: %v", brand.Name, it.Path, err)

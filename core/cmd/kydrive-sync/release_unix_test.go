@@ -34,6 +34,7 @@ func linkedAwayAside(t *testing.T, d *daemon) (back func()) {
 	if err := os.Symlink(away, at); err != nil {
 		t.Fatal(err)
 	}
+	synced(t, d, "docs", "Docs")
 	return func() {
 		t.Helper()
 		if err := os.Remove(at); err != nil {

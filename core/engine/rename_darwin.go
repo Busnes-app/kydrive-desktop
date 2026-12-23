@@ -2,4 +2,6 @@ package engine
 
 import "golang.org/x/sys/unix"
 
-func renameNoReplace(src, dst string) error { return unix.RenamexNp(src, dst, unix.RENAME_EXCL) }
+func renameNoReplace(from int, src string, to int, dst string) error {
+	return unix.RenameatxNp(from, src, to, dst, unix.RENAME_EXCL)
+}

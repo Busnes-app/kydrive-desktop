@@ -325,9 +325,9 @@ func (d *DB) DropWorkspace(id string) error {
 	if err := d.EndAsked(id); err != nil {
 		return err
 	}
-	// Which folder it was synced in, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
+	// Which folder it was synced in, that it was emptied, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
-	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, folderKey(id), madeKey(id))
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?)`, folderKey(id), madeKey(id), emptiedKey(id))
 	if err := errors.Join(err, d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}

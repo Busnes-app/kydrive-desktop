@@ -872,7 +872,7 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		case old != nil && old.State == "synced" && f.Digest != old.Digest && !mayDelete(replaced):
 			// The server went back to an earlier state: the copy here is not overwritten with
 			// its version, whatever the revisions say, but kept in Unsynced/ with a notice.
-			if err := e.evictFile(w, p, fs.FileInfoToDirEntry(fi), replaced, differsWhy, nil); err != nil {
+			if err := e.evictFile(w, rel, replaced, differsWhy); err != nil {
 				return err
 			}
 			e.warn("%s on the server differs from the copy here since it went back to an earlier state; the copy here was kept in %s", rel, path.Join(Unsynced, w.Dir))
@@ -935,8 +935,13 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
-	// Only KyDrive's own answer (a JSON error) means gone; the feed says so next.
-	if ae := (*api.Error)(nil); errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) && ae.Code != "" {
+	ae := (*api.Error)(nil)
+	if errors.As(err, &ae) && ae.Revoked() || api.OrgNotActive(err) {
+		return err // about the account, not this file: the pass ends, and a later one downloads it
+	}
+	// Only KyDrive's own refusal, which it gives for a trashed file too, means gone; the feed says
+	// so next. After any other answer the file stays due.
+	if ae != nil && ae.WorkspaceDenied() {
 		return e.DB.DropRetry(w.ID, f.ID)
 	}
 	if ctx.Err() != nil {

@@ -178,8 +178,22 @@ Kirigami.ApplicationWindow {
                 theme: root.ky
                 kind: "danger"
                 readonly property string raw: Core.error !== "" ? Core.error : (Core.status.Error || "")
-                visible: raw !== ""
+                readonly property bool waits: Core.error === "" && Core.status.FilesWait === true
+                visible: raw !== "" && !waits
                 text: raw
+            }
+
+            // Files to be removed are in a folder that is not there, as on a disconnected disk.
+            Banner {
+                theme: root.ky
+                kind: "warning"
+                visible: Core.status.FilesWait === true
+                text: Core.status.Error || ""
+                KyButton {
+                    theme: root.ky
+                    text: i18n("Keep the files")
+                    onClicked: Core.keepFiles()
+                }
             }
 
             // The large-delete guard: deletes wait here until the user answers.

@@ -282,6 +282,9 @@ sealed class MainWindow : Window
         var error = coreError != "" ? coreError : actionError != "" ? actionError : s?.Error ?? "";
         errorBar.Message = error;
         errorBar.IsOpen = error != "";
+        var waits = s?.FilesWait == true && error == s.Error;
+        if (waits != (errorBar.ActionButton != null))
+            errorBar.ActionButton = waits ? Act("Keep the files", () => Run(c => c.KeepFiles())) : null;
 
         var signedOut = s?.State == "signed_out" && !string.IsNullOrEmpty(s.Server);
         signInPanel.Visibility = Show(signedOut);

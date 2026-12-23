@@ -391,6 +391,14 @@ func (c *AccountsCore) ConfirmDeletes(in struct {
 	}{in.Workspace, in.Question, in.Allow}, out)
 }
 
+func (c *AccountsCore) KeepFiles(in struct{ AccountID string }, out *struct{}) error {
+	core, err := c.m.resolve(in.AccountID)
+	if err != nil {
+		return err
+	}
+	return core.KeepFiles(struct{}{}, out)
+}
+
 func (c *AccountsCore) Unlink(in struct {
 	AccountID   string
 	RemoveFiles bool

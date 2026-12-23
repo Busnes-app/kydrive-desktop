@@ -235,14 +235,14 @@ func moving(t *testing.T, excl bool, before, after func(src, dst string)) {
 	t.Helper()
 	old := renameExcl
 	t.Cleanup(func() { renameExcl = old })
-	renameExcl = func(src, dst string) error {
+	renameExcl = func(from int, src string, to int, dst string) error {
 		if before != nil {
 			before(src, dst)
 		}
 		if !excl {
 			return syscall.EINVAL
 		}
-		err := old(src, dst)
+		err := old(from, src, to, dst)
 		if after != nil {
 			after(src, dst)
 		}

@@ -7,7 +7,8 @@ namespace KyDrive;
 
 // Wire shapes of core/cmd/kydrive-sync/rpc.go and core/engine/db.go.
 public sealed record Status(bool Linked, string? Server, string? DevicesURL, string? Root, string? State, string? Error,
-    bool Paused, long LastSync, WorkspaceStatus[]? Workspaces, string? Version = null, string? AccountID = null);
+    bool Paused, long LastSync, WorkspaceStatus[]? Workspaces, string? Version = null, string? AccountID = null,
+    bool FilesWait = false); // a file removal waits for a folder that is not there; Error says which
 
 public sealed record DriveAccount(string ID, string Server, string User, string OrgID)
 {
@@ -118,6 +119,8 @@ public sealed class CoreClient(string socketPath, string accountID = "")
     public Task Unlink(bool removeFiles, CancellationToken ct = default) => Call<object>("RemoveAccount", new { RemoveFiles = removeFiles }, ct);
     public Task Choose(IEnumerable<string> ids, CancellationToken ct = default) => Call<object>("Choose", new { IDs = ids.ToArray() }, ct);
     public Task Pause(bool paused, CancellationToken ct = default) => Call<object>("Pause", new { Paused = paused }, ct);
+    // Ends the wait of a file removal for a folder that is not there (FilesWait): its files stay.
+    public Task KeepFiles(CancellationToken ct = default) => Call<object>("KeepFiles", null, ct);
     // question is the one that was shown (HeldQuestion): the core refuses to delete for an older one.
     public Task ConfirmDeletes(string workspace, string? question, bool allow, CancellationToken ct = default) => Call<object>("ConfirmDeletes", new { Workspace = workspace, Question = question ?? "", Allow = allow }, ct);
 

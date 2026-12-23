@@ -4,9 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -55,15 +58,6 @@ func (v *env) onServer(want ...string) {
 	if !slices.Equal(got, want) {
 		v.t.Fatalf("server has %v, want %v", got, want)
 	}
-}
-
-func (v *env) binding() Workspace {
-	v.t.Helper()
-	ws, err := v.e.DB.Bindings()
-	if err != nil || len(ws) != 1 {
-		v.t.Fatalf("bindings %v, %v", ws, err)
-	}
-	return ws[0]
 }
 
 // A new AppleDouble file is not sent, counted or listed. Name, form and a file beside it that it
@@ -230,8 +224,8 @@ func TestAppleDoubleOfAppleDouble(t *testing.T) {
 	}
 }
 
-// What is saved while a wipe runs stays, a file with its attributes, and the wipe is not
-// finished: its mark and the records stay, and the next try takes the rest.
+// What is saved while a wipe runs goes to Unsynced/ too, a file with its attributes. After lost
+// access it stays with them, the records stay, and the next try takes the rest.
 func TestAppleDoubleStaysWithItsFile(t *testing.T) {
 	for name, tc := range map[string]struct{ tagged, saved string }{
 		"file":            {"", "foo"},
@@ -240,39 +234,63 @@ func TestAppleDoubleStaysWithItsFile(t *testing.T) {
 		"in a subfolder":  {"", "Sub/foo"},
 		"subfolder's own": {"Sub/._foo", "Sub/foo"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			onMac(t, true)
-			v := setup(t, map[string]string{"foo": "foo"})
-			if tc.saved == "Sub/foo" {
-				v = setup(t, map[string]string{"Sub/foo": "foo"})
-			}
-			if tc.tagged != "" {
-				v.write(tc.tagged, double)
-			}
-			v.sync()
-			testAfterAside = func() { v.write(tc.saved, "saved meanwhile") }
-			t.Cleanup(func() { testAfterAside = nil })
-			err := v.e.StartWipe()
-			testAfterAside = nil
-			if err == nil || !strings.Contains(err.Error(), v.path(strings.TrimSuffix(tc.saved, "/x"))) {
-				t.Fatalf("wipe %v", err)
-			}
-			if n := strings.Count(err.Error(), "is still there"); n != 1 && tc.tagged == "" { // not its folder too
-				t.Fatalf("%d said to be there: %v", n, err)
-			}
-			if v.read(tc.saved) != "saved meanwhile" || tc.tagged != "" && v.read(tc.tagged) != double {
-				t.Fatalf("on disk %v", tree(t, v.root))
-			}
-			if v.e.DB.Get(wipeKey) == "" || v.binding().ID != v.ws {
-				t.Fatal("the wipe counts as finished")
-			}
-			if err := v.e.ResumeWipe(); err != nil {
-				t.Fatal(err)
-			}
-			if v.exists("") || v.e.DB.Get(wipeKey) != "" || v.kept(tc.saved) != "saved meanwhile" || tc.tagged != "" && v.kept(tc.tagged) != double {
-				t.Fatalf("on disk %v", tree(t, v.root))
-			}
-		})
+		for _, evict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, evict %v", name, evict), func(t *testing.T) {
+				onMac(t, true)
+				v := setup(t, map[string]string{"foo": "foo"})
+				if tc.saved == "Sub/foo" {
+					v = setup(t, map[string]string{"Sub/foo": "foo"})
+				}
+				if tc.tagged != "" {
+					v.write(tc.tagged, double)
+				}
+				v.sync()
+				testAfterAside = func() { v.write(tc.saved, "saved meanwhile") }
+				t.Cleanup(func() { testAfterAside = nil })
+				if evict {
+					facts := deleteFacts{Cause: causeUnchoose} // deletes synced copies, as confirmed lost access does
+					err := v.e.evict(v.binding(), "", facts)
+					testAfterAside = nil
+					if err == nil || strings.Count(err.Error(), "still there") != 1 || !strings.Contains(err.Error(), path.Base(strings.TrimSuffix(tc.saved, "/x"))) {
+						t.Fatalf("evict %v", err)
+					}
+					if v.read(tc.saved) != "saved meanwhile" || tc.tagged != "" && v.read(tc.tagged) != double || v.binding().ID != v.ws {
+						t.Fatalf("on disk %v", tree(t, v.root))
+					}
+					if err := v.e.evict(v.binding(), "", facts); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := v.e.StartWipe(); err != nil || v.e.DB.Get(wipeKey) != "" {
+					t.Fatalf("wipe %v", err)
+				}
+				if v.exists("") || v.kept(tc.saved) != "saved meanwhile" || tc.tagged != "" && v.kept(tc.tagged) != double {
+					t.Fatalf("on disk %v", tree(t, v.root))
+				}
+			})
+		}
+	}
+}
+
+// One in another folder that took the place meanwhile is not touched.
+func TestAppleDoubleInASwappedFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps an open folder in its place")
+	}
+	onMac(t, true)
+	v := setup(t, map[string]string{"Sub/foo": "foo"})
+	v.write("Sub/._foo", double)
+	v.sync()
+	testBeforeSweep = func() {
+		testBeforeSweep = nil
+		rename(t, v.path("Sub"), v.root+"-away")
+		v.write("Sub/._foo", double+"other")
+	}
+	defer func() { testBeforeSweep = nil }()
+	if err := v.e.evict(v.binding(), "", deleteFacts{Cause: causeUnchoose}); !errors.Is(err, errSwapped) {
+		t.Fatalf("evict %v", err)
+	}
+	if got := tree(t, v.root); !slices.Equal(got, []string{"Docs/Sub/._foo"}) {
+		t.Fatalf("on disk %v", got)
 	}
 }
 
@@ -363,7 +381,7 @@ func TestAppleDoubleOfTar(t *testing.T) {
 		if err := os.WriteFile(p, b.Bytes(), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if !attributes(p) {
+		if !regular(p, isAttributes) {
 			t.Fatalf("not taken for one: %q", b.Bytes()[:min(b.Len(), 80)])
 		}
 		return
@@ -415,16 +433,17 @@ func TestFolderThatCannotGo(t *testing.T) {
 	t.Run("mount point", func(t *testing.T) {
 		for _, saved := range []bool{false, true} {
 			v := setup(t, map[string]string{"foo": "foo"})
-			removeDir = func(p string) error {
+			dropFolder = func(dir *os.Root, name string) error {
+				p := filepath.Join(dir.Name(), name)
 				if p == v.path("") {
 					if saved {
 						v.write("new", "saved meanwhile")
 					}
 					return &os.PathError{Op: "remove", Path: p, Err: syscall.EBUSY}
 				}
-				return os.Remove(p)
+				return removeFolder(dir, name)
 			}
-			t.Cleanup(func() { removeDir = os.Remove })
+			t.Cleanup(func() { dropFolder = removeFolder })
 			if err := v.e.StartWipe(); (err != nil) != saved || (v.e.DB.Get(wipeKey) != "") != saved {
 				t.Fatalf("saved %v: %v, mark %q", saved, err, v.e.DB.Get(wipeKey))
 			}
@@ -432,15 +451,16 @@ func TestFolderThatCannotGo(t *testing.T) {
 	})
 	t.Run("busy inside", func(t *testing.T) {
 		v := setup(t, map[string]string{"Sub/bar": "bar"})
-		removeDir = func(p string) error {
+		dropFolder = func(dir *os.Root, name string) error {
+			p := filepath.Join(dir.Name(), name)
 			if p == v.path("Sub") {
 				return &os.PathError{Op: "remove", Path: p, Err: syscall.EBUSY}
 			}
-			return os.Remove(p)
+			return removeFolder(dir, name)
 		}
-		t.Cleanup(func() { removeDir = os.Remove })
-		if err := v.e.StartWipe(); err == nil || strings.Contains(err.Error(), "still there") || v.e.DB.Get(wipeKey) == "" {
-			t.Fatalf("wipe: %v", err)
+		t.Cleanup(func() { dropFolder = removeFolder })
+		if err := v.e.evict(v.binding(), "", deleteFacts{Cause: causeLost}); !errors.Is(err, syscall.EBUSY) || strings.Contains(err.Error(), "still there") || v.binding().ID != v.ws {
+			t.Fatalf("evict: %v", err)
 		}
 	})
 }
