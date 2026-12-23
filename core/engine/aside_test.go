@@ -668,17 +668,67 @@ func TestCopiedAsideLeavesTheRecord(t *testing.T) {
 	}
 }
 
-// A copy that is in the folder put in the place of the synced one, as after a move to a new disk,
-// has its name back too.
-func TestPassFindsAnAsideInACopiedFolder(t *testing.T) {
-	v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
-	v.write("a/b.txt", "edited")
+// The folder with a copy left aside was copied, and the copy put in its place, as from a backup: what is
+// in that is only a copy of the edit, so it stays as it is and the record waits for the real one,
+// which can be newer. Whoever moved to a new disk for good says so, and the copy gets its name back.
+func TestPassLeavesAnAsideInACopiedFolder(t *testing.T) {
+	for _, rel := range []string{"", "a", "a/deep"} {
+		for _, id := range []string{"its ID", "no ID"} { // in the record
+			for _, end := range []string{"back", "given up"} {
+				t.Run(rel+", "+id+", "+end, func(t *testing.T) {
+					v := setup(t, map[string]string{"a/deep/b.txt": "server", "top.txt": "top"})
+					v.write("a/deep/b.txt", "edited")
+					ar := v.crashAside("a/deep/b.txt")
+					if id == "no ID" {
+						if err := v.e.DB.Set(asideKey(v.ws, ar), v.rootMark(rootID)+"\na/deep/b.txt"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					disk := v.root + "-disk"
+					copyTree(t, v.path(rel), v.root+"-copy")
+					rename(t, v.path(rel), disk)
+					rename(t, v.root+"-copy", v.path(rel))
+					before := contents(t, v.path(""))
+					for range 2 {
+						if err := v.e.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), rootGone) {
+							t.Fatal(err)
+						}
+						if err := v.e.evict(v.binding(), "a", deleteFacts{Cause: causeFeed}); err == nil {
+							t.Fatal("removed")
+						}
+						if got := contents(t, v.path("")); v.asides()[ar] != "a/deep/b.txt" || !slices.Equal(got, before) {
+							t.Fatalf("recorded %v, on disk %v", v.asides(), got)
+						}
+						v.reopen()
+					}
+					want := "edited"
+					if end == "given up" {
+						mkdir(t, filepath.Join(v.root, rootGone))
+					} else {
+						os.RemoveAll(v.path(rel))
+						rename(t, disk, v.path(rel))
+						v.write(ar, "edited again, on the disk")
+						want = "edited again, on the disk"
+					}
+					v.e.Sync(context.Background())
+					if v.read("a/deep/b.txt") != want || v.exists(ar) || len(v.asides()) != 0 {
+						t.Fatalf("on disk %v, recorded %v", contents(t, v.root), v.asides())
+					}
+				})
+			}
+		}
+	}
+}
+
+// In the synced folder the file at an aside's name is the one left there, also if a program saved it as
+// a new file.
+func TestPassTakesAnAsideSavedAnew(t *testing.T) {
+	v := setup(t, map[string]string{"a/b.txt": "server"})
 	ar := v.crashAside("a/b.txt")
-	copyTree(t, v.path(""), v.root+"-copy")
-	os.RemoveAll(v.path(""))
-	rename(t, v.root+"-copy", v.path(""))
-	v.e.Sync(context.Background())
-	if v.read("a/b.txt") != "edited" || v.exists(ar) || len(v.asides()) != 0 {
+	v.write("new", "saved anew")
+	rename(t, v.path("new"), v.path(ar))
+	v.sync()
+	if v.read("a/b.txt") != "saved anew" || v.exists(ar) || len(v.asides()) != 0 {
 		t.Fatalf("on disk %v, recorded %v", contents(t, v.root), v.asides())
 	}
 }

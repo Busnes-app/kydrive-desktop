@@ -325,13 +325,14 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 	return r.folder(sub, rel)
 }
 
-// other reports, when the whole workspace goes, that the open folder sub at rel is another one than
-// was synced there, or that this cannot be told: a core up to v0.7.3 recorded no ID for the workspace
+// other reports that the open folder sub at rel is another one than was synced there. When the whole
+// workspace goes, also that this cannot be told: a core up to v0.7.3 recorded no ID for the workspace
 // folder (the first pass that finds every item does), and one without the time it was made is not
-// certain. In a removal of the server's, unanswered has looked.
+// certain. In a removal of the server's, the user is asked about such a folder first (unansweredIn), so
+// one here came since, and the removal waits; a reader is never asked, and keeps it.
 func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 	if !r.whole {
-		return false, nil
+		return r.e.stranger(r.w, sub, rel)
 	}
 	want := r.e.folderOf(r.w)
 	if rel != "" {
@@ -612,31 +613,13 @@ func (e *Engine) unsynced(root, dir *os.Root, w Workspace, name, rel, why string
 // toUnsynced has put make a file at Unsynced/<workspace folder>/rel, or at the next free name there,
 // in the open sync folder root, and lists it with why. put never replaces one (fs.ErrExist).
 func (e *Engine) toUnsynced(root *os.Root, w Workspace, rel, why string, put func(to *os.Root, base string) error) error {
-	// Unsynced/ is made by its path: not in another folder that has the sync folder's place.
-	here := func() error {
-		if a, err := root.Stat("."); err != nil {
-			return err
-		} else if b, err := os.Lstat(e.Root); err != nil || !os.SameFile(a, b) {
-			return errAway
-		}
-		return nil
-	}
-	if err := here(); err != nil {
-		return err
-	}
 	dst := path.Join(Unsynced, w.Dir, rel)
 	p := filepath.Join(e.Root, filepath.FromSlash(dst))
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	to, err := os.OpenRoot(filepath.Dir(p))
+	to, err := e.openUnsynced(root, filepath.Dir(p))
 	if err != nil {
 		return err
 	}
 	defer to.Close()
-	if err := here(); err != nil {
-		return err // it may be the other folder that is open now
-	}
 	for {
 		p, err := freePath(p)
 		if err != nil {
@@ -649,6 +632,34 @@ func (e *Engine) toUnsynced(root *os.Root, w Workspace, rel, why string, put fun
 		}
 		return e.DB.AddIssue(w.ID, path.Join(path.Dir(dst), filepath.Base(p)), "unsynced", why)
 	}
+}
+
+// openUnsynced makes and opens the folder at p in Unsynced/, in the open sync folder root.
+func (e *Engine) openUnsynced(root *os.Root, p string) (*os.Root, error) {
+	// It is made by its path: not in another folder that has the sync folder's place.
+	here := func() error {
+		if a, err := root.Stat("."); err != nil {
+			return err
+		} else if b, err := os.Lstat(e.Root); err != nil || !os.SameFile(a, b) {
+			return errAway
+		}
+		return nil
+	}
+	if err := here(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		return nil, err
+	}
+	to, err := os.OpenRoot(p)
+	if err != nil {
+		return nil, err
+	}
+	if err := here(); err != nil {
+		to.Close()
+		return nil, err // it may be the other folder that is open now
+	}
+	return to, nil
 }
 
 // putBack returns an aside in the open folder dir to its real name, never replacing what is there.
@@ -803,6 +814,8 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 		return err
 	case !fi.Mode().IsRegular():
 		return nil
+	case !gone && !known && !e.sameAside(w, ar, fileID(in, path.Base(ar)), !other && here()):
+		return e.elsewhere(w, r) // a copy of the one left aside, which can hold a newer edit
 	case putBack(in, path.Base(ar), path.Base(r)) == nil:
 		e.warn("%s was put back after an interrupted removal", r)
 		err = e.DB.DropIssue(w.ID, path.Join(w.Dir, r), asideGoneWhy(ar))
@@ -819,6 +832,15 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 		return err
 	}
 	return e.DB.DropAside(w.ID, ar)
+}
+
+// sameAside reports that the file with this ID is the one recorded at ar, wherever its folder is now.
+// Where the disk names no file for certain, here has to do.
+func (e *Engine) sameAside(w Workspace, ar, id string, here bool) bool {
+	if want := e.DB.asideID(w.ID, ar); certain(want) && certain(id) {
+		return id == want
+	}
+	return here
 }
 
 // asideGoneWhy is the note about the aside at ar while its folder is not there for certain.

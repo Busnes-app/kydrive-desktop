@@ -453,3 +453,127 @@ func TestRemovedFolderKeepsWhatIsSavedMeanwhile(t *testing.T) {
 		t.Fatal("not uploaded")
 	}
 }
+
+// The server deleted a folder that is not the synced one here any more, or that has such a folder in
+// it: what is there stays until the person has said what to do with it. A whole copy of the synced
+// folder is taken for it, as ever, and goes.
+func TestServerRemovalLeavesAReplacedFolder(t *testing.T) {
+	all := with(fewFiles, "a/sub/4.txt", "4", "a/sub/5.txt", "5")
+	for _, rel := range []string{"a", "a/sub"} {
+		for _, snapshot := range []bool{false, true} {
+			t.Run(rel+", snapshot="+strconv.FormatBool(snapshot), func(t *testing.T) {
+				v := setup(t, all)
+				files := map[string]string{"4.txt": "4", "mine.txt": "mine"}
+				if rel == "a" {
+					files = map[string]string{"1.txt": "1", "sub/4.txt": "4", "mine.txt": "mine"}
+				}
+				v.swapped(rel, files)
+				whole := "a" // a snapshot names each file, so those of the synced folder go
+				if snapshot {
+					whole = rel
+				}
+				before := contents(t, v.path(whole))
+				v.r.Remove(t, v.ws, "a")
+				if snapshot {
+					w := v.binding()
+					w.Cursor = -1
+					if err := v.e.DB.PutWorkspace(w); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 3 {
+					v.sync()
+				}
+				if got := contents(t, v.path(whole)); !slices.Equal(got, before) || held(v) == 0 || v.told("Could not") != 0 {
+					t.Fatalf("in the other folder %v, want %v; %d held", got, before, held(v))
+				}
+				if err := v.answer(true); err != nil {
+					t.Fatal(err)
+				}
+				for range 3 {
+					v.sync()
+				}
+				if got := contents(t, v.root); !slices.Contains(got, "Unsynced/Docs/"+rel+"/mine.txt=mine") || v.exists("a") || held(v) != 0 {
+					t.Fatalf("answered: %v, %d held", got, held(v))
+				}
+			})
+		}
+		t.Run(rel+", a whole copy", func(t *testing.T) {
+			v := setup(t, all)
+			copyTree(t, v.path(rel), v.root+"-copy")
+			rename(t, v.path(rel), v.root+"-synced")
+			rename(t, v.root+"-copy", v.path(rel))
+			v.r.Remove(t, v.ws, "a")
+			for range 3 {
+				v.sync()
+			}
+			if v.exists("a") || held(v) != 0 {
+				t.Fatalf("on disk %v, %d held", contents(t, v.root), held(v))
+			}
+		})
+		// A reader is not asked: the folder is theirs from here on.
+		t.Run(rel+", a reader", func(t *testing.T) {
+			f := newFake(t)
+			v := setupOn(t, f, all)
+			f.reader = true
+			v.swapped(rel, map[string]string{"4.txt": "4", "mine.txt": "mine"})
+			before := contents(t, v.path(rel))
+			v.r.Remove(t, v.ws, "a")
+			for range 2 {
+				v.sync()
+			}
+			if got := contents(t, v.path("a")); len(got) != len(before) || !slices.Equal(contents(t, v.path(rel)), before) {
+				t.Fatalf("on disk %v", contents(t, v.root))
+			}
+			if it, err := v.e.DB.ItemAt(v.ws, "a"); err != nil || it != nil || v.told("so the files in it were left on this computer") != 1 {
+				t.Fatalf("recorded %+v, %v, told %d times", it, err, v.told("so the files in it were left on this computer"))
+			}
+		})
+	}
+	// The folder a pull made for the workspace is no other one.
+	t.Run("made here", func(t *testing.T) {
+		v := setup(t, all)
+		v.swapped("", map[string]string{"b.txt": "b"})
+		if err := v.e.DB.Set(madeKey(v.ws), idAt(v.path(""))); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.e.evict(v.binding(), "b.txt", deleteFacts{Cause: causeFeed}); err != nil || v.exists("b.txt") {
+			t.Fatal(err, contents(t, v.root))
+		}
+	})
+	// The answer is for the folder it was asked about, not for the next one there.
+	t.Run("answered, then another", func(t *testing.T) {
+		v := setup(t, all)
+		v.swapped("a", map[string]string{"1.txt": "1"})
+		v.r.Remove(t, v.ws, "a")
+		v.sync()
+		if err := v.answer(true); err != nil {
+			t.Fatal(err)
+		}
+		rename(t, v.path("a"), v.root+"-asked")
+		v.write("a/1.txt", "1")
+		if err := v.e.evict(v.binding(), "a", deleteFacts{Cause: causeFeed}); !errors.Is(err, errSwapped) || !v.exists("a/1.txt") {
+			t.Fatal(err, contents(t, v.root))
+		}
+	})
+	// It took the place just now, after the pull looked.
+	for _, rel := range []string{"", "a", "a/sub"} {
+		for _, at := range []string{"a", "a/sub/4.txt", "b.txt"} {
+			if at == "b.txt" && rel != "" {
+				continue
+			}
+			t.Run("meanwhile "+rel+", "+at, func(t *testing.T) {
+				v := setup(t, all)
+				v.swapped(rel, map[string]string{"4.txt": "4", "sub/4.txt": "4", "a/sub/4.txt": "4", "b.txt": "b"})
+				before := contents(t, v.path(rel))
+				err := v.e.evict(v.binding(), at, deleteFacts{Cause: causeFeed})
+				if got := contents(t, v.path(rel)); !errors.Is(err, errSwapped) || !slices.Equal(got, before) {
+					t.Fatalf("%v, in the other folder %v", err, got)
+				}
+				if it, err := v.e.DB.ItemAt(v.ws, at); err != nil || it == nil {
+					t.Fatalf("not recorded: %v", err)
+				}
+			})
+		}
+	}
+}

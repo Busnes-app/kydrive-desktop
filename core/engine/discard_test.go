@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -114,5 +116,43 @@ func TestForgetLeavesHiddenFilesInAnotherFolder(t *testing.T) {
 	}
 	if got := contents(t, v.root); len(got) != 1 || got[0] != "Docs/"+asidePrefix+"7=another one's" {
 		t.Fatalf("on disk %v", got)
+	}
+}
+
+// Another folder takes the workspace folder's place before it is looked through for hidden files, or
+// once it is open for that: a file of that kind in the other is not touched, and one in the synced
+// folder that was open is kept.
+func TestForgetLooksOnlyInTheSyncedFolder(t *testing.T) {
+	for _, when := range []string{"before", "open"} {
+		t.Run(when, func(t *testing.T) {
+			if when == "open" && runtime.GOOS == "windows" {
+				t.Skip("Windows keeps an open folder in its place")
+			}
+			v := setup(t, map[string]string{"a/b.txt": "b"})
+			v.write("a/"+asidePrefix+"7", "an edit")
+			disk := v.root + "-disk"
+			swap := func() {
+				testBeforeLeftovers = nil
+				rename(t, v.path(""), disk)
+				v.write("a/"+asidePrefix+"7", "another one's")
+			}
+			here, there := []string{"Docs/a/" + asidePrefix + "7=another one's"}, []string{"a/" + asidePrefix + "7=an edit", "a/b.txt=b"}
+			if when == "open" {
+				testBeforeLeftovers = swap
+				defer func() { testBeforeLeftovers = nil }()
+				here, there = append(here, "Unsynced/Docs/a/recovered-1.txt=an edit"), there[1:]
+			} else {
+				swap()
+			}
+			if err := v.e.Release(); err != nil {
+				t.Fatal(err)
+			}
+			if got := contents(t, v.root); !slices.Equal(got, here) {
+				t.Fatalf("on disk %v", got)
+			}
+			if got := contents(t, disk); !slices.Equal(got, there) {
+				t.Fatalf("in the synced folder %v", got)
+			}
+		})
 	}
 }

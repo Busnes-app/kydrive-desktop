@@ -58,7 +58,11 @@ func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
 		if err != nil {
 			return err
 		}
-		if wait, err := e.unanswered(w, it); err != nil {
+		unanswered := e.unanswered
+		if f.Name == "" {
+			unanswered = e.unansweredIn
+		}
+		if wait, err := unanswered(w, it); err != nil {
 			return err
 		} else if wait {
 			continue // not backed off: it goes on right after the answer
@@ -152,7 +156,7 @@ func (e *Engine) apply(ctx context.Context, w Workspace, c api.Change) error {
 		if err != nil || it == nil || it.Workspace != w.ID {
 			return err
 		}
-		if wait, err := e.wait(w, it, api.File{ID: it.ID, Workspace: w.ID}); err != nil || wait {
+		if wait, err := e.waitRemoval(w, it); err != nil || wait {
 			return err
 		}
 		return e.removeLater(w, *it, e.remove(w, *it, causeFeed))
@@ -223,6 +227,15 @@ func (e *Engine) wait(w Workspace, it *Item, f api.File) (bool, error) {
 	wait, err := e.unanswered(w, it)
 	if err == nil && wait {
 		_, err = e.DB.AddRetry(w.ID, f)
+	}
+	return wait, err
+}
+
+// waitRemoval is wait for the removal of it, which takes all in it along.
+func (e *Engine) waitRemoval(w Workspace, it *Item) (bool, error) {
+	wait, err := e.unansweredIn(w, it)
+	if err == nil && wait {
+		_, err = e.DB.AddRetry(w.ID, api.File{ID: it.ID, Workspace: w.ID})
 	}
 	return wait, err
 }
@@ -439,7 +452,7 @@ func (e *Engine) snapshot(ctx context.Context, w Workspace) error {
 		if cur, err := e.DB.Item(it.ID); err != nil || cur == nil {
 			continue // already gone with its folder
 		}
-		if wait, err := e.wait(w, &it, api.File{ID: it.ID, Workspace: w.ID}); err != nil {
+		if wait, err := e.waitRemoval(w, &it); err != nil {
 			return err
 		} else if wait {
 			continue

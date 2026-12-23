@@ -1115,7 +1115,14 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	}
 	in, name := root, w.Dir // rel is name in the open folder in
 	if rel != "" && dir != nil {
-		in, err = down(dir, path.Dir(rel), nil)
+		check := func(sub *os.Root, at string) error {
+			_, err := e.stranger(w, sub, at)
+			return err
+		}
+		if err := check(dir, ""); err != nil {
+			return err
+		}
+		in, err = down(dir, path.Dir(rel), check)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -1236,31 +1243,10 @@ func (e *Engine) heldBelow(w Workspace, rel string) error {
 // the put back (a file saved there meanwhile).
 var testBeforePutBack func()
 
-// keepLeftover moves a file named like an aside but without a record (left by a core that kept
-// none) to Unsynced/<workspace folder>/<its folder>/recovered-<n>, with its type's extension
-// when its content tells it, and lists it: it may hold the only copy of an edit.
-func (e *Engine) keepLeftover(w Workspace, p, rel string) error {
-	dir := filepath.Join(e.Root, Unsynced, w.Dir, filepath.FromSlash(path.Dir(rel)))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	ext := sniffExt(p)
-	for n := 1; ; n++ {
-		dst := filepath.Join(dir, fmt.Sprintf("recovered-%d%s", n, ext))
-		if err := renameNew(p, dst); errors.Is(err, fs.ErrExist) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		rd, _ := filepath.Rel(e.Root, dst)
-		e.warn("%s, left by an interrupted removal, was kept as %s", rel, filepath.ToSlash(rd))
-		return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", "left by an interrupted removal; its name is unknown; kept here")
-	}
-}
-
-// sniffExt names the extension of p's content type, or "" when it cannot be told.
-func sniffExt(p string) string {
-	f, err := os.Open(p)
+// sniffExt names the extension of the content type of the file name in the open folder dir, or "" when
+// it cannot be told.
+func sniffExt(dir *os.Root, name string) string {
+	f, err := dir.Open(name)
 	if err != nil {
 		return ""
 	}
@@ -1281,7 +1267,7 @@ func sniffExt(p string) string {
 // for good, and the error says what the person can do, including giving the copy up.
 func (e *Engine) forget(w Workspace) error {
 	// First what has no record at its place: one moved with its folder still has it at the old one.
-	if err := e.keepLeftovers(w); err != nil {
+	if err := e.keepLeftovers(w, nil); err != nil {
 		return err
 	}
 	if err := e.recoverAsides(w, true); err != nil {
@@ -1290,9 +1276,15 @@ func (e *Engine) forget(w Workspace) error {
 	return e.unbind(w)
 }
 
-// keepLeftovers is keepLeftover for every aside without a record at its place in the folder of w,
-// unless that is another one than was synced. Folders that cannot be read are passed over.
-func (e *Engine) keepLeftovers(w Workspace) error {
+// testBeforeLeftovers, set only by tests, runs once the workspace folder is open (another takes its
+// place).
+var testBeforeLeftovers func()
+
+// keepLeftovers moves every file named like an aside but without a record at its place (left by a core
+// that kept none, or moved with its folder) to Unsynced/ (keepLeftover), and then calls moved, if not
+// nil, with its fileID. The folder of w is walked as opened, unless it is another one than was synced.
+// Folders in it that cannot be read are passed over.
+func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
 	root, dir, err := e.openFolder(w)
 	defer func() { closeAll(root, dir) }()
 	if err != nil {
@@ -1303,26 +1295,65 @@ func (e *Engine) keepLeftovers(w Workspace) error {
 			return err
 		}
 	}
-	var found [][2]string
-	at := e.dir(w)
-	err = filepath.WalkDir(at, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && strings.HasPrefix(d.Name(), asidePrefix) && d.Type().IsRegular() {
-			rel, _ := filepath.Rel(at, p)
-			if rel = filepath.ToSlash(rel); e.DB.Get(asideKey(w.ID, rel)) == "" {
-				found = append(found, [2]string{p, rel})
+	if testBeforeLeftovers != nil {
+		testBeforeLeftovers()
+	}
+	var walk func(dir *os.Root, rel string) error
+	walk = func(dir *os.Root, rel string) error {
+		names, _ := namesIn(dir)
+		for _, name := range names {
+			if err := e.canceled(); err != nil {
+				return err
+			}
+			at := path.Join(rel, name)
+			fi, err := dir.Lstat(name)
+			switch {
+			case err != nil || isLink(fi):
+			case fi.IsDir():
+				if sub, err := enter(dir, name); err == nil {
+					err = walk(sub, at)
+					if sub.Close(); err != nil {
+						return err
+					}
+				}
+			case fi.Mode().IsRegular() && strings.HasPrefix(name, asidePrefix) && e.DB.Get(asideKey(w.ID, at)) == "":
+				id := fileID(dir, name)
+				if err := e.keepLeftover(w, root, dir, name, at); err != nil {
+					return fmt.Errorf("an edit in %s that an interrupted removal left under a hidden name could not be moved to %s: %w", w.Dir, Unsynced, err)
+				}
+				if moved != nil {
+					if err := moved(id); err != nil {
+						return err
+					}
+				}
 			}
 		}
-		return e.canceled()
-	})
-	for _, l := range found {
-		if err == nil {
-			err = e.keepLeftover(w, l[0], l[1])
-		}
+		return nil
 	}
+	return walk(dir, "")
+}
+
+// keepLeftover moves the file name in the open folder dir, at rel, to Unsynced/<workspace folder>/<its
+// folder>/recovered-<n>, with its type's extension when its content tells it, and lists it: it may hold
+// the only copy of an edit.
+func (e *Engine) keepLeftover(w Workspace, root, dir *os.Root, name, rel string) error {
+	in := path.Join(Unsynced, w.Dir, path.Dir(rel))
+	to, err := e.openUnsynced(root, filepath.Join(e.Root, filepath.FromSlash(in)))
 	if err != nil {
-		return fmt.Errorf("an edit in %s that an interrupted removal left under a hidden name could not be moved to %s: %w", w.Dir, Unsynced, err)
+		return err
 	}
-	return nil
+	defer to.Close()
+	ext := sniffExt(dir, name)
+	for n := 1; ; n++ {
+		base := fmt.Sprintf("recovered-%d%s", n, ext)
+		if err := renameNewTo(dir, name, to, base); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		e.warn("%s, left by an interrupted removal, was kept as %s", rel, path.Join(in, base))
+		return e.DB.AddIssue(w.ID, path.Join(in, base), "unsynced", "left by an interrupted removal; its name is unknown; kept here")
+	}
 }
 
 // unbind drops the binding of w, unless an aside is still recorded.
