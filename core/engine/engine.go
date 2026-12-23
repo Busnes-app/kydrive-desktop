@@ -1283,12 +1283,14 @@ var testBeforeLeftovers func()
 // keepLeftovers moves every file named like an aside but without a record at its place (left by a core
 // that kept none, or moved with its folder) to Unsynced/ (keepLeftover), and then calls moved, if not
 // nil, with its fileID. The folder of w is walked as opened, unless it is another one than was synced.
-// Folders in it that cannot be read are passed over.
+// Folders that cannot be read are passed over and are an errUnread at the end: one may hold such a file.
 func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
 	root, dir, err := e.openFolder(w)
 	defer func() { closeAll(root, dir) }()
-	if err != nil {
+	if errors.Is(err, errLinked) || errors.Is(err, errNoFolder) || errors.Is(err, fs.ErrNotExist) {
 		return nil // recoverAsides says what to do about it
+	} else if err != nil {
+		return unread(e.dir(w), err)
 	}
 	if want := e.folderOf(w); certain(want) {
 		if ok, err := is(dir, want); err != nil || !ok {
@@ -1298,9 +1300,16 @@ func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
 	if testBeforeLeftovers != nil {
 		testBeforeLeftovers()
 	}
+	var missed error
+	miss := func(at string, err error) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			missed = errors.Join(missed, unread(at, err))
+		}
+	}
 	var walk func(dir *os.Root, rel string) error
 	walk = func(dir *os.Root, rel string) error {
-		names, _ := namesIn(dir)
+		names, err := namesIn(dir)
+		miss(dir.Name(), err)
 		for _, name := range names {
 			if err := e.canceled(); err != nil {
 				return err
@@ -1308,9 +1317,13 @@ func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
 			at := path.Join(rel, name)
 			fi, err := dir.Lstat(name)
 			switch {
-			case err != nil || isLink(fi):
+			case err != nil:
+				miss(filepath.Join(dir.Name(), name), err)
+			case isLink(fi):
 			case fi.IsDir():
-				if sub, err := enter(dir, name); err == nil {
+				if sub, err := enter(dir, name); err != nil {
+					miss(filepath.Join(dir.Name(), name), err)
+				} else {
 					err = walk(sub, at)
 					if sub.Close(); err != nil {
 						return err
@@ -1330,7 +1343,17 @@ func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
 		}
 		return nil
 	}
-	return walk(dir, "")
+	if err := walk(dir, ""); err != nil {
+		return err
+	}
+	return missed
+}
+
+// errUnread is a folder or file keepLeftovers could not look at.
+var errUnread = errors.New("could not be looked at, and may hold an edit an interrupted removal left under a hidden name")
+
+func unread(at string, err error) error {
+	return fmt.Errorf("%s %w: %w. Make it readable, or move it out of the folder", at, errUnread, err)
 }
 
 // keepLeftover moves the file name in the open folder dir, at rel, to Unsynced/<workspace folder>/<its

@@ -100,7 +100,8 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		return err
 	}
 	if leftovers {
-		if err := e.keepLeftovers(w, found); err != nil {
+		// What could not be read here waits for a later pass, and at the latest for forget.
+		if err := e.keepLeftovers(w, found); err != nil && !errors.Is(err, errUnread) {
 			return out, err // the record stays: nothing else says where the edit is
 		}
 	}

@@ -418,7 +418,9 @@ var testBeforeDiscard, testAfterDiscard func()
 
 // discard deletes the aside name in the open folder dir if its content is that of digest. A program
 // that has the file open can still write to it until it is gone: what it wrote since the check is read
-// from the deleted file, which stays open here, and kept in Unsynced/ as rel.
+// from the deleted file, which stays open here, and kept in Unsynced/ as rel. If that cannot take it,
+// it is written back as name, still recorded, and not reported the same. Only a disk too full for a
+// second copy can keep neither: to demand the room first would leave no way to free it.
 func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same bool, err error) {
 	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() {
 		return false, nil
@@ -448,6 +450,9 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 	}
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
 		err = r.e.toUnsynced(r.root, r.w, rel, why, func(to *os.Root, base string) error { return copyNew(f, to, base) })
+		if err != nil && copyNew(f, dir, name) == nil {
+			return false, nil
+		}
 	}
 	if err != nil {
 		return true, fmt.Errorf("%s changed while it was being removed, or could not be read again, and the change could not be kept: %w", path.Join(r.w.Dir, rel), err)

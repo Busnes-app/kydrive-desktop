@@ -80,3 +80,119 @@ func TestWriteDuringRemovalNeverReplaces(t *testing.T) {
 		t.Fatalf("kept %v", got)
 	}
 }
+
+// What a program wrote at the last moment stays under the file's own name when Unsynced/ cannot take
+// it, and goes there once it can.
+func TestWriteDuringRemovalWithoutUnsynced(t *testing.T) {
+	for how, remove := range map[string]func(v *env) error{
+		"wipe":       func(v *env) error { v.e.DB.Set(wipeKey, wipeConfirmed); _, err := v.e.wipe(v.binding()); return err },
+		"one folder": func(v *env) error { return v.e.evict(v.binding(), "a", deleteFacts{Cause: causeFeed}) },
+	} {
+		for _, when := range []string{"before", "after"} {
+			t.Run(how+", written "+when, func(t *testing.T) {
+				v := setup(t, map[string]string{"a/b.txt": "server"})
+				blocked := filepath.Join(v.root, Unsynced)
+				if err := os.WriteFile(blocked, []byte("a file in the way"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				f, err := os.OpenFile(v.path("a/b.txt"), os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write := func() { f.WriteAt([]byte("edited"), 0) }
+				if when == "before" {
+					testBeforeDiscard = write
+				} else {
+					testAfterDiscard = write
+				}
+				defer func() { testBeforeDiscard, testAfterDiscard = nil, nil }()
+				if err := remove(v); err == nil {
+					t.Error("the removal reports nothing")
+				}
+				f.Close()
+				testBeforeDiscard, testAfterDiscard = nil, nil
+				if v.read("a/b.txt") != "edited" || len(v.asides()) != 0 {
+					t.Fatalf("on disk %v, recorded %v", contents(t, v.root), v.asides())
+				}
+				os.Remove(blocked)
+				if err := remove(v); err != nil {
+					t.Fatal(err)
+				}
+				if got := contents(t, blocked); !slices.Equal(got, []string{"Docs/a/b.txt=edited"}) || v.exists("a/b.txt") {
+					t.Fatalf("kept %v, on disk %v", got, contents(t, v.root))
+				}
+			})
+		}
+	}
+}
+
+// A folder that cannot be read may hold an edit under a hidden name without a record: no workspace is
+// forgotten before it was looked through, and the edit is kept then.
+func TestForgetWaitsForAnUnreadableFolder(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	for name, at := range map[string]string{"a folder": "a", "one further in": "a/deep", "the workspace folder": "", "it once it is open": ""} {
+		t.Run(name, func(t *testing.T) {
+			v := setup(t, map[string]string{"a/deep/b.txt": "b", "c/d.txt": "d"})
+			v.write("a/deep/"+asidePrefix+"7", "an edit")
+			v.write("c/"+asidePrefix+"8", "another edit")
+			block := func() {
+				testBeforeLeftovers = nil
+				if err := os.Chmod(v.path(at), 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { testBeforeLeftovers = nil; os.Chmod(v.path(at), 0o755) })
+			if name == "it once it is open" {
+				testBeforeLeftovers = block
+			} else {
+				block()
+			}
+			err := v.e.Release()
+			if err == nil || !strings.Contains(err.Error(), v.path(at)) {
+				t.Errorf("the person is told %v", err)
+			}
+			if all, err := v.e.DB.Bindings(); err != nil || len(all) != 1 {
+				t.Fatalf("the workspace was forgotten: %v, %v", all, err)
+			}
+			kept := func(want ...string) {
+				t.Helper()
+				if got := contents(t, filepath.Join(v.root, Unsynced)); !slices.Equal(got, want) {
+					t.Errorf("kept %v, want %v", got, want)
+				}
+			}
+			if at != "" { // the folders that can be read are not held up
+				kept("Docs/c/recovered-1.txt=another edit")
+			}
+			os.Chmod(v.path(at), 0o755)
+			if err := v.e.Release(); err != nil {
+				t.Fatal(err)
+			}
+			kept("Docs/a/deep/recovered-1.txt=an edit", "Docs/c/recovered-1.txt=another edit")
+			if all, err := v.e.DB.Bindings(); err != nil || len(all) != 0 {
+				t.Fatalf("still bound: %v, %v", all, err)
+			}
+		})
+	}
+}
+
+// Syncing goes on beside an unreadable folder it leaves alone anyway.
+func TestSyncPassesAnUnreadableIgnoredFolder(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	v := setup(t, map[string]string{"a/b.txt": "b"})
+	v.write("a/"+asidePrefix+"7", "an edit")
+	mkdir(t, v.path("x.tmp"))
+	os.Chmod(v.path("x.tmp"), 0)
+	t.Cleanup(func() { os.Chmod(v.path("x.tmp"), 0o755) })
+	v.write("new.txt", "new")
+	v.sync()
+	if got := contents(t, filepath.Join(v.root, Unsynced)); !slices.Equal(got, []string{"Docs/a/recovered-1.txt=an edit"}) {
+		t.Fatalf("kept %v", got)
+	}
+	if it, err := v.e.DB.ItemAt(v.ws, "new.txt"); err != nil || it == nil || it.State != "synced" {
+		t.Fatalf("not sent: %+v, %v", it, err)
+	}
+}
