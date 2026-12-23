@@ -83,8 +83,11 @@ CREATE TABLE IF NOT EXISTS issues(id INTEGER PRIMARY KEY, workspace TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS retries(id TEXT NOT NULL, workspace TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY(workspace,id));
 CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, created INTEGER NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);`
 
+// asURI escapes what has a meaning of its own in SQLite's file: URI.
+var asURI = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")
+
 func Open(path string) (*DB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	db, err := sql.Open("sqlite", "file:"+asURI.Replace(path)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}
