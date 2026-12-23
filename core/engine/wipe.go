@@ -57,7 +57,7 @@ func (e *Engine) openSynced(w Workspace) (root, dir *os.Root, err error) {
 		return root, dir, errAway
 	}
 	switch got := folderID(id, born); {
-	case !certain(got) || !certain(want):
+	case !certain(want):
 		return root, dir, errUnknown
 	case got != want:
 		return root, dir, errAway
@@ -98,11 +98,6 @@ func (e *Engine) wipe(w Workspace) error {
 	}
 	asides, err := e.DB.Asides(w.ID)
 	if err != nil {
-		return err
-	}
-	// Until it ends, a fresh snapshot restores what this wipe removed, even after a crash.
-	w.Cursor = -1
-	if err := e.DB.PutWorkspace(w); err != nil {
 		return err
 	}
 	root, dir, err := e.openSynced(w)
@@ -190,7 +185,7 @@ func (r *wiper) below(dir *os.Root, name, rel string) error {
 		if err != nil {
 			return err
 		}
-		if id == 0 || born == 0 || id != it.LocalInode || born != it.LocalCtime {
+		if want := folderID(it.LocalInode, it.LocalCtime); !certain(want) || folderID(id, born) != want {
 			r.e.warn("%s: this folder is not certain to be the one that was synced, so its files were not removed. Delete them yourself", sub.Name())
 			return nil
 		}
