@@ -38,10 +38,13 @@ final class PlainTextTests: XCTestCase {
 
     // Files that wait because a folder was replaced are not said to be deleted.
     func testHeldBannerText() throws {
-        let json = #"{"ID":"w","Name":"Docs","Dir":"Docs","HeldDeletes":3,"HeldQuestion":"q","HeldReplaced":true,"AccessCheck":false,"Unuploaded":0}"#
+        let json = #"{"ID":"w","Name":"Docs","Dir":"Docs","HeldDeletes":3,"HeldQuestion":"q","HeldReplaced":true,"HeldMissing":false,"AccessCheck":false,"Unuploaded":0}"#
         var w = try JSONDecoder().decode(WorkspaceStatus.self, from: Data(json.utf8))
         XCTAssertEqual(HeldDeletesBanner.text(w), "3 items of Docs are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it.")
         w.heldReplaced = false
+        w.heldMissing = true
+        XCTAssertEqual(HeldDeletesBanner.text(w), "The folder of Docs is missing on this computer, with 3 items. If it is on a disk that is not connected, connect it.")
+        w.heldMissing = false
         XCTAssertEqual(HeldDeletesBanner.text(w), "3 items were deleted from Docs on this computer.")
     }
 

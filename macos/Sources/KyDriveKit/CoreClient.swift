@@ -48,9 +48,10 @@ public struct WorkspaceStatus: Decodable, Equatable, Identifiable {
     public var id = "", name = "", dir = ""
     var heldDeletes = 0, heldQuestion = "" // sent back with the answer
     var heldReplaced = false // missing from, or changed in, folders that were replaced
+    var heldMissing = false // the workspace folder itself is missing
     var accessCheck = false, unuploaded = 0 // paused while access is checked; edits not uploaded
     enum CodingKeys: String, CodingKey {
-        case id = "ID", name = "Name", dir = "Dir", heldDeletes = "HeldDeletes", heldQuestion = "HeldQuestion", heldReplaced = "HeldReplaced", accessCheck = "AccessCheck", unuploaded = "Unuploaded"
+        case id = "ID", name = "Name", dir = "Dir", heldDeletes = "HeldDeletes", heldQuestion = "HeldQuestion", heldReplaced = "HeldReplaced", heldMissing = "HeldMissing", accessCheck = "AccessCheck", unuploaded = "Unuploaded"
     }
 }
 

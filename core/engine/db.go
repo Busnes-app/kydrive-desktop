@@ -40,6 +40,7 @@ type Workspace struct {
 	Cursor        int64 // change feed position; -1 means snapshot first
 	Deletes       int   // local deletes held back by the large-delete guard
 	Asked         Asked // what the user is asked about them, or has confirmed
+	reader        bool  // the user may only read it, by the list of this pass; not stored
 }
 
 // Asked is the question of the large-delete guard: which items are missing, or changed in a
@@ -47,7 +48,7 @@ type Workspace struct {
 // (DB.AskedItems) in exactly those folders.
 type Asked struct {
 	ID      string // made from the items and the folders; "" is no question
-	Root    string // the workspace folder's ID (folderID), "" where it has none, or askedGone
+	Root    string // the workspace folder's ID (folderID), "" where it has none, or AskedGone
 	Folders string // the replaced folders (JSON: ID by path, "" being the workspace folder), "" is none
 	Allowed bool   // confirmed; kept until all of it is sent
 	Refused bool   // refused, with replaced folders: what changed in them is put aside next
@@ -315,7 +316,7 @@ func (d *DB) DropWorkspace(id string) error {
 	}
 	// Which folder it was synced in, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
-	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, folderKey(id))
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, folderKey(id), madeKey(id))
 	if err := errors.Join(err, d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
@@ -329,6 +330,10 @@ func (d *DB) DropWorkspace(id string) error {
 // folderKey holds, in config, the ID (folderID) of the folder in which workspace's records
 // were last all found (sight).
 func folderKey(workspace string) string { return "folder:" + workspace }
+
+// madeKey holds, in config, the ID of the workspace folder a snapshot made where none was, until
+// it is taken for the synced one: the server's changes in it do not wait (Engine.unanswered).
+func madeKey(workspace string) string { return "made:" + workspace }
 
 // Asides lists workspace's recorded asides: the aside's path to the path it was moved from.
 func (d *DB) Asides(workspace string) (map[string]string, error) {

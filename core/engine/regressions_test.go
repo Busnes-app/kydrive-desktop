@@ -107,6 +107,30 @@ func TestDeletedWorkspaceFolderWaitsDespiteRemoteChange(t *testing.T) {
 	}
 }
 
+// The whole sync folder may be deleted, not only the workspace folder: both answers still work.
+func TestDeletedSyncFolderCanBeAnswered(t *testing.T) {
+	for _, confirm := range []bool{false, true} {
+		v := setup(t, map[string]string{"a.txt": "a", "b.txt": "b"})
+		if err := os.RemoveAll(v.root); err != nil {
+			t.Fatal(err)
+		}
+		v.sync()
+		if got := v.r.Paths(t, v.ws); len(got) != 2 {
+			t.Fatalf("server paths %v; the deletes did not wait", got)
+		}
+		if err := v.answer(confirm); err != nil {
+			t.Fatal(err)
+		}
+		v.sync()
+		if got := v.r.Paths(t, v.ws); confirm != (len(got) == 0) {
+			t.Fatalf("confirmed %v: server paths %v", confirm, got)
+		}
+		if !confirm && (v.read("a.txt") != "a" || v.read("b.txt") != "b") {
+			t.Fatal("refusing did not restore the files")
+		}
+	}
+}
+
 // A new file stamped in the future (an archive from another time zone) uploads.
 func TestFutureMtimeUploads(t *testing.T) {
 	v := setup(t, nil)
@@ -166,7 +190,7 @@ func TestFailedDownloadWarnsOnce(t *testing.T) {
 // Confirmed deletes that came back before the pass do not leave the guard switched off.
 func TestConfirmedDeletesResetWhenNothingIsDeleted(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})
-	if err := v.e.DB.Ask(v.ws, "q", askedGone, "", []string{"x", "y"}); err != nil {
+	if err := v.e.DB.Ask(v.ws, "q", AskedGone, "", []string{"x", "y"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.answer(true); err != nil {
