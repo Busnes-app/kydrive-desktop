@@ -121,16 +121,17 @@ func is(dir *os.Root, id string) (bool, error) {
 // remover takes one folder or file of a workspace away: synced, unchanged copies are deleted if
 // mayDelete(facts) says so, all else moves to Unsynced/.
 type remover struct {
-	e      *Engine
-	w      Workspace
-	root   *os.Root // the sync folder
-	facts  deleteFacts
-	why    string            // for what goes to Unsynced/
-	asides map[string]string // recorded ones that could not be put back
-	whole  bool              // an evict of the whole workspace
-	waits  *WipeWaits        // of a wipe: the folders it leaves. nil is an evict
-	been   []beenIn          // each before those in it
-	kept   map[string]bool   // folders that hold something that stays
+	e       *Engine
+	w       Workspace
+	root    *os.Root // the sync folder
+	facts   deleteFacts
+	why     string            // for what goes to Unsynced/
+	asides  map[string]string // recorded ones that could not be put back
+	whole   bool              // an evict of the whole workspace
+	waits   *WipeWaits        // of a wipe: the folders it leaves. nil is an evict
+	folders map[string][]Item // of a wipe: the synced folders recorded in each folder
+	been    []beenIn          // each before those in it
+	kept    map[string]bool   // folders that hold something that stays
 }
 
 // beenIn is a folder whose files are gone.
@@ -171,6 +172,12 @@ func (r *remover) folder(dir *os.Root, rel string) error {
 			return err
 		}
 		if err := r.entry(dir, name, path.Join(rel, name)); err != nil {
+			r.keep(rel)
+			failed = errors.Join(failed, err)
+		}
+	}
+	for _, it := range r.folders[rel] {
+		if gone, err := r.e.absent(dir, path.Base(it.Path), &it, r.waits); gone || err != nil {
 			r.keep(rel)
 			failed = errors.Join(failed, err)
 		}
@@ -342,6 +349,12 @@ func (r *remover) sweep(top *os.Root) error {
 		}
 		if r.kept[b.rel] {
 			continue
+		}
+		// A file still recorded in it was deleted here: nothing to wait for once the folder goes (absent).
+		if r.waits != nil {
+			if err := r.e.DB.DropFiles(r.w.ID, b.rel); err != nil {
+				return err
+			}
 		}
 		in, err := down(top, path.Dir(strings.TrimPrefix(b.rel, r.been[0].rel+"/")), nil)
 		if err == nil {
@@ -575,6 +588,12 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 			return e.elsewhere(w, r)
 		}
 		if in == nil {
+			// A wipe waits for a folder that is not there (absent), and so does this copy in it.
+			if e.DB.Get(wipeKey) == wipeConfirmed {
+				if it, err := e.DB.ItemAt(w.ID, r); err != nil || it != nil {
+					return err
+				}
+			}
 			// Its folder was deleted, or moved with no link left: say what the aside is.
 			if err := e.DB.AddIssue(w.ID, path.Join(w.Dir, r), "unsynced", "its folder is gone; if you moved it, this file is in it as "+path.Base(ar)); err != nil {
 				return err

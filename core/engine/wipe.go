@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,6 +95,23 @@ func enterSynced(dir *os.Root, name string, it *Item, waits *WipeWaits) (sub *os
 	return nil, nil
 }
 
+// absent reports whether the synced folder in it is not at name in the open folder dir, with files
+// recorded in it; waits names it then. Whether its disk is away or it was deleted here since the last
+// pass cannot be told. One without files is not waited for.
+func (e *Engine) absent(dir *os.Root, name string, it *Item, waits *WipeWaits) (bool, error) {
+	if !syncedFolder(it) {
+		return false, nil
+	}
+	if _, err := dir.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	has, err := e.DB.HasFiles(it.Workspace, it.Path)
+	if has {
+		waits.Folders = append(waits.Folders, filepath.Join(dir.Name(), filepath.FromSlash(name)))
+	}
+	return has, err
+}
+
 // waitFor adds the folder of w to waits if err, of openSynced, leaves it to wait for. One that
 // was never recorded, with no synced copy in it, is not waited for, nor one this wipe emptied.
 func (e *Engine) waitFor(w Workspace, err error, waits *WipeWaits) error {
@@ -115,8 +133,7 @@ func (e *Engine) waitFor(w Workspace, err error, waits *WipeWaits) error {
 	return nil
 }
 
-// waits says which folders of w a wipe would leave now. A folder in it that is not there at all
-// was deleted or moved here, and is not waited for.
+// waits says which folders of w a wipe would leave now.
 func (e *Engine) waits(w Workspace) (*WipeWaits, error) {
 	waits := &WipeWaits{}
 	root, dir, err := e.openSynced(w)
@@ -133,8 +150,12 @@ func (e *Engine) waits(w Workspace) (*WipeWaits, error) {
 		if !syncedFolder(&it) || slices.ContainsFunc(left, func(p string) bool { return strings.HasPrefix(it.Path, p+"/") }) {
 			continue
 		}
+		gone, err := e.absent(dir, it.Path, &it, waits)
+		if err != nil {
+			return waits, err
+		}
 		sub, err := enterSynced(dir, it.Path, &it, waits)
-		if closeAll(sub); sub == nil && err == nil {
+		if closeAll(sub); gone || sub == nil && err == nil {
 			left = append(left, it.Path)
 		}
 	}
@@ -182,6 +203,20 @@ func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
 	if r.asides, err = e.DB.Asides(w.ID); err != nil {
 		return waits, err
 	}
+	items, err := e.DB.Items(w.ID)
+	if err != nil {
+		return waits, err
+	}
+	r.folders = map[string][]Item{}
+	for _, it := range items {
+		if syncedFolder(&it) {
+			in := path.Dir(it.Path)
+			if in == "." {
+				in = ""
+			}
+			r.folders[in] = append(r.folders[in], it)
+		}
+	}
 	err = r.folder(dir, "")
 	if c := e.canceled(); c != nil {
 		return waits, c
@@ -227,7 +262,7 @@ func isAlias(f io.Reader) bool {
 
 // WipeWaits is a wipe that leaves folders as they are.
 type WipeWaits struct {
-	Folders []string // not the folders that were synced, as when a disk is disconnected; the wipe goes on when they are back
+	Folders []string // missing, or not the folders that were synced, as when a disk is disconnected; the wipe goes on when they are back
 	Unsure  []string // it cannot be told whether they are
 	mounts  []string // emptied, but a disk is mounted there, so they stay; nothing waits for them
 }
@@ -235,7 +270,7 @@ type WipeWaits struct {
 func (w *WipeWaits) Error() string {
 	var s []string
 	if len(w.Folders) > 0 {
-		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but that is not the folder %s synced, as when a disk is disconnected, or a link or a file is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
+		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but the folder %s synced is not there, as when a disk is disconnected, or another one, a link or a file is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
 	}
 	for _, p := range w.Unsure {
 		s = append(s, p+": this folder can't be recognised for certain, so its files were not removed. Delete them yourself")

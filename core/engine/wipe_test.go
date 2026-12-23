@@ -519,11 +519,11 @@ func (v *env) notRemoved(when string, err error, before []string) {
 }
 
 // A folder inside the synced one that is not the one synced there, as when its own disk is away, or
-// a link or a file: the rest goes, that is waited for, and nothing is forgotten. It goes too when it is back.
-// KeepFiles and the year end this wait like any other.
+// a link, a file or nothing: the rest goes, that is waited for, and nothing is forgotten. It goes too when
+// it is back. KeepFiles and the year end this wait like any other; removing what is there does not.
 func TestWipeWaitsForAReplacedFolderInside(t *testing.T) {
 	another := []string{"Docs/a/1.txt=1", "Docs/a/mine.txt=mine"}
-	for _, what := range []string{"folder", "link", "file"} {
+	for _, what := range []string{"folder", "link", "file", "nothing"} {
 		link := what == "link"
 		for _, end := range []string{"back", "deleted", "by hand", "after a year"} {
 			t.Run(end+", "+what, func(t *testing.T) {
@@ -543,6 +543,9 @@ func TestWipeWaitsForAReplacedFolderInside(t *testing.T) {
 					disk, left = v.root+"-synced", []string{"Docs/a=mine"}
 					rename(t, v.path("a"), disk)
 					v.write("a", "mine")
+				} else if what == "nothing" {
+					disk, left = v.root+"-synced", nil
+					rename(t, v.path("a"), disk)
 				} else {
 					disk = v.swapped("a", map[string]string{"1.txt": "1", "mine.txt": "mine"})
 				}
@@ -562,9 +565,12 @@ func TestWipeWaitsForAReplacedFolderInside(t *testing.T) {
 					os.RemoveAll(v.path("a"))
 					rename(t, disk, v.path("a"))
 					err, left = v.e.ResumeWipe(), nil
-				case "deleted": // the person removed it, or the link: nothing to wait for
+				case "deleted": // nothing there says whether the synced one is
 					os.RemoveAll(v.path("a"))
-					err, left = v.e.ResumeWipe(), nil
+					if err := v.e.ResumeWipe(); !errors.As(err, new(*WipeWaits)) {
+						t.Fatal(err)
+					}
+					err, left = v.e.KeepFiles(), nil
 				case "by hand":
 					err = v.e.KeepFiles()
 				default:
@@ -577,17 +583,63 @@ func TestWipeWaitsForAReplacedFolderInside(t *testing.T) {
 				if all, _ := v.e.DB.Bindings(); len(all) != 0 || !slices.Equal(contents(t, v.root), left) {
 					t.Fatalf("still bound: %+v, on disk %v", all, contents(t, v.root))
 				}
-				if kept := v.told("were not removed and stay where they are"); kept != 0 != (left != nil || link && end != "back" && end != "deleted") {
+				if kept := v.told("were not removed and stay where they are"); kept != 0 != (end != "back") {
 					t.Fatalf("told %d times", kept)
 				}
 				if what == "file" && left != nil && v.read("a") != "mine" {
 					t.Fatal("the file in its place was changed")
 				}
-				if end == "back" != missing(v.path("a")) && end != "deleted" {
-					t.Fatalf("the folder is there: %v", !missing(v.path("a")))
+				if gone := end == "back" || end == "deleted" || what == "nothing"; gone != missing(v.path("a")) || end == "back" != missing(disk) {
+					t.Fatalf("the folder is there: %v, the synced one: %v", !missing(v.path("a")), !missing(disk))
 				}
 			})
 		}
+	}
+}
+
+// A folder inside that is not there is waited for only while copies are recorded in it, by the path
+// of the topmost one: not one without files, nor one whose files were deleted here before the wipe
+// removed it.
+func TestWipeWaitsForCopiesInAMissingFolder(t *testing.T) {
+	for away, others := range map[string][]string{"a": nil, "a/sub": {"a"}, ".b/sub": {".b"}} {
+		t.Run(away, func(t *testing.T) {
+			v := setup(t, map[string]string{"a/1.txt": "1", "a/sub/2.txt": "2", "a/sub/deep/3.txt": "3", ".b/sub/7.txt": "7", "c/4.txt": "4", "c/e/5.txt": "5", "empty/6.txt": "6"})
+			for _, rel := range []string{"empty/6.txt", "c/e/5.txt"} {
+				os.Remove(v.path(rel))
+			}
+			if err := v.e.Sync(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if it, err := v.e.DB.ItemAt(v.ws, "empty"); err != nil || !syncedFolder(it) {
+				t.Fatal(it, err)
+			}
+			os.Remove(v.path("empty"))
+			os.Remove(v.path("c/4.txt")) // no pass has seen this
+			disk := v.root + "-synced"
+			rename(t, v.path(away), disk)
+			for i, wipe := range []func() error{v.e.WipeCan, v.e.StartWipe, v.e.ResumeWipe, v.e.ResumeWipe} {
+				var waits *WipeWaits
+				if err := wipe(); !errors.As(err, &waits) || !slices.Equal(waits.Folders, []string{v.path(away)}) || len(waits.Unsure) != 0 {
+					t.Fatalf("%d: %v", i, err)
+				}
+			}
+			if !missing(v.path("c")) || len(contents(t, v.root)) != 0 {
+				t.Fatalf("on disk %v", tree(t, v.root))
+			}
+			for _, rel := range others {
+				if missing(v.path(rel)) {
+					t.Fatalf("%s is gone, with nothing to put the other back in", rel)
+				}
+			}
+			reopen(t, v)
+			rename(t, disk, v.path(away))
+			if err := v.e.ResumeWipe(); err != nil || v.e.DB.Get(wipeKey) != "" || len(tree(t, v.root)) != 0 {
+				t.Fatalf("%v, wipe %q, on disk %v", err, v.e.DB.Get(wipeKey), tree(t, v.root))
+			}
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 {
+				t.Fatalf("still bound: %+v", all)
+			}
+		})
 	}
 }
 
@@ -629,12 +681,16 @@ func TestKeepFilesKeepsAFileThatCannotGo(t *testing.T) {
 // A copy left aside in a folder whose own disk is away keeps its record too, through the wipe and
 // through KeepFiles, and has its name back when that disk is.
 func TestWipeKeepsAnAsideInAReplacedFolder(t *testing.T) {
-	for _, end := range []string{"back", "by hand", "given up"} {
+	for _, end := range []string{"back", "back, with nothing there meanwhile", "by hand", "given up"} {
 		t.Run(end, func(t *testing.T) {
 			v := setup(t, fewFiles)
 			v.write("a/1.txt", "edited")
 			ar := v.crashAside("a/1.txt")
 			disk := v.swapped("a", map[string]string{"mine.txt": "mine"})
+			if strings.Contains(end, "nothing") {
+				os.RemoveAll(v.path("a"))
+				end = "back"
+			}
 			if err := v.e.StartWipe(); !errors.As(err, new(*WipeWaits)) || len(v.asides()) != 1 {
 				t.Fatalf("%v, recorded %v", err, v.asides())
 			}

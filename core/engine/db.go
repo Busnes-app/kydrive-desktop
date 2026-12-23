@@ -474,6 +474,18 @@ func (d *DB) DropTree(workspace, path string) error {
 	return err
 }
 
+// DropFiles forgets the files below path, not the folders.
+func (d *DB) DropFiles(workspace, path string) error {
+	_, err := d.db.Exec(`DELETE FROM items WHERE kind='file' AND `+under, workspace, path, path, path)
+	return err
+}
+
+// HasFiles reports whether a file is recorded below path that was on this computer.
+func (d *DB) HasFiles(workspace, path string) (has bool, err error) {
+	err = d.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM items WHERE kind='file' AND state<>'skipped' AND `+under+`)`, workspace, path, path, path).Scan(&has)
+	return has, err
+}
+
 // Tree lists the item at path and everything below it, parents first.
 func (d *DB) Tree(workspace, path string) ([]Item, error) {
 	return scanItems(d.db.Query(`SELECT `+itemCols+` FROM items WHERE `+under+` ORDER BY path`, workspace, path, path, path))

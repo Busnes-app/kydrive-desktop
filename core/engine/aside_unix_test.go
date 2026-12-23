@@ -115,7 +115,7 @@ func TestAsideUnderALinkKeepsItsBinding(t *testing.T) {
 }
 
 // A folder that never comes back: deleting the link gives it up. The binding goes, and an
-// issue still says which file the aside in the moved folder is.
+// issue still says which file the aside in the moved folder is. A wipe waits until the person says so.
 func TestAsideGivenUpByDeletingTheLink(t *testing.T) {
 	for _, end := range asideEnds {
 		t.Run(end.name, func(t *testing.T) {
@@ -126,7 +126,11 @@ func TestAsideGivenUpByDeletingTheLink(t *testing.T) {
 			if err := os.Remove(v.path("a")); err != nil {
 				t.Fatal(err)
 			}
-			if err := end.again(v); err != nil {
+			err := end.again(v)
+			if errors.As(err, new(*WipeWaits)) && end.name == "wipe" && v.unrecovered() == 1 {
+				err = v.e.KeepFiles() // nothing there says that the folder is not coming back; the person does
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if v.unrecovered() != 0 || v.bound() {
