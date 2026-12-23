@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -325,10 +326,10 @@ func (d *DB) DropWorkspace(id string) error {
 	if err := d.EndAsked(id); err != nil {
 		return err
 	}
-	// Which folder it was synced in, that it was emptied, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
+	// Which folder it was synced in, that it was emptied, which in it a wipe left, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
 	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?)`, folderKey(id), madeKey(id), emptiedKey(id))
-	if err := errors.Join(err, d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
+	if err := errors.Join(err, d.DropLeft(id, ""), d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
 	if _, err := d.SetWaiting(id, nil); err != nil {
@@ -484,6 +485,16 @@ func (d *DB) DropFiles(workspace, path string) error {
 func (d *DB) HasFiles(workspace, path string) (has bool, err error) {
 	err = d.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM items WHERE kind='file' AND state<>'skipped' AND `+under+`)`, workspace, path, path, path).Scan(&has)
 	return has, err
+}
+
+// leftKey marks, in config, a folder that a wipe went into and has not removed; rel "" is for all of the workspace.
+func leftKey(workspace, rel string) string { return path.Join("left:"+workspace, rel) }
+
+// DropLeft forgets that mark at rel and below it.
+func (d *DB) DropLeft(workspace, rel string) error {
+	k := leftKey(workspace, rel)
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=? OR substr(key,1,length(?)+1)=?||'/'`, k, k, k)
+	return err
 }
 
 // Tree lists the item at path and everything below it, parents first.

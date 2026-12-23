@@ -162,6 +162,12 @@ func (r *remover) folder(dir *os.Root, rel string) error {
 	if err != nil {
 		return err
 	}
+	if r.waits != nil && rel != "" {
+		// Until it is removed here, it is waited for if it is gone, also without a file recorded in it.
+		if err := r.e.DB.Set(leftKey(r.w.ID, rel), "1"); err != nil {
+			return err
+		}
+	}
 	r.been = append(r.been, beenIn{rel, fi})
 	names, failed := namesIn(dir)
 	if failed != nil {
@@ -352,7 +358,7 @@ func (r *remover) sweep(top *os.Root) error {
 		}
 		// A file still recorded in it was deleted here: nothing to wait for once the folder goes (absent).
 		if r.waits != nil {
-			if err := r.e.DB.DropFiles(r.w.ID, b.rel); err != nil {
+			if err := errors.Join(r.e.DB.DropFiles(r.w.ID, b.rel), r.e.DB.DropLeft(r.w.ID, b.rel)); err != nil {
 				return err
 			}
 		}
@@ -361,7 +367,13 @@ func (r *remover) sweep(top *os.Root) error {
 			err = r.drop(in, path.Base(b.rel), b)
 			in.Close()
 		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && r.waits != nil {
+			// Not removed here: something may have been saved in it since the last look.
+			err = errors.Join(err, r.e.DB.Set(leftKey(r.w.ID, b.rel), "1"))
+		} else if errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+		if err != nil {
 			r.keep(path.Dir(b.rel))
 			failed = errors.Join(failed, err)
 		}
@@ -372,12 +384,18 @@ func (r *remover) sweep(top *os.Root) error {
 	return failed
 }
 
+// testBeforeDrop, set only by tests, runs before the folder at is removed, the last look into it done.
+var testBeforeDrop func(at string)
+
 // dropFolder is replaced only by tests, for a folder a disk is mounted at.
 var dropFolder = removeFolder
 
 // drop removes the folder name in the open folder in, if it is the one gone through and empty.
 func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 	at := filepath.Join(in.Name(), name)
+	if testBeforeDrop != nil {
+		testBeforeDrop(at)
+	}
 	if now, err := in.Lstat(name); err != nil {
 		return err
 	} else if !os.SameFile(now, b.fi) {

@@ -96,8 +96,8 @@ func enterSynced(dir *os.Root, name string, it *Item, waits *WipeWaits) (sub *os
 }
 
 // absent reports whether the synced folder in it is not at name in the open folder dir, with files
-// recorded in it; waits names it then. Whether its disk is away or it was deleted here since the last
-// pass cannot be told. One without files is not waited for.
+// recorded in it, or after a wipe went into it and did not remove it (leftKey); waits names it then.
+// Whether its disk is away or it was deleted here since cannot be told. Any other is not waited for.
 func (e *Engine) absent(dir *os.Root, name string, it *Item, waits *WipeWaits) (bool, error) {
 	if !syncedFolder(it) {
 		return false, nil
@@ -106,7 +106,7 @@ func (e *Engine) absent(dir *os.Root, name string, it *Item, waits *WipeWaits) (
 		return false, err
 	}
 	has, err := e.DB.HasFiles(it.Workspace, it.Path)
-	if has {
+	if has = has || e.DB.Get(leftKey(it.Workspace, it.Path)) != ""; has {
 		waits.Folders = append(waits.Folders, filepath.Join(dir.Name(), filepath.FromSlash(name)))
 	}
 	return has, err
@@ -172,7 +172,7 @@ func emptiedKey(workspace string) string { return "emptied:" + workspace }
 // does not keep the wipe busy: the next one goes on.
 func (e *Engine) wipe(w Workspace) (waits *WipeWaits, err error) {
 	for range 3 {
-		if waits, err = e.wipeOnce(w); !errors.Is(err, errLate) && !errors.Is(err, errSwapped) {
+		if waits, err = e.wipeOnce(w); !errors.Is(err, errLate) && !errors.Is(err, errSwapped) && !errors.Is(err, fs.ErrNotExist) {
 			break
 		}
 	}
@@ -196,6 +196,11 @@ func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
 	}
 	defer func() { closeAll(root, dir) }()
 	defer e.unmarkRoot(root)
+	if e.DB.Get(emptiedKey(w.ID)) != "" { // a crash came before its removal: it may hold something by now
+		if err := e.DB.Set(emptiedKey(w.ID), ""); err != nil {
+			return waits, err
+		}
+	}
 	if err := e.recoverIn(root, dir, w, true); err != nil && !errors.Is(err, errElsewhere) {
 		return waits, err
 	}
@@ -234,8 +239,9 @@ func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
 	}
 	dir.Close() // Windows removes no open one
 	dir = nil
-	// Another folder in its place meanwhile is not removed for it.
-	if err := r.drop(root, w.Dir, r.been[0]); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errSwapped) {
+	// If it is not there any more, or another is, it was not removed here: something may have been
+	// saved in it since the last look, so it is waited for.
+	if err := r.drop(root, w.Dir, r.been[0]); err != nil {
 		return waits, errors.Join(err, e.DB.Set(emptiedKey(w.ID), ""))
 	}
 	return waits, nil
