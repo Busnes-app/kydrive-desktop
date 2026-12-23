@@ -590,6 +590,12 @@ private slots:
         QVERIFY(address);
         QVERIFY(!control(window, QStringLiteral("EULA")));
         QVERIFY(!link->isEnabled()); // no address yet
+        // Every address here is typed, so the core refuses Krotri's, however it is spelled.
+        address->setProperty("text", QStringLiteral("https://Drive.\uFF4Brotri.app"));
+        QVERIFY(QMetaObject::invokeMethod(link, "click"));
+        QTRY_VERIFY(core.methods.contains(QStringLiteral("Core.Link")));
+        QCOMPARE(core.last(QStringLiteral("Core.Link"))[QStringLiteral("Server")].toString(), QStringLiteral("https://drive.krotri.app"));
+        QVERIFY(core.last(QStringLiteral("Core.Link"))[QStringLiteral("SelfHosted")].toBool());
 #endif
     }
 
