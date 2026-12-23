@@ -10,11 +10,16 @@ FileBrowser::FileBrowser(CoreClient* core, Portal* portal, QObject* parent)
     , m_core(core)
     , m_portal(portal)
 {
-    // Every pass may have changed the folder or what is uploaded.
+    // Another account: neither its folder nor the desktop's dialogs about its files stay.
+    connect(m_core, &CoreClient::accountChanged, this, [this] {
+        m_portal->cancel();
+        close();
+    });
+    // Every pass may have changed the folder or what is uploaded; a failed listing is tried again.
     connect(m_core, &CoreClient::statusChanged, this, [this] {
         const QVariantMap s = m_core->status();
         const QString pass = s.value(QStringLiteral("State")).toString() + QLatin1Char(' ') + s.value(QStringLiteral("LastSync")).toString();
-        if (pass != std::exchange(m_pass, pass) && !m_workspace.isEmpty())
+        if ((pass != std::exchange(m_pass, pass) || !m_error.isEmpty()) && !m_workspace.isEmpty())
             reload();
     });
 }
@@ -53,7 +58,8 @@ void FileBrowser::reload()
                      m_error = error;
                      const QVariantList entries = result[QStringLiteral("Entries")].toArray().toVariantList();
                      const bool readOnly = result[QStringLiteral("ReadOnly")].toBool();
-                     if (error.isEmpty() && (entries != m_entries || readOnly != m_readOnly)) {
+                     // An error leaves no list: the workspace may no longer be this account's.
+                     if (entries != m_entries || readOnly != m_readOnly) {
                          m_entries = entries;
                          m_readOnly = readOnly;
                          emit entriesChanged();

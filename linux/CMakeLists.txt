@@ -61,7 +61,7 @@ foreach(packaged com.kysecurity.drive.desktop com.kysecurity.drive.metainfo.xml 
 endforeach()
 
 # These have no QML or KF6 dependency, so the tests link them alone.
-add_library(coreclient STATIC src/CoreClient.cpp src/Appearance.cpp src/Autostart.cpp src/FileBrowser.cpp src/Portal.cpp)
+add_library(coreclient STATIC src/CoreClient.cpp src/Appearance.cpp src/Autostart.cpp src/FileBrowser.cpp src/Notifier.cpp src/Portal.cpp)
 target_include_directories(coreclient PUBLIC src ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(coreclient PUBLIC Qt6::Core Qt6::DBus Qt6::Gui Qt6::Network)
 target_compile_definitions(coreclient PRIVATE KYDRIVE_VERSION="${PROJECT_VERSION}")
@@ -93,9 +93,9 @@ if(BUILD_TESTING)
   add_executable(tst_appearance tests/tst_appearance.cpp)
   target_link_libraries(tst_appearance PRIVATE coreclient Qt6::Test)
   add_test(NAME appearance COMMAND tst_appearance)
-  # These talk to a fake portal on a private session bus.
+  # These talk to a fake portal or notification server on a private session bus.
   find_program(DBUS_RUN_SESSION dbus-run-session)
-  foreach(name autostart portal)
+  foreach(name autostart notifier portal)
     add_executable(tst_${name} tests/tst_${name}.cpp)
     target_link_libraries(tst_${name} PRIVATE coreclient Qt6::Test)
     if(DBUS_RUN_SESSION)

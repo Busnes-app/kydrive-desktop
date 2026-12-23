@@ -20,6 +20,8 @@ public:
     virtual void openFile(const QString& path, bool ask, bool writable, std::function<void(const QString& error)> done);
     // Lets the user choose files; none when cancelled.
     virtual void chooseFiles(const QString& title, std::function<void(const QStringList& paths, const QString& error)> done);
+    // Closes the desktop's open dialogs; their done is not called.
+    virtual void cancel();
 };
 
 // One portal request, from the call to its Response; it deletes itself after done.
@@ -31,6 +33,7 @@ public:
     // call itself failed.
     using Done = std::function<void(uint response, const QVariantMap& results, const QString& error)>;
     PortalRequest(const QString& interface, const QVariantList& arguments, QVariantMap options, Done done, QObject* parent);
+    void cancel();
 
 private slots:
     void response(uint response, const QVariantMap& results);
@@ -38,4 +41,5 @@ private slots:
 private:
     void finish(uint response, const QVariantMap& results, const QString& error);
     Done m_done;
+    QString m_path;
 };

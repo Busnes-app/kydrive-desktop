@@ -27,10 +27,16 @@ public:
     uint response = 0;
     QStringList uris;
     bool refuse = false;
+    bool hold = false; // the dialog stays open
+    QStringList paths, closed;
 
     QString introspect(const QString&) const override { return {}; }
     bool handleMessage(const QDBusMessage& m, const QDBusConnection& bus) override
     {
+        if (m.member() == QLatin1String("Close")) {
+            closed << m.path();
+            return bus.send(m.createReply());
+        }
         if (m.member() != QLatin1String("OpenFile"))
             return false;
         if (refuse)
@@ -47,6 +53,9 @@ public:
         requests << r;
         const QString path = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
                                  .arg(m.service().mid(1).replace(QLatin1Char('.'), QLatin1Char('_')), r.options.value(QStringLiteral("handle_token")).toString());
+        paths << path;
+        if (hold)
+            return bus.send(m.createReply(QVariant::fromValue(QDBusObjectPath(path))));
         // The answer first: a fast portal may be quicker than its own reply.
         QDBusMessage s = QDBusMessage::createSignal(path, QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"));
         s << response << QVariantMap{{QStringLiteral("uris"), uris}};
@@ -75,13 +84,16 @@ private slots:
         // Only on the private bus ctest starts: never take the name on a desktop's own.
         if (!bus.isConnected() || !bus.registerService(QStringLiteral("org.freedesktop.portal.Desktop")))
             QSKIP("needs a session bus without a portal (dbus-run-session)");
-        QVERIFY(bus.registerVirtualObject(QStringLiteral("/org/freedesktop/portal/desktop"), &m_fake));
+        QVERIFY(bus.registerVirtualObject(QStringLiteral("/org/freedesktop/portal/desktop"), &m_fake, QDBusConnection::SubPath));
     }
     void init()
     {
         m_fake.requests.clear();
         m_fake.response = 0;
         m_fake.refuse = false;
+        m_fake.hold = false;
+        m_fake.paths.clear();
+        m_fake.closed.clear();
         m_fake.uris.clear();
     }
 
@@ -126,6 +138,22 @@ private slots:
         QVERIFY(!open(dir.filePath(QStringLiteral("link")), false, true).isEmpty());
         QVERIFY(!open(dir.filePath(QStringLiteral("gone")), false, true).isEmpty());
         QVERIFY(m_fake.requests.isEmpty());
+    }
+
+    // Cancelling takes the desktop's dialog down, and a late answer reaches nobody.
+    void cancels()
+    {
+        m_fake.hold = true;
+        bool answered = false;
+        m_portal.chooseFiles(QStringLiteral("Add files"), [&](const QStringList&, const QString&) { answered = true; });
+        QTRY_COMPARE(m_fake.paths.size(), 1);
+        m_portal.cancel();
+        QTRY_COMPARE(m_fake.closed, m_fake.paths);
+        QDBusMessage s = QDBusMessage::createSignal(m_fake.paths.first(), QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"));
+        s << 0u << QVariantMap{{QStringLiteral("uris"), QStringList{QStringLiteral("file:///run/user/1/doc/a")}}};
+        QVERIFY(QDBusConnection::sessionBus().send(s));
+        QTest::qWait(100);
+        QVERIFY(!answered);
     }
 
     void choosesFiles()

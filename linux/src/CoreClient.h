@@ -17,7 +17,7 @@ class CoreClient : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
-    Q_PROPERTY(QString accountID READ accountID NOTIFY accountIDChanged)
+    Q_PROPERTY(QString accountID READ accountID NOTIFY accountChanged)
     Q_PROPERTY(QVariantMap status READ status NOTIFY statusChanged)
     Q_PROPERTY(QVariantList workspaces READ workspaces NOTIFY workspacesChanged)
     Q_PROPERTY(QVariantList conflicts READ conflicts NOTIFY conflictsChanged)
@@ -75,7 +75,7 @@ public:
 
 signals:
     void accountsChanged();
-    void accountIDChanged();
+    void accountChanged(); // another account is selected, or another person's has its place
     void statusChanged();
     void workspacesChanged();
     void conflictsChanged();
@@ -111,6 +111,8 @@ private:
     bool m_linking = false;
     QVariantList m_accounts;
     QString m_accountID;
+    QString m_owner; // whose account m_accountID is; the first one's ID outlives it
+    int m_selection = 0; // counts selections, so a late answer for an earlier one is dropped
     QVariantMap m_status;
     QVariantList m_workspaces;
     QVariantList m_conflicts;

@@ -29,7 +29,12 @@ public:
     QString addError;
     QJsonObject files; // Core.Files answers, by path
     QHash<QString, QString> errors; // by method
-    bool answerFiles = true; // false leaves a folder loading
+    bool answerFiles = true; // false leaves a folder loading until answerLate()
+    void answerLate()
+    {
+        for (const auto& [socket, reply] : std::exchange(m_late, {}))
+            socket->write(reply);
+    }
     QString filePath; // Core.FilePath's answer
 
     // The parameters of the last call of a method.
@@ -66,9 +71,11 @@ private:
         else if (method == QStringLiteral("Core.Activity"))
             result = QJsonArray{QJsonObject{{QStringLiteral("ID"), activityId}, {QStringLiteral("Level"), QStringLiteral("warn")}, {QStringLiteral("Message"), activityMessage}}};
         else if (method == QStringLiteral("Core.Files")) {
-            if (!answerFiles)
-                return;
             result = files[req[QStringLiteral("params")].toArray().first().toObject()[QStringLiteral("Path")].toString()];
+            if (!answerFiles) {
+                m_late.append({s, QJsonDocument(QJsonObject{{QStringLiteral("id"), req[QStringLiteral("id")]}, {QStringLiteral("result"), result}, {QStringLiteral("error"), QJsonValue::Null}}).toJson(QJsonDocument::Compact) + '\n'});
+                return;
+            }
         } else if (method == QStringLiteral("Core.FilePath"))
             result = filePath;
         else if (method == QStringLiteral("Core.Link")) {
@@ -83,4 +90,5 @@ private:
     }
     QLocalServer m_server;
     QJsonObject m_held;
+    QList<std::pair<QLocalSocket*, QByteArray>> m_late;
 };

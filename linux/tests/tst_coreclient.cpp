@@ -124,6 +124,40 @@ private slots:
         QVERIFY(client.conflicts().isEmpty());
     }
 
+    // The core may give the next account linked the ID of the one before it. Nothing of the
+    // first is kept, and its late answers are dropped.
+    void anotherOwnerUnderTheSameID()
+    {
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("sync.sock")));
+        const auto account = [](const QString& user) {
+            return QJsonArray{QJsonObject{{QStringLiteral("ID"), QStringLiteral("legacy")}, {QStringLiteral("User"), user}, {QStringLiteral("Server"), QStringLiteral("https://drive.example.com")}}};
+        };
+        core.accounts = account(QStringLiteral("alice"));
+        CoreClient client(dir.filePath(QStringLiteral("sync.sock")), QString());
+        QSignalSpy changed(&client, &CoreClient::accountChanged);
+        QTRY_COMPARE(client.accountID(), QStringLiteral("legacy"));
+        client.refresh();
+        QTRY_VERIFY(!client.conflicts().isEmpty());
+        const auto before = changed.count();
+        client.refresh();
+        QTest::qWait(100);
+        QCOMPARE(changed.count(), before); // the same account is no change
+
+        core.answerFiles = false;
+        bool answered = false;
+        client.call(QStringLiteral("Files"), {{QStringLiteral("Path"), QString()}}, [&](const QJsonValue&, const QString&) { answered = true; });
+        QTRY_VERIFY(core.methods.contains(QStringLiteral("Core.Files")));
+        core.accounts = account(QStringLiteral("bob"));
+        core.conflicts = {};
+        client.refresh();
+        QTRY_COMPARE(changed.count(), before + 1);
+        QVERIFY(client.conflicts().isEmpty());
+        core.answerLate();
+        QTest::qWait(100);
+        QVERIFY(!answered);
+    }
+
     void requestsKeepTheirAccount()
     {
         QTemporaryDir dir;

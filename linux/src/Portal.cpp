@@ -24,8 +24,8 @@ PortalRequest::PortalRequest(const QString& interface, const QVariantList& argum
     QDBusConnection bus = QDBusConnection::sessionBus();
     const QString token = QStringLiteral("kydrive%1").arg(QRandomGenerator::global()->generate());
     // Subscribe before asking: the answer can arrive before the call returns.
-    bus.connect(kService,
-                QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(bus.baseService().mid(1).replace(QLatin1Char('.'), QLatin1Char('_')), token),
+    m_path = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(bus.baseService().mid(1).replace(QLatin1Char('.'), QLatin1Char('_')), token);
+    bus.connect(kService, m_path,
                 QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"), this, SLOT(response(uint, QVariantMap)));
     options.insert(QStringLiteral("handle_token"), token);
     QDBusMessage msg = QDBusMessage::createMethodCall(kService, kPath, QStringLiteral("org.freedesktop.portal.") + interface, QStringLiteral("OpenFile"));
@@ -48,6 +48,19 @@ void PortalRequest::finish(uint response, const QVariantMap& results, const QStr
         done(response, results, error);
         deleteLater();
     }
+}
+
+void PortalRequest::cancel()
+{
+    m_done = nullptr;
+    QDBusConnection::sessionBus().send(QDBusMessage::createMethodCall(kService, m_path, QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Close")));
+    deleteLater();
+}
+
+void Portal::cancel()
+{
+    for (PortalRequest* request : findChildren<PortalRequest*>(Qt::FindDirectChildrenOnly))
+        request->cancel();
 }
 
 void Portal::openFile(const QString& path, bool ask, bool writable, std::function<void(const QString&)> done)

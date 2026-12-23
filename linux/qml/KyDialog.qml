@@ -14,6 +14,10 @@ Kirigami.Dialog {
     padding: theme.compact ? 16 : Kirigami.Units.gridUnit * 1.5
     preferredWidth: Math.min(Kirigami.Units.gridUnit * 22, (parent ? parent.width : 400) - 24)
     maximumWidth: preferredWidth // long text wraps instead of widening it
+    // Centred by the height the content asks for, as newer Kirigami does. Kirigami 6.24 uses
+    // the height the popup got, which itself depends on where it is: in a low window the two
+    // chased each other while the dialog opened.
+    y: parent ? Math.round((parent.height - implicitHeight) / 2) + Kirigami.Units.gridUnit * 2 * (1 - opacity) : 0
     // A popup takes neither the window's painted Theme nor its palette.
     palette.window: theme.panel
     palette.windowText: theme.inkStrong
@@ -68,8 +72,9 @@ Kirigami.Dialog {
     footer: Controls.Control {
         leftPadding: dialog.padding
         rightPadding: dialog.padding
-        topPadding: 8
-        bottomPadding: dialog.padding
+        // Without buttons it takes no room; the content has its own padding.
+        topPadding: buttonRow.implicitHeight > 0 ? 8 : 0
+        bottomPadding: buttonRow.implicitHeight > 0 ? dialog.padding : 0
         contentItem: Item {
             implicitHeight: buttonRow.implicitHeight
             RowLayout {

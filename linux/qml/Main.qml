@@ -32,9 +32,20 @@ Kirigami.ApplicationWindow {
 
     Connections {
         target: Core
-        function onLinkingChanged() { if (!Core.linking && Core.error === "") { root.addingAccount = false; root.selfHosted = false } }
-        // The files in view belong to the account that was selected.
-        function onAccountIDChanged() { root.closeFiles() }
+        function onLinkingChanged() { if (!Core.linking && Core.error === "") { root.addingAccount = false; root.clearForm() } }
+        // Nothing of the account that was selected stays: its files, a question about it (its
+        // answer would go to the next account), or what was typed to link it.
+        function onAccountChanged() {
+            root.closeFiles()
+            unlinkDialog.close()
+            if (!root.addingAccount)
+                root.clearForm()
+        }
+    }
+    function clearForm() {
+        selfHosted = false
+        server.clear()
+        deviceName.clear()
     }
     // The file browser covers the page while it is open; closing it shows the page as it was.
     function showFiles(workspace) {
@@ -44,6 +55,7 @@ Kirigami.ApplicationWindow {
     }
     function closeFiles() {
         filesPage.active = false
+        filesPage.workspaceName = ""
         Files.close()
     }
     pageStack.visible: !filesPage.active
@@ -298,7 +310,7 @@ Kirigami.ApplicationWindow {
                     theme: root.ky
                     kind: "warning"
                     visible: modelData.HeldDeletes > 0
-                    text: i18n("%1 items were deleted from %2 on this %3.", modelData.HeldDeletes, modelData.Name, deviceWord)
+                    text: i18np("1 item was deleted from %2 on this %3.", "%1 items were deleted from %2 on this %3.", modelData.HeldDeletes || 0, modelData.Name, deviceWord)
                     KyButton {
                         theme: root.ky
                         kind: "danger"

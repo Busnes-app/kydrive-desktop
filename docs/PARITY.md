@@ -22,7 +22,7 @@ works offline. "Needs a server call" means the sync core has no such call today.
 | Move | Done | Within one workspace; not on Android |
 | New folder | Missing | Make it in `~/KyDrive` or the web app; it syncs |
 | Files and folders shared directly with you | Missing | Needs a server call; only workspaces sync |
-| Encrypted workspaces | Missing | Listed, with a notice that this app cannot read them |
+| Encrypted workspaces | Missing | Listed, with a notice that this app cannot read them. The hosted Krotri service stores only encrypted files, so none of its workspaces sync yet |
 | Conflict copies and kept edits | Done | Not on Android |
 | Appearance | Done | Six themes, light, dark or system |
 | App lock with PIN or fingerprint | Missing | The device's own lock protects the files |

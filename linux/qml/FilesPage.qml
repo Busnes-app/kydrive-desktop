@@ -338,6 +338,7 @@ Kirigami.ScrollablePage {
         title: page.chosen ? page.chosen.Name : ""
         component Choice: ActionRow {
             theme: page.ky
+            implicitHeight: 44 // five fit a phone on its side without scrolling
             leftPadding: 0
             rightPadding: 0
             signal picked()

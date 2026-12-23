@@ -64,6 +64,8 @@ public:
         done(error);
     }
     void chooseFiles(const QString&, std::function<void(const QStringList&, const QString&)> done) override { done(chosen, {}); }
+    int cancelled = 0;
+    void cancel() override { ++cancelled; }
 };
 
 // Loads the real Main.qml against a fake core and fails on any QML warning. With
@@ -77,6 +79,9 @@ private:
     Appearance m_appearance{&m_settings};
     Autostart m_autostart{m_settingsDir.filePath(QStringLiteral("autostart/com.kysecurity.drive.desktop")), QStringLiteral("kydrive-desktop"), false};
     QStringList m_warnings;
+    // KI18n reports a call with a missing or surplus argument, which shows a broken sentence.
+    inline static QStringList s_i18n;
+    inline static QtMessageHandler s_next = nullptr;
     QSize m_size; // the window's, when a test sets one
     QString m_device = QStringLiteral("computer");
     FakePortal m_portal;
@@ -142,6 +147,11 @@ private:
 private slots:
     void initTestCase()
     {
+        s_next = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& context, const QString& message) {
+            if (QByteArrayView(context.category).startsWith("kf.i18n") || message.startsWith(QLatin1String("kf.i18n")))
+                s_i18n << message;
+            s_next(type, context, message);
+        });
         KLocalizedString::setApplicationDomain("kydrive-desktop");
 #ifdef HAVE_BREEZE_ICONS
         BreezeIcons::initIcons();
@@ -149,6 +159,8 @@ private slots:
     }
     void cleanup()
     {
+        const QStringList i18n = std::exchange(s_i18n, {});
+        QVERIFY2(i18n.isEmpty(), qPrintable(i18n.join(QLatin1Char('\n'))));
         m_size = QSize();
         m_device = QStringLiteral("computer");
         m_portal.opened.clear();
@@ -688,6 +700,8 @@ private slots:
         if (compact)
             checkFits(window, shot + QStringLiteral(" menu"));
         save(window, shot + QStringLiteral("-menu"));
+        // Nothing hints at a scroll, so the last action must be in view.
+        QVERIFY(!clipped(control(window, QStringLiteral("Delete…"))));
         QVERIFY(click(control(window, QStringLiteral("Share with another app…"))));
         QTRY_COMPARE(m_portal.opened.value(1), QStringLiteral("/sync/Budget 2027.xlsx 1 0")); // the app list, read only
         QVERIFY(click(control(window, menu)));
@@ -749,10 +763,10 @@ private slots:
         QVERIFY(click(control(window, QStringLiteral("Close"))));
         QTRY_COMPARE(names(window).value(2), QStringLiteral("Annual report with a really rather long name, final version 3.pdf"));
         core.status[QStringLiteral("State")] = QStringLiteral("error");
-        core.errors[QStringLiteral("Core.Files")] = QStringLiteral("it is no longer on this device");
         client.refresh();
         QTRY_VERIFY(shows(window, QStringLiteral("is not syncing right now")));
         save(window, shot + QStringLiteral("-offline"));
+        core.errors[QStringLiteral("Core.Files")] = QStringLiteral("it is no longer on this device");
         QVERIFY(click(row(window, QStringLiteral("Archive"))));
         QTRY_VERIFY(control(window, QStringLiteral("Try again")));
         save(window, shot + QStringLiteral("-error"));
@@ -793,6 +807,94 @@ private slots:
         client.selectAccount(QStringLiteral("two"));
         QTRY_VERIFY(!row(window, QStringLiteral("mine.txt")));
         QTRY_VERIFY(control(window, QStringLiteral("Add account")));
+        QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
+    }
+
+    // Alice's account goes and Bob's is selected, whatever she had open and however late the
+    // core answers her: nothing of hers is left in the window, and his files open afresh.
+    void nothingOfTheLastAccountStays_data()
+    {
+        QTest::addColumn<QString>("open");
+        QTest::addColumn<QString>("bobsID");
+        for (const char* open : {"menu", "rename", "delete", "move", "search", "loading", "unlink", "draft"})
+            QTest::addRow("%s", open) << QString::fromLatin1(open) << QStringLiteral("two");
+        // The first account's ID is reused by the next one linked in its place.
+        for (const char* open : {"rename", "unlink"})
+            QTest::addRow("%s, same ID", open) << QString::fromLatin1(open) << QStringLiteral("one");
+    }
+    void nothingOfTheLastAccountStays()
+    {
+        QFETCH(QString, open);
+        QFETCH(QString, bobsID);
+        m_size = QSize(360, 720);
+        m_device = QStringLiteral("phone");
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("s")));
+        // Both use the same workspace, so only the account tells their answers apart.
+        const auto become = [&core](const QString& id, const QString& name) {
+            core.accounts = {QJsonObject{{QStringLiteral("ID"), id}, {QStringLiteral("User"), name}, {QStringLiteral("Server"), QStringLiteral("https://drive.example.com")}}};
+            core.status = {{QStringLiteral("Linked"), true}, {QStringLiteral("State"), QStringLiteral("idle")}, {QStringLiteral("Server"), QStringLiteral("https://drive.example.com")},
+                           {QStringLiteral("Error"), name + QStringLiteral(" is over quota")},
+                           {QStringLiteral("Workspaces"), QJsonArray{QJsonObject{{QStringLiteral("ID"), QStringLiteral("w1")}, {QStringLiteral("Name"), name + QStringLiteral(" docs")}}}}};
+            core.workspaces = {QJsonObject{{QStringLiteral("ID"), QStringLiteral("w1")}, {QStringLiteral("Name"), name + QStringLiteral(" docs")}, {QStringLiteral("Chosen"), true}}};
+            core.conflicts = {QJsonObject{{QStringLiteral("Kind"), QStringLiteral("conflict")}, {QStringLiteral("Path"), name + QStringLiteral(" (conflict).txt")}, {QStringLiteral("Detail"), QString()}}};
+            core.files = {{QString(), folder({entry(name + QStringLiteral(".txt"), QStringLiteral("synced"), 5), entry(QStringLiteral("Both"), QStringLiteral("synced"))})}};
+        };
+        become(QStringLiteral("one"), QStringLiteral("alice"));
+        CoreClient client(dir.filePath(QStringLiteral("s")), QString());
+        QQmlApplicationEngine engine;
+        QVERIFY(render(engine, client, QStringLiteral("account-alice")));
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        QTRY_VERIFY(control(window, QStringLiteral("alice docs")));
+        const int cancelled = m_portal.cancelled;
+
+        if (open == QLatin1String("unlink")) {
+            QVERIFY(click(control(window, QStringLiteral("Unlink…"))));
+            QVERIFY(shows(window, QStringLiteral("Unlink this phone?")));
+        } else if (open == QLatin1String("draft")) {
+            QVERIFY(click(control(window, QStringLiteral("Add account"))));
+#if KY_KROTRI
+            QVERIFY(click(control(window, QStringLiteral("Use a self-hosted server"))));
+#endif
+            for (QQuickItem* item : visibleItems(window))
+                if (item->inherits("QQuickTextField"))
+                    item->setProperty("text", QStringLiteral("alice.example.com"));
+            QVERIFY(click(control(window, QStringLiteral("Cancel adding account"))));
+        } else {
+            QVERIFY(click(control(window, QStringLiteral("alice docs"))));
+            QTRY_VERIFY(row(window, QStringLiteral("alice.txt")));
+            if (open == QLatin1String("search")) {
+                for (QQuickItem* item : visibleItems(window))
+                    if (item->inherits("QQuickTextField"))
+                        item->setProperty("text", QStringLiteral("alice"));
+            } else if (open != QLatin1String("loading")) {
+                QVERIFY(click(control(window, QStringLiteral("Actions for alice.txt"))));
+                if (open != QLatin1String("menu"))
+                    QVERIFY(click(control(window, open == QLatin1String("rename") ? QStringLiteral("Rename…") : open == QLatin1String("move") ? QStringLiteral("Move…") : QStringLiteral("Delete…"))));
+            }
+            // A listing is still on its way when she goes.
+            core.answerFiles = false;
+            QVERIFY(QMetaObject::invokeMethod(engine.rootContext()->contextProperty(QStringLiteral("Files")).value<QObject*>(), "reload"));
+            QTRY_COMPARE(core.methods.last(), QStringLiteral("Core.Files"));
+        }
+        QVERIFY(!mentions(window, QStringLiteral("alice")).isEmpty());
+
+        become(bobsID, QStringLiteral("bob"));
+        client.refresh();
+        QTRY_VERIFY(control(window, QStringLiteral("bob docs")));
+        core.answerLate();
+        core.answerFiles = true;
+        QTest::qWait(400);
+        QCOMPARE(mentions(window, QStringLiteral("alice")), QStringList());
+        QVERIFY(!shows(window, QStringLiteral("Unlink this phone?"))); // it would now unlink Bob
+        QVERIFY(m_portal.cancelled > cancelled); // the desktop's own dialogs go too
+
+        QVERIFY(click(control(window, QStringLiteral("bob docs"))));
+        QTRY_COMPARE(names(window), (QStringList{QStringLiteral("Both"), QStringLiteral("bob.txt")}));
+        QVERIFY(!control(window, QStringLiteral("Move here")));
+        QCOMPARE(mentions(window, QStringLiteral("alice")), QStringList());
+        for (const char* changed : {"Core.MoveFile", "Core.DeleteFile", "Core.RemoveAccount"})
+            QVERIFY(!core.methods.contains(QLatin1String(changed)));
         QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
     }
 
@@ -837,6 +939,41 @@ private:
             all << item;
         }
         return all;
+    }
+
+    // Every text held anywhere in the window that contains name: hidden items, closed dialogs
+    // and fields count too.
+    static QStringList mentions(QQuickWindow* window, const QString& name)
+    {
+        QStringList out;
+        QSet<QObject*> seen;
+        QList<QObject*> todo{window};
+        while (!todo.isEmpty()) {
+            QObject* o = todo.takeLast();
+            if (!o || seen.contains(o))
+                continue;
+            seen << o;
+            todo << o->children();
+            if (const auto* item = qobject_cast<QQuickItem*>(o))
+                for (QQuickItem* child : item->childItems())
+                    todo << child;
+            if (const auto* w = qobject_cast<QQuickWindow*>(o))
+                todo << w->contentItem();
+            for (const char* p : {"text", "title", "placeholderText", "workspaceName"})
+                if (const QString text = o->property(p).toString(); text.contains(name))
+                    out << QStringLiteral("%1.%2: %3").arg(QLatin1String(o->metaObject()->className()), QLatin1String(p), text);
+        }
+        return out;
+    }
+
+    // Whether part of item lies outside an ancestor that clips it, as below a scroll view's fold.
+    static bool clipped(const QQuickItem* item)
+    {
+        const QRectF box = item->mapRectToScene(item->boundingRect());
+        for (const QQuickItem* up = item->parentItem(); up; up = up->parentItem())
+            if (up->clip() && !up->mapRectToScene(up->boundingRect()).adjusted(-1, -1, 1, 1).contains(box))
+                return true;
+        return false;
     }
 
     static bool isControl(const QQuickItem* item) { return item->inherits("QQuickAbstractButton") || item->inherits("QQuickTextField"); }

@@ -24,7 +24,7 @@ Under **Files**, choose a workspace to see its folders and files on this device.
 
 New folders and the trash are not in this app; make a folder in `~/KyDrive` or the web app.
 
-Encrypted workspaces are listed but cannot be chosen: this app cannot read or sync them yet. Use Krotri Drive in your browser for them.
+Encrypted workspaces are listed but cannot be chosen: this app cannot read or sync them yet. The hosted Krotri service stores only encrypted files, so this is true of every workspace there; a self-hosted server can have both kinds. Use Krotri Drive in your browser for them.
 
 ## On a Linux phone
 
