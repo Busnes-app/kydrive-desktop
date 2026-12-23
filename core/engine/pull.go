@@ -939,8 +939,9 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	if errors.As(err, &ae) && ae.Revoked() || api.OrgNotActive(err) {
 		return err // about the account, not this file: the pass ends, and a later one downloads it
 	}
-	// Only KyDrive's own answer (a JSON error) means gone; the feed says so next.
-	if ae != nil && (ae.Status == 403 || ae.Status == 404) && ae.Code != "" {
+	// Only KyDrive's own refusal, which it gives for a trashed file too, means gone; the feed says
+	// so next. After any other answer the file stays due.
+	if ae != nil && ae.WorkspaceDenied() {
 		return e.DB.DropRetry(w.ID, f.ID)
 	}
 	if ctx.Err() != nil {

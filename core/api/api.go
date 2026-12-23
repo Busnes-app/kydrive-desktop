@@ -105,8 +105,9 @@ func (e *Error) CursorExpired() bool { return e.Status == 410 && e.Code == curso
 // access here.
 const workspaceDenied = "Document access denied"
 
-// WorkspaceDenied reports KyDrive's own refusal of a workspace. The server never answers its
-// feed or snapshot 404, and a gateway may send JSON errors too, so nothing else is one.
+// WorkspaceDenied reports KyDrive's own refusal of a workspace, or of a download: of a file that
+// is trashed, removed or out of reach. The server never answers its feed, a snapshot or a
+// download 404, and a gateway may send JSON errors too, so nothing else is one.
 func (e *Error) WorkspaceDenied() bool { return e.Status == 403 && e.Code == workspaceDenied }
 
 // Revoked reports that this device was revoked; Wipe then says whether to remove its files.
