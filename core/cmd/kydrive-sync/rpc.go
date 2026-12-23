@@ -46,9 +46,12 @@ type Status struct {
 
 type WorkspaceStatus struct {
 	ID, Name, Dir string
-	HeldDeletes   int  // local deletes waiting for ConfirmDeletes
-	AccessCheck   bool // access is being checked: nothing syncs, every file is kept
-	Unuploaded    int  // while AccessCheck: files added or edited here that have not uploaded
+	HeldDeletes   int    // local deletes waiting for ConfirmDeletes
+	HeldQuestion  string // names exactly those; ConfirmDeletes sends it back
+	HeldReplaced  bool   // they are missing from, or changed in, folders that were replaced
+	HeldMissing   bool   // the workspace folder itself is missing, as when its disk is not connected
+	AccessCheck   bool   // access is being checked: nothing syncs, every file is kept
+	Unuploaded    int    // while AccessCheck: files added or edited here that have not uploaded
 }
 
 func (c *Core) Status(_ struct{}, out *Status) error {
@@ -60,7 +63,11 @@ func (c *Core) Status(_ struct{}, out *Status) error {
 	ws, err := d.db.Workspaces()
 	for _, w := range ws {
 		checking, unuploaded := d.db.AccessCheck(w.ID)
-		out.Workspaces = append(out.Workspaces, WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded})
+		s := WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded}
+		if w.Deletes > 0 {
+			s.HeldQuestion, s.HeldReplaced, s.HeldMissing = w.Asked.ID, w.Asked.Folders != "", w.Asked.Root == engine.AskedGone
+		}
+		out.Workspaces = append(out.Workspaces, s)
 	}
 	return err
 }
@@ -558,14 +565,16 @@ func (c *Core) Activity(in struct{ After int64 }, out *[]engine.Activity) error 
 	return err
 }
 
-// ConfirmDeletes answers the large-delete guard for a workspace.
+// ConfirmDeletes answers the large-delete guard for a workspace. Allow needs the Question the
+// user was shown (WorkspaceStatus.HeldQuestion).
 func (c *Core) ConfirmDeletes(in struct {
 	Workspace string
+	Question  string
 	Allow     bool
 }, _ *struct{}) error {
 	d := c.d
 	unlock := d.lockWork()
-	err := d.engine().ConfirmDeletes(in.Workspace, in.Allow)
+	err := d.engine().ConfirmDeletes(in.Workspace, in.Question, in.Allow)
 	unlock()
 	d.trigger(true)
 	return err

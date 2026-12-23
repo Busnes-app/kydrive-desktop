@@ -53,7 +53,7 @@ func TestRefusedDeletesStillRestore(t *testing.T) {
 	v := setup(t, files)
 	os.RemoveAll(v.path("old"))
 	v.sync()
-	if err := v.e.ConfirmDeletes(v.ws, false); err != nil {
+	if err := v.answer(false); err != nil {
 		t.Fatal(err)
 	}
 	v.sync()

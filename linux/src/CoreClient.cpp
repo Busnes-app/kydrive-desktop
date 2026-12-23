@@ -297,9 +297,10 @@ void CoreClient::pause(bool paused)
     call(QStringLiteral("Pause"), {{QStringLiteral("Paused"), paused}}, reportErrors());
 }
 
-void CoreClient::confirmDeletes(const QString& workspace, bool allow)
+// question is the one that was shown (HeldQuestion): the core refuses to delete for an older one.
+void CoreClient::confirmDeletes(const QString& workspace, const QString& question, bool allow)
 {
-    call(QStringLiteral("ConfirmDeletes"), {{QStringLiteral("Workspace"), workspace}, {QStringLiteral("Allow"), allow}}, reportErrors());
+    call(QStringLiteral("ConfirmDeletes"), {{QStringLiteral("Workspace"), workspace}, {QStringLiteral("Question"), question}, {QStringLiteral("Allow"), allow}}, reportErrors());
 }
 
 void CoreClient::openFolder()

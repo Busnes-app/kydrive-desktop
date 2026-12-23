@@ -96,6 +96,32 @@ public class CoreClientTests
     }
 
     [Fact]
+    public async Task AnswerNamesTheQuestionShown()
+    {
+        using var core = new FakeCore();
+        core.Status = JsonNode.Parse("""{"Linked":true,"State":"idle","Workspaces":[{"ID":"w1","Name":"Docs","Dir":"Docs","HeldDeletes":3,"HeldQuestion":"q1"}]}""")!;
+        var client = new CoreClient(core.Path);
+        var w = Assert.Single((await client.Status()).Workspaces!);
+        await client.ConfirmDeletes(w.ID, w.HeldQuestion, true);
+        var sent = core.Requests.Single(r => (string?)r["method"] == "Core.ConfirmDeletes")["params"]![0]!;
+        Assert.Equal("q1", (string?)sent["Question"]);
+        Assert.True((bool)sent["Allow"]!);
+    }
+
+    [Fact]
+    public async Task HeldFilesOfAReplacedFolderSaySo()
+    {
+        using var core = new FakeCore();
+        core.Status = JsonNode.Parse("""{"Linked":true,"State":"idle","Workspaces":[{"ID":"w1","Name":"Docs","Dir":"Docs","HeldDeletes":3,"HeldQuestion":"q1","HeldReplaced":true}]}""")!;
+        var w = Assert.Single((await new CoreClient(core.Path).Status()).Workspaces!);
+        Assert.Equal("3 items of Docs are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it.", w.HeldText());
+        Assert.Equal("3 items were deleted from Docs on this computer.", (w with { HeldReplaced = false }).HeldText());
+        core.Status = JsonNode.Parse("""{"Linked":true,"State":"idle","Workspaces":[{"ID":"w1","Name":"Docs","Dir":"Docs","HeldDeletes":3,"HeldQuestion":"q1","HeldMissing":true}]}""")!;
+        w = Assert.Single((await new CoreClient(core.Path).Status()).Workspaces!);
+        Assert.Equal("The folder of Docs is missing on this computer, with 3 items. If it is on a disk that is not connected, connect it.", w.HeldText());
+    }
+
+    [Fact]
     public async Task PausedWorkspaceSaysSo()
     {
         using var core = new FakeCore();

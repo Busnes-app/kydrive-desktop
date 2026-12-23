@@ -104,6 +104,21 @@ private slots:
         QCOMPARE(ids, QStringList({QStringLiteral("one"),QStringLiteral("two")}));
     }
 
+    void answerNamesTheQuestionShown()
+    {
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("sync.sock")));
+        CoreClient client(dir.filePath(QStringLiteral("sync.sock")), QString());
+        client.confirmDeletes(QStringLiteral("w1"), QStringLiteral("q1"), true);
+        QTRY_COMPARE(core.methods.count(QStringLiteral("Core.ConfirmDeletes")), 1);
+        for (const auto& req : core.requests)
+            if (req.value(QStringLiteral("method")).toString() == QStringLiteral("Core.ConfirmDeletes")) {
+                const QJsonObject sent = req.value(QStringLiteral("params")).toArray().first().toObject();
+                QCOMPARE(sent.value(QStringLiteral("Question")).toString(), QStringLiteral("q1"));
+                QVERIFY(sent.value(QStringLiteral("Allow")).toBool());
+            }
+    }
+
     void refreshFillsStatusAndConflicts()
     {
         QTemporaryDir dir;

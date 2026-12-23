@@ -327,7 +327,7 @@ private slots:
         FakeCore core(socket);
         core.status = {{QStringLiteral("Linked"), true}, {QStringLiteral("State"), QStringLiteral("idle")}, {QStringLiteral("Error"), img + QStringLiteral("error")},
                        {QStringLiteral("Workspaces"), QJsonArray{QJsonObject{{QStringLiteral("ID"), QStringLiteral("w1")}, {QStringLiteral("Name"), img + QStringLiteral("Docs")}, {QStringLiteral("HeldDeletes"), 26},
-                                                                         {QStringLiteral("AccessCheck"), true}, {QStringLiteral("Unuploaded"), 2}}}}};
+                                                                         {QStringLiteral("HeldReplaced"), true}, {QStringLiteral("AccessCheck"), true}, {QStringLiteral("Unuploaded"), 2}}}}};
         core.workspaces = {QJsonObject{{QStringLiteral("ID"), QStringLiteral("w1")}, {QStringLiteral("Name"), img + QStringLiteral("Docs")}, {QStringLiteral("Chosen"), true}}};
         core.conflicts = {QJsonObject{{QStringLiteral("Kind"), QStringLiteral("conflict")}, {QStringLiteral("Path"), img + QStringLiteral("<b>x</b>.txt")}, {QStringLiteral("Detail"), QStringLiteral("both kept")}}};
         CoreClient client(socket, QString());
@@ -358,7 +358,7 @@ private slots:
             }
         }
         const QString all = shown.join(QLatin1Char('\n'));
-        for (const QString& literal : {img + QStringLiteral("<b>x</b>.txt"), img + QStringLiteral("Docs"), img + QStringLiteral("error")})
+        for (const QString& literal : {img + QStringLiteral("<b>x</b>.txt"), img + QStringLiteral("Docs"), img + QStringLiteral("error"), QStringLiteral("are missing or changed"), QStringLiteral("Use what is here")})
             QVERIFY2(all.contains(literal), qPrintable(QStringLiteral("not shown literally: ") + literal + QStringLiteral("\n--\n") + all));
         QVERIFY2(nam.requests.isEmpty(), qPrintable(nam.requests.join(QLatin1Char(' '))));
     }
