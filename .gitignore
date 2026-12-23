@@ -40,7 +40,6 @@ DerivedData/
 # Local scratch, artifacts, and agent worktrees
 .claude/worktrees/
 .artifacts/
-core
 *.bak
 *.bak-*
 *.orig
