@@ -236,3 +236,28 @@ func TestReaderCanOnlyLook(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The server takes no plain change to an encrypted workspace, so none is made here first.
+func TestEncryptedWorkspaceIsNotChanged(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, map[string]string{"a.txt": "a"})
+	f.mu.Lock()
+	f.vault = "v1"
+	f.mu.Unlock()
+	v.sync()
+	src := filepath.Join(t.TempDir(), "new.txt")
+	if err := os.WriteFile(src, []byte("n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	add := v.e.Add(context.Background(), v.ws, "", src)
+	for name, err := range map[string]error{
+		"add":    add,
+		"move":   v.e.Move(v.ws, "a.txt", "b.txt"),
+		"delete": v.e.Delete(context.Background(), v.ws, "a.txt"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "encrypted") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	v.wantList("", "a.txt synced")
+}

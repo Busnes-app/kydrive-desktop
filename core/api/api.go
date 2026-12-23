@@ -267,6 +267,19 @@ func (c *Client) Workspaces(ctx context.Context) ([]Workspace, error) {
 	return out, c.call(ctx, "GET", "/api/drive/workspaces", nil, &out)
 }
 
+// EncryptedOnly reports that the server stores only end-to-end encrypted files, as the hosted
+// service does: it refuses every upload and download this client can make.
+func (c *Client) EncryptedOnly(ctx context.Context) (bool, error) {
+	var out struct {
+		EncryptedOnly bool `json:"e2e_only"`
+	}
+	err := c.call(ctx, "GET", "/api/settings", nil, &out)
+	if Status(err) == 404 {
+		return false, nil
+	}
+	return out.EncryptedOnly, err
+}
+
 // Changes reads the workspace's change feed after seq; a 410 means re-snapshot.
 func (c *Client) Changes(ctx context.Context, workspace string, after int64) (Changes, error) {
 	var out Changes

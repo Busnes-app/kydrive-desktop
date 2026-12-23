@@ -259,7 +259,13 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		}
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
 		if i >= 0 {
-			if err := e.DB.setReader(w.ID, list[i].Role == "reader"); err != nil {
+			why := ""
+			if list[i].Vault != "" {
+				why = sealed
+			} else if list[i].Role == "reader" {
+				why = "1"
+			}
+			if err := e.DB.setReader(w.ID, why); err != nil {
 				return err
 			}
 		}

@@ -535,7 +535,12 @@ type Choice struct {
 
 func (c *Core) Workspaces(_ struct{}, out *[]Choice) error {
 	d := c.d
-	list, err := d.engine().API.Workspaces(c.ctx)
+	server := d.engine().API
+	list, err := server.Workspaces(c.ctx)
+	if err != nil {
+		return err
+	}
+	sealed, err := server.EncryptedOnly(c.ctx)
 	if err != nil {
 		return err
 	}
@@ -543,7 +548,7 @@ func (c *Core) Workspaces(_ struct{}, out *[]Choice) error {
 	*out = []Choice{}
 	for _, s := range list {
 		chosen := slices.ContainsFunc(ws, func(w engine.Workspace) bool { return w.ID == s.ID })
-		*out = append(*out, Choice{ID: s.ID, Name: s.Name, Kind: s.Kind, Role: s.Role, Chosen: chosen, Encrypted: s.Vault != ""})
+		*out = append(*out, Choice{ID: s.ID, Name: s.Name, Kind: s.Kind, Role: s.Role, Chosen: chosen, Encrypted: sealed || s.Vault != ""})
 	}
 	return err
 }

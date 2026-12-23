@@ -218,15 +218,18 @@ func (d *DB) PutItem(i Item) error {
 	return err
 }
 
-// readerKey marks, in config, a workspace this account may only read, as last listed.
+// readerKey says, in config, why this app may not change a workspace, as last listed: this
+// account only reads it ("1"), or it is encrypted and takes no plain file (sealed).
 func readerKey(workspace string) string { return "reader:" + workspace }
 
-func (d *DB) setReader(workspace string, reader bool) error {
-	if reader == (d.Get(readerKey(workspace)) != "") {
+const sealed = "encrypted"
+
+func (d *DB) setReader(workspace, why string) error {
+	if why == d.Get(readerKey(workspace)) {
 		return nil
 	}
-	if reader {
-		return d.Set(readerKey(workspace), "1")
+	if why != "" {
+		return d.Set(readerKey(workspace), why)
 	}
 	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, readerKey(workspace))
 	return err

@@ -226,6 +226,26 @@ func TestPauseAndWorkspaces(t *testing.T) {
 	}
 }
 
+// A server that takes only encrypted files offers no workspace this app can sync.
+func TestEncryptedOnlyServerOffersNoPlainWorkspace(t *testing.T) {
+	srv := server(t)
+	plain := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/settings" {
+			io.WriteString(w, `{"e2e_only":true}`)
+			return
+		}
+		plain.ServeHTTP(w, r)
+	})
+	_, ctl := start(t, srv)
+	var out struct{}
+	ctl("Link", map[string]string{"Server": srv.URL}, &out)
+	var ws []Choice
+	if err := ctl("Workspaces", struct{}{}, &ws); err != nil || len(ws) != 1 || !ws[0].Encrypted {
+		t.Fatalf("workspaces %+v, %v", ws, err)
+	}
+}
+
 func TestSecondDaemonRefused(t *testing.T) {
 	d, _ := start(t, server(t))
 	other, err := newDaemon(d.dir, d.root, d.sock)

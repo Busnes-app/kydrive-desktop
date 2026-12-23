@@ -56,8 +56,14 @@ func (e *Engine) bound(id string) (Workspace, error) {
 // writable is bound for a change, refused where the server would refuse it.
 func (e *Engine) writable(id string) (Workspace, error) {
 	w, err := e.bound(id)
-	if err == nil && e.DB.Get(readerKey(id)) != "" {
-		err = errors.New("you can only read this workspace")
+	if err == nil {
+		switch e.DB.Get(readerKey(id)) {
+		case "":
+		case sealed:
+			err = errors.New("this workspace is encrypted, and this app cannot change encrypted files yet")
+		default:
+			err = errors.New("you can only read this workspace")
+		}
 	}
 	return w, err
 }

@@ -32,8 +32,9 @@ type fake struct {
 	n        int
 	revoked  bool
 	wipe     bool
-	corrupt  bool // serve bytes that do not match the digest
-	reader   bool // every workspace is listed with the reader role
+	corrupt  bool   // serve bytes that do not match the digest
+	reader   bool   // every workspace is listed with the reader role
+	vault    string // every workspace is listed as bound to this vault
 }
 
 type fitem struct {
@@ -151,7 +152,7 @@ func (f *fake) workspaces(w http.ResponseWriter, r *http.Request) {
 			if f.reader {
 				role = "reader"
 			}
-			out = append(out, map[string]any{"id": id, "name": name, "kind": "shared", "role": role, "head": f.head(id)})
+			out = append(out, map[string]any{"id": id, "name": name, "kind": "shared", "role": role, "vault": f.vault, "head": f.head(id)})
 		}
 	}
 	reply(w, 200, out)
