@@ -449,6 +449,16 @@ func TestFolderThatCannotGo(t *testing.T) {
 			}
 		}
 	})
+	t.Run("mount point, evict", func(t *testing.T) {
+		v := setup(t, map[string]string{"foo": "foo"})
+		dropFolder = func(dir *os.Root, name string) error {
+			return &os.PathError{Op: "remove", Path: name, Err: syscall.EBUSY}
+		}
+		t.Cleanup(func() { dropFolder = removeFolder })
+		if err := v.e.evict(v.binding(), "", deleteFacts{Cause: causeLost}); err != nil || v.exists("foo") || !v.exists("") {
+			t.Fatalf("evict: %v, on disk %v", err, tree(t, v.root))
+		}
+	})
 	t.Run("busy inside", func(t *testing.T) {
 		v := setup(t, map[string]string{"Sub/bar": "bar"})
 		dropFolder = func(dir *os.Root, name string) error {
