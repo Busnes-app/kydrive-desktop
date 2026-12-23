@@ -177,6 +177,11 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 				switch {
 				case r.Method == "PUT":
 					w.WriteHeader(204)
+				case r.Method == "DELETE":
+					if r.URL.Path != "/api/drive/upload-sessions/s1" {
+						t.Errorf("deleted %s", r.URL.Path)
+					}
+					http.Error(w, "gone wrong", 500) // changes nothing: the answer stays 503
 				case strings.HasSuffix(r.URL.Path, "/upload-sessions"):
 					io.WriteString(w, `{"id":"s1"}`)
 				default:
@@ -192,7 +197,11 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 			if Status(err) != c.status || (err == nil) != (f.ID == "f1") {
 				t.Errorf("%+v, %v, want status %d", f, err, c.status)
 			}
-			if want := append([]string{"POST", "PUT"}, slices.Repeat([]string{"POST"}, c.posts)...); !slices.Equal(seen, want) {
+			want := append([]string{"POST", "PUT"}, slices.Repeat([]string{"POST"}, c.posts)...)
+			if c.posts == completeTries {
+				want = append(want, "DELETE")
+			}
+			if !slices.Equal(seen, want) {
 				t.Errorf("sent %v, want %v", seen, want)
 			}
 		})

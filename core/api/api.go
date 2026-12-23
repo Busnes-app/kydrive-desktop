@@ -346,7 +346,7 @@ func (c *Client) Upload(ctx context.Context, workspace string, u Upload, r io.Re
 		}
 		off = s.Received
 	}
-	return c.complete(ctx, path+"/complete")
+	return c.complete(ctx, path)
 }
 
 // completeTries bounds complete, which holds up the pass while it waits; second is for tests.
@@ -356,12 +356,18 @@ var second = time.Second
 
 // complete saves a fully sent upload. A 503 with Retry-After is KyDrive saying that it saved
 // nothing and still holds the bytes, so only this step is sent again, after the wait it names.
-func (c *Client) complete(ctx context.Context, path string) (File, error) {
+// After the last such answer it cancels session, which the next upload would not use. After any
+// other failure it leaves session alone: the file may be saved, or still being saved.
+func (c *Client) complete(ctx context.Context, session string) (File, error) {
 	for try := 1; ; try++ {
 		var f File
-		err := c.call(ctx, "POST", path, nil, &f)
+		err := c.call(ctx, "POST", session+"/complete", nil, &f)
 		var e *Error
-		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.RetryAfter <= 0 || try == completeTries {
+		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.RetryAfter <= 0 {
+			return f, err
+		}
+		if try == completeTries {
+			c.call(ctx, "DELETE", session, nil, nil) // if this fails, the session expires on the server
 			return f, err
 		}
 		select {
