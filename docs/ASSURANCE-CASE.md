@@ -60,7 +60,9 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
    Krotri Drive for Linux is a separate app with its own ID, folders, socket and keyring service.
    Each app's sandbox sees its own folders, and a lock file in the sync folder keeps a second app out
    of it (`TestTwoAppsNeverSyncOneFolder`). Without a certain lock nothing is synced
-   (`TestNoSyncWithoutTheFolderLock`). The keyring is no boundary between them: both may talk to
+   (`TestNoSyncWithoutTheFolderLock`), and no file action, choice or removal touches a folder
+   another app holds (`TestNothingTouchesAnotherAppsFolder`). The lock ends with the core, also
+   when it is killed (`TestAKilledCoreLeavesNoLock`). The keyring is no boundary between them: both may talk to
    the Secret Service.
 6. **Release workflow → user**: SHA-256 checksums and build provenance attestations
    ([VERIFYING-RELEASES.md](VERIFYING-RELEASES.md)).
