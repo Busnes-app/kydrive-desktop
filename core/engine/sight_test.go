@@ -1379,6 +1379,42 @@ func TestConfirmedFolderWithAnItemSettlingDuringThePush(t *testing.T) {
 	}
 }
 
+// What someone else changed in a folder after its deletion was confirmed is brought here, and
+// the folder stays on the server; the rest of the answer holds.
+func TestChangeInAFolderAfterItsDeletionWasConfirmed(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(v *env)
+		want   map[string]string
+	}{
+		"edited": {func(v *env) { v.r.Put(v.t, v.ws, "a/1.txt", []byte("newer")) }, map[string]string{"a/1.txt": "newer"}},
+		"added":  {func(v *env) { v.r.Put(v.t, v.ws, "a/new.txt", []byte("new")) }, map[string]string{"a/new.txt": "new"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setup(t, fewFiles)
+			os.RemoveAll(v.path(""))
+			v.sync()
+			if err := v.answer(true); err != nil {
+				t.Fatal(err)
+			}
+			c.change(v)
+			for range 3 {
+				v.sync()
+				for rel, data := range c.want {
+					if got := v.remote(rel); got != data {
+						t.Fatalf("%s on the server is %q", rel, got)
+					}
+					if got := v.read(rel); got != data {
+						t.Fatalf("%s here is %q", rel, got)
+					}
+				}
+			}
+			if _, ok := v.r.Read(t, v.ws, "b.txt"); ok {
+				t.Fatal("b.txt, confirmed and unchanged, is still on the server")
+			}
+		})
+	}
+}
+
 // The answer about a missing workspace folder is for the one the pass makes, not for another
 // that takes its place right then, such as the mount point of a disk.
 func TestAnotherFolderTakesThePlaceOfTheOneMade(t *testing.T) {
