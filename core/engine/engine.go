@@ -251,7 +251,7 @@ const madePrefix = ".kydrive-new-"
 // into place without replacing anything, so it is never that of another folder that took the
 // place meanwhile. It is "" where that cannot be told: a disk with no safe move, or no folder IDs.
 func (e *Engine) makeWorkspaceFolder(p string) (string, error) {
-	if err := os.MkdirAll(e.Root, 0o755); err != nil {
+	if err := e.makeSyncFolder(); err != nil {
 		return "", err
 	}
 	left, err := os.ReadDir(e.Root)
@@ -1074,14 +1074,12 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		e.warn("Kept %s on disk: %v", rel, err)
 		return e.DB.DropTree(w.ID, rel)
 	}
-	root, dir, err := e.openFolder(w)
-	defer func() { closeAll(root, dir) }()
-	if rel == "" && root == nil {
-		if err := e.rootAway(w); err != nil {
-			return err
-		}
-		root, dir, err = e.openFolder(w) // it may be back
+	open := e.openFolder
+	if rel == "" {
+		open = e.openLeaving
 	}
+	root, dir, err := open(w)
+	defer func() { closeAll(root, dir) }()
 	// Without its folder nothing is there to remove; a link in its place goes itself.
 	linked := errors.Is(err, errLinked) || errors.Is(err, errNoFolder)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && (rel != "" || root == nil || !linked) {
@@ -1306,7 +1304,7 @@ func (e *Engine) unbind(w Workspace) error {
 
 // leave evicts a workspace that is going because of cause, and forgets it. What an unchoose
 // could not remove stays on disk, no longer synced, rather than everything already removed
-// coming back with a snapshot; but while the sync folder is away (rootAway), something was saved
+// coming back with a snapshot; but while the sync folder is away (openLeaving), something was saved
 // meanwhile (errLate) or an aside is unrecovered the binding stays, marked
 // leaving with its cause, and each pass tries again. Such a retry has no facts but the cause,
 // so after lost access it deletes no synced copy: what is left goes to Unsynced/.
@@ -1319,7 +1317,10 @@ func (e *Engine) leave(w Workspace, cause deleteCause) error {
 		return err // still marked: nothing of it stays behind
 	}
 	if err != nil { // its disk may have gone meanwhile too
-		away := e.rootAway(w)
+		root, dir, away := e.openLeaving(w)
+		if closeAll(root, dir); !errors.Is(away, errNoRoot) {
+			away = nil
+		}
 		if away == nil && errors.Is(err, errLate) {
 			away = err
 		}

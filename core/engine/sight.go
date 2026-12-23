@@ -588,11 +588,28 @@ func (s *sight) refuse(entries []entry) (bool, error) {
 }
 
 // record keeps which folders hold the synced items where that is not known yet: after an
-// upgrade, or on a disk that did not say. A folder counts once every item in it is seen there.
+// upgrade, or on a disk that did not say. A folder counts once every item in it is seen there. The
+// sync folder that the workspace folder is in goes with it (rootKey).
 func (s *sight) record() error {
 	if s.root == "" {
 		return nil
 	}
+	if err := s.recordFound(); err != nil || s.id != s.root {
+		return err
+	}
+	root, dir, err := s.e.openFolder(s.w)
+	defer func() { closeAll(root, dir) }()
+	if err != nil {
+		return nil // a later pass records it
+	}
+	at := s.e.rootAt(root)
+	if same, err := is(dir, s.id); err != nil || !same || at == "" || at == s.e.DB.Get(rootKey(s.w.ID)) {
+		return nil
+	}
+	return s.e.DB.Set(rootKey(s.w.ID), at)
+}
+
+func (s *sight) recordFound() error {
 	fresh := map[string]bool{} // "" is the workspace folder
 	if s.id == "" {
 		fresh[""] = true

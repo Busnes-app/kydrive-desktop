@@ -17,8 +17,12 @@ import (
 // ending are the ways a whole workspace goes without an order of the server's.
 var ending = map[string]func(t *testing.T, v *env) error{
 	"unchoose": func(_ *testing.T, v *env) error { return v.e.Choose(context.Background(), nil) },
-	"lost access": func(_ *testing.T, v *env) error {
-		return v.e.lose(v.binding(), deleteFacts{Cause: causeLost, First: listAbsent, Second: listAbsent, Probe: probeRefused, Identity: identitySame, Counted: true})
+	"lost access": func(t *testing.T, v *env) error {
+		w, err := v.e.workspace(v.ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.e.lose(w, deleteFacts{Cause: causeLost, First: listAbsent, Second: listAbsent, Probe: probeRefused, Identity: identitySame, Counted: true})
 	},
 }
 
@@ -106,6 +110,208 @@ func TestEvictWaitsForTheSyncFolder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func idAt(p string) string { id, _ := IDAt(p); return id }
+
+// away takes the disk of the sync folder away, mounted at the sync folder or at the folder it is in,
+// and leaves the empty mount point; back connects it again.
+var away = map[string]func(t *testing.T, v *env) (back func()){
+	"the sync folder": func(t *testing.T, v *env) func() { return v.pull(true) },
+	"the folder it is in": func(t *testing.T, v *env) func() {
+		up := filepath.Dir(v.root)
+		rename(t, up, up+"-disk")
+		mkdir(t, up)
+		return func() {
+			if err := os.RemoveAll(up); err != nil {
+				t.Fatal(err)
+			}
+			rename(t, up+"-disk", up)
+		}
+	},
+}
+
+// inMount is setup with the sync folder in a folder of its own, which a disk can be mounted at.
+func inMount(t *testing.T, files map[string]string) *env {
+	v := setup(t, files)
+	up := filepath.Join(t.TempDir(), "mount")
+	mkdir(t, up)
+	rename(t, v.root, filepath.Join(up, "KyDrive"))
+	v.root = filepath.Join(up, "KyDrive")
+	v.e.Root = v.root
+	v.sync()
+	return v
+}
+
+// The disk goes and leaves its empty mount point, where the sync folder could be made again: the
+// workspace stays on record until the disk is back, across restarts, and nothing is made there.
+func TestEvictWaitsBehindAnEmptyMountPoint(t *testing.T) {
+	for how, end := range ending {
+		for at, pull := range away {
+			t.Run(how+", "+at, func(t *testing.T) {
+				v := inMount(t, fewFiles)
+				v.write("a/2.txt", "edited")
+				back := pull(t, v)
+				for range 2 {
+					if err := end(t, v); how != "unchoose" && !errors.Is(err, errNoRoot) || how == "unchoose" && err != nil {
+						t.Fatal(err)
+					}
+					if all, _ := v.e.DB.Bindings(); len(all) != 1 || missing(v.root) == (at == "the sync folder") || !missing(v.path("")) {
+						t.Fatalf("bindings %+v, made %v, %v", all, !missing(v.root), !missing(v.path("")))
+					}
+					reopen(t, v)
+				}
+				back()
+				var err error
+				if how == "unchoose" {
+					err = v.e.Sync(context.Background()) // it is marked leaving
+				} else {
+					err = end(t, v)
+				}
+				if all, _ := v.e.DB.Bindings(); err != nil || len(all) != 0 {
+					t.Fatalf("%v, bindings %+v", err, all)
+				}
+				if got := tree(t, v.root); !slices.Equal(got, []string{"Unsynced/Docs/a/2.txt"}) {
+					t.Fatalf("on disk: %v", got)
+				}
+			})
+		}
+	}
+}
+
+// Whoever deleted the workspace folder, the sync folder, or that and had a pass make it again, is
+// rid of the workspace at once: nothing is left to wait for.
+func TestEvictOfADeletedFolderDoesNotWait(t *testing.T) {
+	for how, end := range ending {
+		for what, del := range map[string]func(v *env) error{
+			"the workspace folder": func(v *env) error { return os.RemoveAll(v.path("")) },
+			"the sync folder":      func(v *env) error { return os.RemoveAll(v.root) },
+			"the sync folder, made again": func(v *env) error {
+				err := errors.Join(os.RemoveAll(v.root), v.e.makeSyncFolder())
+				if in, _, _ := strings.Cut(v.e.DB.Get(rootKey(v.ws)), " "); err == nil && in != idAt(v.root) {
+					err = errors.New("the new one is not recorded")
+				}
+				return err
+			},
+		} {
+			t.Run(how+", "+what, func(t *testing.T) {
+				v := setup(t, fewFiles)
+				if err := errors.Join(del(v), end(t, v)); err != nil {
+					t.Fatal(err)
+				}
+				if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.e.DB.Get(rootKey(v.ws)) != "" {
+					t.Fatalf("still bound: %+v, recorded in %q", all, v.e.DB.Get(rootKey(v.ws)))
+				}
+			})
+		}
+	}
+}
+
+// A disk that never comes back: a folder kydrive-gone where the sync folder was ends the wait for
+// every workspace, and an unlink that keeps files ends it too.
+func TestEvictFromADiskThatIsGone(t *testing.T) {
+	for how, end := range ending {
+		for at, pull := range away {
+			t.Run(how+", "+at, func(t *testing.T) {
+				v := inMount(t, fewFiles)
+				second := Workspace{ID: "second", Name: "Second", Dir: "Second"}
+				if err := errors.Join(v.e.DB.PutWorkspace(second), v.e.DB.Set(rootKey("second"), v.e.DB.Get(rootKey(v.ws))),
+					v.e.DB.PutItem(Item{ID: "f", Workspace: "second", Path: "f.txt", Kind: "file", State: "synced"})); err != nil {
+					t.Fatal(err)
+				}
+				pull(t, v)
+				if err := v.e.leave(second, causeUnchoose); !errors.Is(err, errNoRoot) || !strings.Contains(err.Error(), rootGone) {
+					t.Fatal(err)
+				}
+				gone := filepath.Join(v.root, rootGone)
+				if err := os.MkdirAll(gone, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(end(t, v), v.e.leave(second, causeUnchoose)); err != nil {
+					t.Fatal(err)
+				}
+				if all, _ := v.e.DB.Bindings(); len(all) != 0 || !missing(gone) {
+					t.Fatalf("still bound: %+v, the folder stayed %v", all, !missing(gone))
+				}
+			})
+		}
+		t.Run(how+", unlinked", func(t *testing.T) {
+			v := setup(t, fewFiles)
+			v.pull(true)
+			end(t, v)
+			if err := v.e.StartRelease(); err != nil {
+				t.Fatal(err)
+			}
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 {
+				t.Fatalf("still bound: %+v", all)
+			}
+		})
+	}
+}
+
+// Where the sync folder cannot be told from another, or none is recorded, as right after an update,
+// the workspace waits too; the next pass records it.
+func TestEvictWaitsWhereTheSyncFolderIsNotKnown(t *testing.T) {
+	real := folderID
+	defer func() { folderID = real }()
+	for how, end := range ending {
+		for name, change := range map[string]func(v *env){
+			"no creation time": func(v *env) {
+				folderID = func(id uint64, _ int64) string { return real(id, 0) }
+				v.sync()
+			},
+			"no record": func(v *env) { v.e.DB.Set(rootKey(v.ws), "") },
+		} {
+			t.Run(how+", "+name, func(t *testing.T) {
+				folderID = real
+				v := setup(t, fewFiles)
+				change(v)
+				synced := v.path("") + "-synced"
+				rename(t, v.path(""), synced)
+				if err := end(t, v); how != "unchoose" && !errors.Is(err, errNoRoot) || how == "unchoose" && err != nil {
+					t.Fatal(err)
+				}
+				if all, _ := v.e.DB.Bindings(); len(all) != 1 {
+					t.Fatalf("bindings %+v", all)
+				}
+				rename(t, synced, v.path(""))
+				if how == "unchoose" {
+					return
+				}
+				folderID = real
+				v.sync()
+				if want := idAt(v.root) + " " + idAt(filepath.Dir(v.root)); v.e.DB.Get(rootKey(v.ws)) != want {
+					t.Fatalf("recorded %q, want %q", v.e.DB.Get(rootKey(v.ws)), want)
+				}
+			})
+		}
+	}
+}
+
+// A sync folder that is made in an empty mount point is not taken for the one on the disk.
+func TestEvictWaitsWithASyncFolderMadeInTheMountPoint(t *testing.T) {
+	v := inMount(t, fewFiles)
+	was := v.e.DB.Get(rootKey(v.ws))
+	away["the folder it is in"](t, v)
+	if err := v.e.makeSyncFolder(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ending["lost access"](t, v); !errors.Is(err, errNoRoot) || v.e.DB.Get(rootKey(v.ws)) != was {
+		t.Fatalf("%v, recorded %q, was %q", err, v.e.DB.Get(rootKey(v.ws)), was)
+	}
+}
+
+// The sync folder is gone from a folder that cannot be told from another: the workspace waits, and no
+// new sync folder is made there.
+func TestEvictMakesNoFolderInAnUnknownPlace(t *testing.T) {
+	real := folderID
+	defer func() { folderID = real }()
+	folderID = func(id uint64, _ int64) string { return real(id, 0) }
+	v := setup(t, fewFiles)
+	rename(t, v.root, v.root+"-disk")
+	if err := ending["lost access"](t, v); !errors.Is(err, errNoRoot) || !missing(v.root) {
+		t.Fatalf("%v, made again %v", err, !missing(v.root))
 	}
 }
 

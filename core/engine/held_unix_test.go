@@ -286,6 +286,18 @@ func TestHeldAsideInAFolderMovedByHand(t *testing.T) {
 	}
 }
 
+// A copy of its folder does not take the record from an aside that is still in its place.
+func TestHeldAsideInACopiedFolder(t *testing.T) {
+	v, ar := heldAside(t)
+	copyTree(t, v.path("a"), v.path("z"))
+	if err := v.e.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), v.path("z/"+filepath.Base(ar))) {
+		t.Fatalf("error %v, want the copy named", err)
+	}
+	if v.asides()[ar] != "a/b.txt" {
+		t.Fatalf("records %v", v.asides())
+	}
+}
+
 // Two copies of one name are both named, without and with a file at the real path; settled one
 // by one, the list follows.
 func TestTwoHeldAsidesOfOneName(t *testing.T) {

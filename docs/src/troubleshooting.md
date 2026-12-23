@@ -13,6 +13,7 @@
   3. If there is already a file with the real name, usually a newer version from the server, compare the two. To keep both, give the `.kydrive-aside-…` file a new name. If you do not need it, delete it.
 
   Do this before you move or rename the folder yourself. If you already moved it, the app names the file in its new place and sends nothing for that workspace until you rename the file.
+- **The app says that the sync folder is not there, as when its disk is disconnected:** a workspace is to be removed from this computer, and its files are on that disk. Connect the disk; the next pass removes them. If the disk is not coming back, create a folder named `kydrive-gone` in the sync folder: the app then forgets the workspace and removes that folder.
 - **The app asks whether the disk of the sync folder is connected:** a file it had set aside was in that folder, and what is there now is not the same folder. Connect the disk; the next pass gives the file its name back. If the disk is not coming back, create a folder named `kydrive-gone` in the sync folder: the app then stops waiting for the file, lists it, and removes that folder.
 - **Files vanish after access changes:** check workspace grants and `~/KyDrive/Unsynced/` for edits that had not uploaded.
 - **Browser approval has no effect:** confirm that the intended core is running and linked to the same server origin.
