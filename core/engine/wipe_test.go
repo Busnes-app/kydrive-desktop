@@ -591,6 +591,24 @@ func TestWipeWaitsForAReplacedFolderInside(t *testing.T) {
 	}
 }
 
+// A disk pulled before the open folder is looked at (a closed handle here) is an error, and nothing
+// was gone through that could be removed.
+func TestSweepWithoutALook(t *testing.T) {
+	v := setup(t, fewFiles)
+	dir, err := os.OpenRoot(v.path(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir.Close()
+	r := &remover{e: v.e, w: v.binding(), waits: &WipeWaits{}}
+	if err := r.folder(dir, ""); err == nil {
+		t.Fatal("looked at a closed folder")
+	}
+	if err := r.sweep(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // While a folder inside waits, a file elsewhere that cannot go is not forgotten with it.
 func TestKeepFilesKeepsAFileThatCannotGo(t *testing.T) {
 	v := setup(t, fewFiles)

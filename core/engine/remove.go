@@ -282,6 +282,9 @@ func (r *remover) sweep(top *os.Root) error {
 	if testBeforeSweep != nil {
 		testBeforeSweep()
 	}
+	if len(r.been) == 0 {
+		return nil // not even the first could be looked at, which folder has said
+	}
 	var failed error
 	for _, b := range slices.Backward(r.been[1:]) {
 		if err := r.e.canceled(); err != nil {

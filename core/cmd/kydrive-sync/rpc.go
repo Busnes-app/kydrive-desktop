@@ -456,7 +456,9 @@ func (c *Core) KeepFiles(_ struct{}, _ *struct{}) error {
 	unlock := c.d.lockWork()
 	defer unlock()
 	err := c.d.engine().KeepFiles()
-	c.d.setFilesWait(nil)
+	if err == nil || c.d.db.Get("wipe") == "" { // else it still waits, and needs its way out
+		c.d.setFilesWait(nil)
+	}
 	c.d.trigger(true)
 	return err
 }

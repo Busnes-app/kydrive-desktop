@@ -105,6 +105,44 @@ func TestAWaitingWipeIsShownAndCanBeEnded(t *testing.T) {
 	}
 }
 
+// Keeping the files can fail. The removal then still waits, and is still shown with its way out.
+// Once the removal is over it is not, even if a copy left aside still has to get its name back.
+func TestAFailedKeepFilesIsStillShown(t *testing.T) {
+	for _, over := range []bool{false, true} {
+		t.Run(map[bool]string{false: "still waits", true: "over"}[over], func(t *testing.T) {
+			d, ctl := start(t, server(t))
+			boundAway(t, d)
+			err := d.db.Set("wipe", "confirmed")
+			if over {
+				err = errors.Join(err, d.db.PutAside("w1", ".kydrive-aside-1.txt", "a.txt", "another-root"))
+			} else { // Mine/a is another folder than the one synced, and a link is in the place of b.txt
+				mine := filepath.Join(d.root, "Mine")
+				err = errors.Join(err, os.MkdirAll(filepath.Join(mine, "a"), 0o700),
+					d.db.PutWorkspace(engine.Workspace{ID: "w2", Name: "Mine", Dir: "Mine", Cursor: 7}),
+					d.db.PutItem(engine.Item{ID: "a", Workspace: "w2", Kind: "folder", Name: "a", Path: "a", State: "synced", LocalInode: 1, LocalCtime: 1}),
+					d.db.PutItem(engine.Item{ID: "b", Workspace: "w2", Kind: "file", Name: "b.txt", Path: "b.txt", State: "synced"}))
+				if lerr := os.Symlink(d.root, filepath.Join(mine, "b.txt")); lerr != nil {
+					t.Skip(lerr)
+				}
+				synced(t, d, "w2", "Mine")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.pass(t.Context(), false)
+			if st := status(t, ctl); !st.FilesWait {
+				t.Fatalf("waiting: %+v", st)
+			}
+			if err := ctl("KeepFiles", struct{}{}, new(struct{})); err == nil || (d.db.Get("wipe") == "") != over {
+				t.Fatalf("%v, wipe %q", err, d.db.Get("wipe"))
+			}
+			if st := status(t, ctl); st.FilesWait == over {
+				t.Fatalf("after the answer: %+v", st)
+			}
+		})
+	}
+}
+
 // Removing the files with an unlink says at once that a folder is not there: nothing changes.
 func TestUnlinkDoesNotWaitForAFolder(t *testing.T) {
 	srv, _, _ := answering(t)

@@ -117,6 +117,10 @@ a compromised OS keyring, and loss of the disk. `Unsynced/` is not a backup (REA
 - **Synced files on a disconnected disk stay when access to their workspace ends.** The app then
   forgets the workspace; only an ordered removal waits for the disk
   ([#87](https://github.com/Busnes-app/kydrive-desktop/issues/87)).
+- **A change by somebody else that this computer has not downloaded yet goes to the trash with its
+  folder** when that folder is deleted here, and the app does not say so. The file, with the change,
+  can be restored from the trash
+  ([#88](https://github.com/Busnes-app/kydrive-desktop/issues/88)).
 - **Older-server compatibility is weaker.** Without a recorded immutable ID, Sign in again compares the saved username; a pre-0.7 link with neither identity remains refused. On a server missing the account route, a folder delete uses the existing feed check, which cannot close the last request window. Upgrade the server and let a valid linked client sync before relying on the new identity and atomic-delete protections.
 - **CodeQL scans the Swift, C# and C++ shells only after merge** (push to `main`, weekly), so a
   finding there can land before it is reported. There are no fuzz targets.
