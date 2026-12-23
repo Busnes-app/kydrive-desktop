@@ -332,8 +332,8 @@ sealed class MainWindow : Window
                 IsOpen = true,
                 IsClosable = false,
                 Message = $"{w.HeldDeletes} items were deleted from {w.Name} on this computer.",
-                Content = Row(Act("Delete from " + Brand.Name + " too", () => Run(c => c.ConfirmDeletes(w.ID, true))),
-                              Act("Restore them", () => Run(c => c.ConfirmDeletes(w.ID, false)))),
+                Content = Row(Act("Delete from " + Brand.Name + " too", () => Run(c => c.ConfirmDeletes(w.ID, w.HeldQuestion, true))),
+                              Act("Restore them", () => Run(c => c.ConfirmDeletes(w.ID, w.HeldQuestion, false)))),
             });
     }
 

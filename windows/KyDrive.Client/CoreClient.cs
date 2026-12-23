@@ -14,8 +14,9 @@ public sealed record DriveAccount(string ID, string Server, string User, string 
     public string Label => User + " — " + Server + (string.IsNullOrEmpty(OrgID) ? "" : " — " + OrgID);
 }
 
+// HeldQuestion names the held deletes; ConfirmDeletes sends it back.
 // AccessCheck: paused while access is checked, every file kept; Unuploaded: edits waiting.
-public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0)
+public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0, string? HeldQuestion = null)
 {
     // What a paused workspace shows, so it is never taken for a synced one.
     public string AccessCheckText() =>
@@ -109,7 +110,8 @@ public sealed class CoreClient(string socketPath, string accountID = "")
     public Task Unlink(bool removeFiles, CancellationToken ct = default) => Call<object>("RemoveAccount", new { RemoveFiles = removeFiles }, ct);
     public Task Choose(IEnumerable<string> ids, CancellationToken ct = default) => Call<object>("Choose", new { IDs = ids.ToArray() }, ct);
     public Task Pause(bool paused, CancellationToken ct = default) => Call<object>("Pause", new { Paused = paused }, ct);
-    public Task ConfirmDeletes(string workspace, bool allow, CancellationToken ct = default) => Call<object>("ConfirmDeletes", new { Workspace = workspace, Allow = allow }, ct);
+    // question is the one that was shown (HeldQuestion): the core refuses to delete for an older one.
+    public Task ConfirmDeletes(string workspace, string? question, bool allow, CancellationToken ct = default) => Call<object>("ConfirmDeletes", new { Workspace = workspace, Question = question ?? "", Allow = allow }, ct);
 
     // The process answering on the socket (SIO_AF_UNIX_GETPEERPID), or null where Windows
     // cannot tell.

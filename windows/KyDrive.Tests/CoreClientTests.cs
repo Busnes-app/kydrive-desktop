@@ -96,6 +96,19 @@ public class CoreClientTests
     }
 
     [Fact]
+    public async Task AnswerNamesTheQuestionShown()
+    {
+        using var core = new FakeCore();
+        core.Status = JsonNode.Parse("""{"Linked":true,"State":"idle","Workspaces":[{"ID":"w1","Name":"Docs","Dir":"Docs","HeldDeletes":3,"HeldQuestion":"q1"}]}""")!;
+        var client = new CoreClient(core.Path);
+        var w = Assert.Single((await client.Status()).Workspaces!);
+        await client.ConfirmDeletes(w.ID, w.HeldQuestion, true);
+        var sent = core.Requests.Single(r => (string?)r["method"] == "Core.ConfirmDeletes")["params"]![0]!;
+        Assert.Equal("q1", (string?)sent["Question"]);
+        Assert.True((bool)sent["Allow"]!);
+    }
+
+    [Fact]
     public async Task PausedWorkspaceSaysSo()
     {
         using var core = new FakeCore();

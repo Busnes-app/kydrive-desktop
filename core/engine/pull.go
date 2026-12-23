@@ -596,6 +596,39 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 	return true, e.DB.MoveTree(w.ID, from, to)
 }
 
+// makeFolder makes the folder rel and those above it that are not there. One that was synced
+// and is gone from a folder that is there was deleted here: the new one is recorded for it.
+func (e *Engine) makeFolder(w Workspace, rel string) error {
+	var absent []string
+	for d := rel; d != "."; d = path.Dir(d) {
+		if missing(filepath.Join(e.dir(w), filepath.FromSlash(d))) {
+			absent = append(absent, d)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(e.dir(w), filepath.FromSlash(rel)), 0o755); err != nil {
+		return err
+	}
+	for _, d := range absent {
+		it, err := e.DB.ItemAt(w.ID, d)
+		if err != nil {
+			return err
+		}
+		if it == nil || it.Kind != "folder" || it.State != "synced" {
+			continue
+		}
+		p := filepath.Join(e.dir(w), filepath.FromSlash(d))
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		it.LocalInode, it.LocalCtime = inode(p, fi), birth(p, fi)
+		if err := e.DB.PutItem(*it); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 	if err := e.canceled(); err != nil {
 		return err
@@ -659,6 +692,7 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 	if err != nil {
 		return e.skip(w, it, err.Error())
 	}
+	absent := missing(p)
 	err = os.MkdirAll(p, 0o755)
 	fi, lerr := os.Lstat(p)
 	if err != nil || lerr != nil || !fi.IsDir() {
@@ -672,7 +706,12 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 		}
 		return e.skip(w, it, "a local file or link has this name")
 	}
-	it.LocalInode = inode(p, fi)
+	it.LocalInode, it.LocalCtime = inode(p, fi), birth(p, fi)
+	if !absent && old != nil && old.State == "synced" && old.LocalInode != 0 {
+		// Which folder its files were last all found in stays known: another one in its place,
+		// as when its disk is away, is recorded only once it is seen whole (sight.record).
+		it.LocalInode, it.LocalCtime = old.LocalInode, old.LocalCtime
+	}
 	if old != nil && old.State == "skipped" {
 		// No longer blocked: what was skipped below it comes with a snapshot.
 		return cmpErr(e.keep(it), errSnapshot)
@@ -800,7 +839,7 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := e.makeFolder(w, path.Dir(rel)); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(p), ".kydrive-*.tmp")

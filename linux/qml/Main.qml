@@ -195,12 +195,12 @@ Kirigami.ApplicationWindow {
                         theme: root.ky
                         kind: "danger"
                         text: i18n("Delete from %1 too", brandName)
-                        onClicked: Core.confirmDeletes(modelData.ID, true)
+                        onClicked: Core.confirmDeletes(modelData.ID, modelData.HeldQuestion || "", true)
                     }
                     KyButton {
                         theme: root.ky
                         text: i18n("Restore them")
-                        onClicked: Core.confirmDeletes(modelData.ID, false)
+                        onClicked: Core.confirmDeletes(modelData.ID, modelData.HeldQuestion || "", false)
                     }
                 }
             }

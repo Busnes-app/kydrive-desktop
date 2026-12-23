@@ -98,7 +98,7 @@ func TestDeletedWorkspaceFolderWaitsDespiteRemoteChange(t *testing.T) {
 	if ws[0].Deletes != 3 {
 		t.Fatalf("held deletes %d, want 3", ws[0].Deletes)
 	}
-	if err := v.e.ConfirmDeletes(v.ws, false); err != nil {
+	if err := v.answer(false); err != nil {
 		t.Fatal(err)
 	}
 	v.sync()
@@ -166,12 +166,15 @@ func TestFailedDownloadWarnsOnce(t *testing.T) {
 // Confirmed deletes that came back before the pass do not leave the guard switched off.
 func TestConfirmedDeletesResetWhenNothingIsDeleted(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})
-	ws, _ := v.e.DB.Workspaces()
-	ws[0].Deletes, ws[0].AllowDeletes = 25, 25
-	v.e.DB.PutWorkspace(ws[0])
+	if err := v.e.DB.Ask(v.ws, "q", askedGone, []string{"x", "y"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.answer(true); err != nil {
+		t.Fatal(err)
+	}
 	v.sync()
-	ws, _ = v.e.DB.Workspaces()
-	if ws[0].Deletes != 0 || ws[0].AllowDeletes != 0 {
+	ws, _ := v.e.DB.Workspaces()
+	if ws[0].Deletes != 0 || ws[0].Asked != (Asked{}) {
 		t.Fatalf("guard left at %+v", ws[0])
 	}
 }
@@ -275,7 +278,7 @@ func TestConfirmedFolderDeleteKeepsUnseenRemoteFile(t *testing.T) {
 	os.RemoveAll(v.path(""))
 	v.sync() // held
 	v.r.Put(t, v.ws, "a/new.txt", []byte("new"))
-	if err := v.e.ConfirmDeletes(v.ws, true); err != nil {
+	if err := v.answer(true); err != nil {
 		t.Fatal(err)
 	}
 	v.sync()

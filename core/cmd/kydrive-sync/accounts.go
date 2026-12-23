@@ -377,6 +377,7 @@ func (c *AccountsCore) Pause(in struct {
 func (c *AccountsCore) ConfirmDeletes(in struct {
 	AccountID string
 	Workspace string
+	Question  string
 	Allow     bool
 }, out *struct{}) error {
 	core, err := c.m.resolve(in.AccountID)
@@ -385,8 +386,9 @@ func (c *AccountsCore) ConfirmDeletes(in struct {
 	}
 	return core.ConfirmDeletes(struct {
 		Workspace string
+		Question  string
 		Allow     bool
-	}{in.Workspace, in.Allow}, out)
+	}{in.Workspace, in.Question, in.Allow}, out)
 }
 
 func (c *AccountsCore) Unlink(in struct {

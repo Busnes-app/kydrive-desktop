@@ -202,7 +202,9 @@ func folderName(name string) string {
 }
 
 // ConfirmDeletes answers the large-delete guard. Refusing re-downloads what was deleted.
-func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
+// Allowing is an answer to question (Asked.ID), so it covers what the user was shown and
+// nothing that went missing since: to an older question it is refused.
+func (e *Engine) ConfirmDeletes(workspace, question string, allow bool) error {
 	ws, err := e.DB.Workspaces()
 	if err != nil {
 		return err
@@ -212,12 +214,17 @@ func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
 			return err
 		}
 		if w.ID == workspace {
-			if allow {
-				w.AllowDeletes = w.Deletes // no more than the user was told
-			} else {
-				w.Deletes, w.AllowDeletes, w.Cursor = 0, 0, -1
+			if !allow {
+				w.Deletes, w.Cursor = 0, -1
+				return errors.Join(e.DB.EndAsked(w.ID), e.DB.PutWorkspace(w))
 			}
-			return e.DB.PutWorkspace(w)
+			if w.Deletes == 0 {
+				return nil // nothing waits any more
+			}
+			if ok, err := e.DB.Allow(w.ID, question); ok || err != nil {
+				return err
+			}
+			return fmt.Errorf("the files missing from %s are not the ones you were asked about any more. Nothing was deleted from %s; look at the new question", w.Name, brand.Name)
 		}
 	}
 	return fmt.Errorf("workspace %s is not synced", workspace)
@@ -312,7 +319,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			failed = errors.Join(failed, fmt.Errorf("%s: %s is a link; %s does not sync through links. Move the folder back to sync it", w.Name, e.dir(w), brand.Name))
 			continue
 		}
-		if w.Cursor >= 0 && w.AllowDeletes == 0 && list[i].Role != "reader" && missing(e.dir(w)) {
+		if w.Cursor >= 0 && !(w.Asked.Allowed && w.Asked.Root == askedGone) && list[i].Role != "reader" && missing(e.dir(w)) {
 			// A pull would recreate the folder and the push then trash what is missing from it,
 			// so the guard is armed first. Confirmed deletes still pull first: the server may
 			// have new files in the folders about to be trashed.

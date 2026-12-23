@@ -45,10 +45,10 @@ public struct Status: Decodable, Equatable {
 
 public struct WorkspaceStatus: Decodable, Equatable, Identifiable {
     public var id = "", name = "", dir = ""
-    var heldDeletes = 0
+    var heldDeletes = 0, heldQuestion = "" // sent back with the answer
     var accessCheck = false, unuploaded = 0 // paused while access is checked; edits not uploaded
     enum CodingKeys: String, CodingKey {
-        case id = "ID", name = "Name", dir = "Dir", heldDeletes = "HeldDeletes", accessCheck = "AccessCheck", unuploaded = "Unuploaded"
+        case id = "ID", name = "Name", dir = "Dir", heldDeletes = "HeldDeletes", heldQuestion = "HeldQuestion", accessCheck = "AccessCheck", unuploaded = "Unuploaded"
     }
 }
 

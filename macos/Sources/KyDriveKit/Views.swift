@@ -378,9 +378,9 @@ struct HeldDeletesBanner: View {
     var fill = false
     var body: some View {
         Banner(danger: false, verbatim: "\(workspace.heldDeletes) items were deleted from \(workspace.name) on this computer.", fill: fill) {
-            Button("Delete from " + Brand.name + " too") { Task { await model.confirmDeletes(workspace: workspace.id, allow: true) } }
+            Button("Delete from " + Brand.name + " too") { Task { await model.confirmDeletes(workspace: workspace.id, question: workspace.heldQuestion, allow: true) } }
                 .buttonStyle(KyButtonStyle(kind: .danger))
-            Button("Restore them") { Task { await model.confirmDeletes(workspace: workspace.id, allow: false) } }
+            Button("Restore them") { Task { await model.confirmDeletes(workspace: workspace.id, question: workspace.heldQuestion, allow: false) } }
                 .buttonStyle(KyButtonStyle())
         }
     }

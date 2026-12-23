@@ -26,7 +26,7 @@ type Item struct {
 	LocalSize                         int64
 	LocalMtime                        int64 // UnixNano
 	LocalInode                        uint64
-	LocalCtime                        int64  // change time sampled before reading synced bytes
+	LocalCtime                        int64  // change time sampled before reading synced bytes; of a folder, when it was made (birth)
 	State                             string // synced, stale (local copy not ours) or skipped
 	// HeadBack: the server went back to an earlier state and has not shown this item since, so
 	// a file is not deleted or replaced, only moved to Unsynced/ (mayDelete). A record made
@@ -39,7 +39,15 @@ type Workspace struct {
 	ID, Name, Dir string
 	Cursor        int64 // change feed position; -1 means snapshot first
 	Deletes       int   // local deletes held back by the large-delete guard
-	AllowDeletes  int   // how many deletes the user confirmed; 0 is none
+	Asked         Asked // what the user is asked about them, or has confirmed
+}
+
+// Asked is the question of the large-delete guard: which items are missing, and from which
+// folder. A confirmation is for exactly those items (DB.AskedItems).
+type Asked struct {
+	ID      string // made from the items and the folder; "" is no question
+	Root    string // the workspace folder's ID (folderID), "" where it has none, or askedGone
+	Allowed bool   // confirmed; kept until all of it is deleted
 }
 
 type Issue struct {
@@ -63,6 +71,8 @@ CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, d
 CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('file','folder')), parent TEXT NOT NULL, name TEXT NOT NULL,
  revision INTEGER NOT NULL, digest TEXT NOT NULL, size INTEGER NOT NULL, mtime TEXT NOT NULL, path TEXT NOT NULL,
  local_size INTEGER NOT NULL, local_mtime INTEGER NOT NULL, local_inode INTEGER NOT NULL, local_ctime INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, head_back INTEGER NOT NULL DEFAULT 0, UNIQUE(workspace, path));
+CREATE TABLE IF NOT EXISTS questions(workspace TEXT PRIMARY KEY, question TEXT NOT NULL, root TEXT NOT NULL, allowed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS question_items(workspace TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(workspace,item)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS items_parent ON items(workspace, parent);
 CREATE TABLE IF NOT EXISTS issues(id INTEGER PRIMARY KEY, workspace TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS retries(id TEXT NOT NULL, workspace TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY(workspace,id));
@@ -184,7 +194,7 @@ func (d *DB) leavingCause(workspace string) deleteCause {
 var leavingCauses = map[deleteCause]string{causeUnchoose: "unchoose", causeLost: "lost"}
 
 func (d *DB) workspaces(where string) ([]Workspace, error) {
-	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,allow_deletes FROM workspaces ` + where + ` ORDER BY dir`)
+	rows, err := d.db.Query(`SELECT id,name,dir,cursor,deletes,COALESCE(question,''),COALESCE(root,''),COALESCE(allowed,0) FROM workspaces LEFT JOIN questions ON workspace=id ` + where + ` ORDER BY dir`)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +202,7 @@ func (d *DB) workspaces(where string) ([]Workspace, error) {
 	var out []Workspace
 	for rows.Next() {
 		var w Workspace
-		if err := rows.Scan(&w.ID, &w.Name, &w.Dir, &w.Cursor, &w.Deletes, &w.AllowDeletes); err != nil {
+		if err := rows.Scan(&w.ID, &w.Name, &w.Dir, &w.Cursor, &w.Deletes, &w.Asked.ID, &w.Asked.Root, &w.Asked.Allowed); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -200,11 +210,76 @@ func (d *DB) workspaces(where string) ([]Workspace, error) {
 	return out, rows.Err()
 }
 
+// PutWorkspace records w, all but its question (Ask, Allow, EndAsked).
 func (d *DB) PutWorkspace(w Workspace) error {
-	_, err := d.db.Exec(`INSERT INTO workspaces(id,name,dir,cursor,deletes,allow_deletes) VALUES(?,?,?,?,?,?)
- ON CONFLICT(id) DO UPDATE SET name=excluded.name, dir=excluded.dir, cursor=excluded.cursor, deletes=excluded.deletes, allow_deletes=excluded.allow_deletes`,
-		w.ID, w.Name, w.Dir, w.Cursor, w.Deletes, w.AllowDeletes)
+	_, err := d.db.Exec(`INSERT INTO workspaces(id,name,dir,cursor,deletes) VALUES(?,?,?,?,?)
+ ON CONFLICT(id) DO UPDATE SET name=excluded.name, dir=excluded.dir, cursor=excluded.cursor, deletes=excluded.deletes`,
+		w.ID, w.Name, w.Dir, w.Cursor, w.Deletes)
 	return err
+}
+
+// Ask records that the deletes of items, missing from the folder root, wait for the user's
+// answer to question id. A confirmation given before is over. allow_deletes is an older
+// release's confirmation, which was for any delete: it stays 0, so that one asks again.
+func (d *DB) Ask(workspace, id, root string, items []string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO questions(workspace,question,root,allowed) VALUES(?,?,?,0)`, workspace, id, root); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM question_items WHERE workspace=?`, workspace); err != nil {
+		return err
+	}
+	for _, it := range items {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO question_items(workspace,item) VALUES(?,?)`, workspace, it); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE workspaces SET deletes=?,allow_deletes=0 WHERE id=?`, len(items), workspace); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Allow confirms question id, and reports whether that is the one asked.
+func (d *DB) Allow(workspace, id string) (bool, error) {
+	res, err := d.db.Exec(`UPDATE questions SET allowed=1 WHERE workspace=? AND question=?`, workspace, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// EndAsked forgets workspace's question and any confirmation of it.
+func (d *DB) EndAsked(workspace string) error {
+	for _, q := range []string{`DELETE FROM questions WHERE workspace=?`, `DELETE FROM question_items WHERE workspace=?`, `UPDATE workspaces SET deletes=0,allow_deletes=0 WHERE id=?`} {
+		if _, err := d.db.Exec(q, workspace); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AskedItems are the IDs of the items in workspace's question.
+func (d *DB) AskedItems(workspace string) (map[string]bool, error) {
+	rows, err := d.db.Query(`SELECT item FROM question_items WHERE workspace=?`, workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // DropWorkspace forgets a workspace and every item in it, but no aside: only Engine.forget
@@ -214,6 +289,9 @@ func (d *DB) DropWorkspace(id string) error {
 		if _, err := d.db.Exec(q, id); err != nil {
 			return err
 		}
+	}
+	if err := d.EndAsked(id); err != nil {
+		return err
 	}
 	// Which folder it was synced in, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.

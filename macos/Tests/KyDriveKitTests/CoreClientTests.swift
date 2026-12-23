@@ -89,11 +89,12 @@ final class CoreClientTests: XCTestCase {
     func testActionsSendTheCoresParams() async {
         await model.choose(["a", "b"])
         await model.pause(true)
-        await model.confirmDeletes(workspace: "w", allow: true)
+        await model.confirmDeletes(workspace: "w", question: "q1", allow: true)
         await model.unlink(removeFiles: true)
         XCTAssertEqual(fake.params("Core.Choose").first?["IDs"] as? [String], ["a", "b"])
         XCTAssertEqual(fake.params("Core.Pause").first?["Paused"] as? Bool, true)
         XCTAssertEqual(fake.params("Core.ConfirmDeletes").first?["Workspace"] as? String, "w")
+        XCTAssertEqual(fake.params("Core.ConfirmDeletes").first?["Question"] as? String, "q1")
         XCTAssertEqual(fake.params("Core.ConfirmDeletes").first?["Allow"] as? Bool, true)
         XCTAssertEqual(fake.params("Core.RemoveAccount").first?["RemoveFiles"] as? Bool, true)
     }
