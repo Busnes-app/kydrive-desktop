@@ -3,9 +3,10 @@
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15938/badge)](https://www.bestpractices.dev/projects/15938)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Busnes-app/kydrive-desktop/badge)](https://scorecard.dev/viewer/?uri=github.com/Busnes-app/kydrive-desktop)
 
-Krotri Drive desktop sync client for Windows, macOS and Linux. A linked computer keeps the
+Desktop sync client for Windows, macOS and Linux, named Krotri Drive on Windows and macOS and
+KyDrive on Linux. A linked computer keeps the
 workspaces you choose in `~/KyDrive`, works offline, and syncs edits both ways with your
-Krotri Drive server.
+KyDrive server.
 
 - **Conflict handling.** A stale edit becomes a conflict copy beside the server's version.
   Losing access to a workspace, or a revoke that asks for a wipe, removes the synced copies
@@ -44,8 +45,9 @@ Download a package from [GitHub Releases](https://github.com/Busnes-app/kydrive-
 Service keyring; macOS uses Keychain and Windows uses Credential Manager.
 
 - **Linux (desktop and phone):** `flatpak install --user KyDrive-linux.flatpak`; the KDE runtime comes from Flathub.
-  The bundle does not update itself: install the next release's bundle the same way. Link with
-  your Krotri Account, or choose **Use a self-hosted server** and enter its address.
+  The bundle does not update itself: install the next release's bundle the same way. Link by
+  entering your server's address. A separate Krotri Drive app for Linux is in development and not
+  released.
 - **macOS 13+:** unzip `KyDrive-macos.zip`, move `KyDrive.app` to Applications and open it. A
   release that ships `KyDrive-macos-unsigned.zip` instead is not Developer ID signed: macOS
   blocks the first launch until you choose **Open Anyway** in System Settings → Privacy & Security.

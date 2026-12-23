@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 // version is this release; docs/RELEASING.md lists it with the shells' version fields.
@@ -46,6 +49,9 @@ func main() {
 		log.Fatal("could not initialize KyDrive; check state permissions and whether another core is running")
 	}
 	ln, err := d.listen()
+	if errors.Is(err, errRootUsed) {
+		log.Fatal(err)
+	}
 	if err != nil {
 		log.Fatal("could not initialize KyDrive; check state permissions and whether another core is running")
 	}
@@ -80,12 +86,12 @@ func paths() (dir, root, sock string, err error) {
 	if err != nil {
 		return
 	}
-	dir = filepath.Join(cfg, "kydrive")
+	dir = filepath.Join(cfg, brand.State)
 	sockDir := dir
 	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" && runtime.GOOS == "linux" {
-		sockDir = filepath.Join(rt, "kydrive")
+		sockDir = filepath.Join(rt, brand.State)
 	}
-	return dir, filepath.Join(home, "KyDrive"), filepath.Join(sockDir, "sync.sock"), nil
+	return dir, filepath.Join(home, brand.Folder), filepath.Join(sockDir, "sync.sock"), nil
 }
 
 // moveState moves state.db and its WAL files from old to dir, once. It never overwrites state

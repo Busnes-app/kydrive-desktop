@@ -1,0 +1,31 @@
+package brand
+
+import (
+	"encoding/json"
+	"os"
+	"runtime"
+	"testing"
+)
+
+// Installed copies keep their folder and keyring entries, and the Linux shell, which reads
+// apps.json, finds its own core and not the other app's.
+func TestEachAppKeepsItsOwnPlaces(t *testing.T) {
+	var apps map[string]struct{ ID, State, Folder string }
+	if b, err := os.ReadFile("../../linux/packaging/apps.json"); err != nil || json.Unmarshal(b, &apps) != nil {
+		t.Fatal(err)
+	}
+	ky, krotri := apps["ky"], apps["krotri"]
+	if ky.ID != "com.kysecurity.drive" || ky.State != "kydrive" || ky.Folder != "KyDrive" {
+		t.Errorf("KyDrive moved: %+v", ky)
+	}
+	if ky.ID == krotri.ID || ky.State == krotri.State || ky.Folder == krotri.Folder {
+		t.Errorf("the apps share something: %+v %+v", ky, krotri)
+	}
+	want, keyring := ky, "KyDrive"
+	if runtime.GOOS == "linux" && Name == "Krotri Drive" {
+		want, keyring = krotri, "Krotri Drive"
+	}
+	if State != want.State || Folder != want.Folder || Keyring != keyring {
+		t.Errorf("%s uses %q, %q and %q", Name, State, Folder, Keyring)
+	}
+}

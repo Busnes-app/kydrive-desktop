@@ -22,7 +22,7 @@ func TestPackagedCoreIsHTTPSOnly(t *testing.T) {
 	}
 	for file, build := range map[string]string{
 		"../../../linux/packaging/flatpak/com.kysecurity.drive.yml": "go build -tags=httpsonly ",
-		"../../../scripts/flatpak.sh":                               "go build -tags=ky,httpsonly ",
+		"../../../scripts/flatpak.sh":                               "go build -tags=krotri,httpsonly ",
 	} {
 		if text, err := os.ReadFile(file); err != nil || !strings.Contains(string(text), build) {
 			t.Errorf("%s does not build the core with this tag: %v", file, err)

@@ -53,17 +53,19 @@ systemctl --user enable --now kydrive-sync
 kydrive-desktop
 ```
 
-`-DKY_BRAND=krotri` (the default) builds Krotri Drive, which offers Krotri Account
-(`drive.krotri.app`) first and a self-hosted server second. `-DKY_BRAND=ky` builds KyDrive, which
-only asks for an address. Build the core to match with `go build -tags ky`, which changes only the
-name in its messages. The tag `httpsonly`, which the Flatpak uses, also leaves out plain http to a
-server on the same machine; without it that works, for development. Both use the
-same application ID, binaries, keyring service and folders, so install one or the other. To test
-the Krotri build against staging, start it with `KROTRI_DOMAIN=staging.krotri.app`; domains outside
-`krotri.app` are ignored.
+This builds KyDrive, which asks for the address of a server. `-DKY_BRAND=krotri`, with the core
+built by `go build -tags krotri`, builds Krotri Drive, which offers Krotri Account
+(`drive.krotri.app`) first. They are two apps with their own application ID, sync folder, state
+folder and keyring entries (`linux/packaging/apps.json`), so both Flatpaks can be installed. The
+binaries have the same names: install only one of the two into a prefix. Krotri Drive's ID is a
+placeholder; do not publish it. To test it against staging, start it with
+`KROTRI_DOMAIN=staging.krotri.app`; domains outside `krotri.app` are ignored.
 
-`KY_BRAND=krotri scripts/flatpak.sh KyDrive-linux.flatpak` builds the Flatpak bundle, or the Ky one
-with `KY_BRAND=ky`, for the architecture it runs on.
+The tag `httpsonly`, which the Flatpak uses, leaves out plain http to a server on the same machine;
+without it that works, for development.
+
+`scripts/flatpak.sh KyDrive-linux.flatpak` builds KyDrive's Flatpak bundle, for the architecture it
+runs on; `KY_BRAND=krotri scripts/flatpak.sh KrotriDrive.flatpak` builds Krotri Drive's.
 
 Needs CMake 3.21+, Ninja, a C++20 compiler, Qt 6.5+, Kirigami, KI18n, KDBusAddons and KStatusNotifierItem (KF6). The Flatpak
 manifest is `linux/packaging/flatpak/com.kysecurity.drive.yml`. Install the released bundle with

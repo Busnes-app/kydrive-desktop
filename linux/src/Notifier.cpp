@@ -1,4 +1,5 @@
 #include "Notifier.h"
+#include "Brand.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -23,7 +24,7 @@ static void close(uint id)
 
 void Notifier::show(const QString& title, const QString& body)
 {
-    const QVariantMap hints{{QStringLiteral("desktop-entry"), QStringLiteral("com.kysecurity.drive")}};
+    const QVariantMap hints{{QStringLiteral("desktop-entry"), QStringLiteral(KY_APP_ID)}};
     auto* watcher = new QDBusPendingCallWatcher(
         QDBusConnection::sessionBus().asyncCall(call(QStringLiteral("Notify"), {title, 0u, QStringLiteral("dialog-warning"), title, body, QStringList(), hints, -1})), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, cleared = m_cleared](QDBusPendingCallWatcher* w) {

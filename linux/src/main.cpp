@@ -40,16 +40,16 @@ int main(int argc, char* argv[])
 {
     // QApplication, not QGuiApplication: the tray's context menu is a QMenu.
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("drive"));
+    app.setApplicationName(QStringLiteral(KY_APP_NAME));
     app.setApplicationDisplayName(QStringLiteral(KY_BRAND_NAME));
-    app.setOrganizationDomain(QStringLiteral("kysecurity.com"));
-    app.setDesktopFileName(QStringLiteral("com.kysecurity.drive"));
+    app.setOrganizationDomain(QStringLiteral(KY_APP_DOMAIN));
+    app.setDesktopFileName(QStringLiteral(KY_APP_ID));
     app.setQuitOnLastWindowClosed(false);
 #ifdef HAVE_BREEZE_ICONS
     BreezeIcons::initIcons();
 #endif
     QIcon::setFallbackThemeName(QStringLiteral("breeze"));
-    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("com.kysecurity.drive")));
+    app.setWindowIcon(QIcon::fromTheme(QStringLiteral(KY_APP_ID)));
     KLocalizedString::setApplicationDomain("kydrive-desktop");
     KDBusService service(KDBusService::Unique);
 
@@ -76,15 +76,15 @@ int main(int argc, char* argv[])
         return 1;
     auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
 
-    KStatusNotifierItem tray(QStringLiteral("com.kysecurity.drive"));
-    tray.setIconByName(QStringLiteral("com.kysecurity.drive"));
+    KStatusNotifierItem tray(QStringLiteral(KY_APP_ID));
+    tray.setIconByName(QStringLiteral(KY_APP_ID));
     tray.setTitle(QStringLiteral(KY_BRAND_NAME));
     tray.setCategory(KStatusNotifierItem::ApplicationStatus);
     tray.setStatus(KStatusNotifierItem::Active);
     tray.setAssociatedWindow(window);
     tray.setStandardActionsEnabled(true);
     auto* menu = new QMenu;
-    menu->addAction(i18n("Open KyDrive folder"), &core, &CoreClient::openFolder);
+    menu->addAction(i18n("Open %1 folder", QStringLiteral(KY_BRAND_NAME)), &core, &CoreClient::openFolder);
     menu->addAction(i18n("Open in browser"), &core, &CoreClient::openInBrowser);
     QAction* pause = menu->addAction(i18n("Pause syncing"));
     pause->setCheckable(true);
@@ -96,7 +96,7 @@ int main(int argc, char* argv[])
         const QVariantMap s = core.status();
         pause->setChecked(s.value(QStringLiteral("Paused")).toBool());
         // A core that stopped answering never shows its last state.
-        tray.setToolTip(QStringLiteral("com.kysecurity.drive"), QStringLiteral(KY_BRAND_NAME),
+        tray.setToolTip(QStringLiteral(KY_APP_ID), QStringLiteral(KY_BRAND_NAME),
                         !core.connected() ? i18n("Not running")
                         : s.value(QStringLiteral("Linked")).toBool() ? s.value(QStringLiteral("State")).toString() : i18n("Not linked"));
     };

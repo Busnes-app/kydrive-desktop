@@ -59,7 +59,7 @@ QString CoreClient::defaultSocketPath()
     QString dir = qEnvironmentVariable("XDG_RUNTIME_DIR");
     if (dir.isEmpty())
         dir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
-    return dir + QStringLiteral("/kydrive/sync.sock");
+    return dir + QStringLiteral("/" KY_STATE "/sync.sock");
 }
 
 QString CoreClient::hostedServer()

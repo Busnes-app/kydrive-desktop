@@ -226,12 +226,12 @@ private slots:
     {
         const QByteArray saved = qgetenv("XDG_RUNTIME_DIR");
         qputenv("XDG_RUNTIME_DIR", "/run/user/4242");
-        QCOMPARE(CoreClient::defaultSocketPath(), QStringLiteral("/run/user/4242/kydrive/sync.sock"));
+        QCOMPARE(CoreClient::defaultSocketPath(), QStringLiteral("/run/user/4242/" KY_STATE "/sync.sock"));
         qunsetenv("XDG_RUNTIME_DIR");
         const QString path = CoreClient::defaultSocketPath();
         qputenv("XDG_RUNTIME_DIR", saved);
         QVERIFY2(!path.startsWith(QDir::tempPath()), qPrintable(path));
-        QCOMPARE(path, QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/kydrive/sync.sock"));
+        QCOMPARE(path, QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/" KY_STATE "/sync.sock"));
     }
 
     // Notification bodies take markup, so core text reaches them escaped.

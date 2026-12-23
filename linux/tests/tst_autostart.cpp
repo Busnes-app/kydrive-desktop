@@ -11,6 +11,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <algorithm>
+
 // The Background portal as the Flatpak sees it: it records each request and answers when told.
 class FakePortal : public QObject
 {
@@ -45,6 +47,19 @@ class TestAutostart : public QObject
 {
     Q_OBJECT
 private slots:
+    // Installed copies of KyDrive are found by these; Krotri Drive has its own (packaging/apps.json).
+    void eachAppHasItsOwnId()
+    {
+        const bool ky = QStringLiteral(KY_BRAND_NAME) == QLatin1String("KyDrive");
+        QCOMPARE(QStringLiteral(KY_APP_ID) == QLatin1String("com.kysecurity.drive"), ky);
+        QCOMPARE(QStringLiteral(KY_STATE) == QLatin1String("kydrive"), ky);
+        QVERIFY(Autostart::defaultFile().endsWith(QStringLiteral("/autostart/" KY_APP_ID ".desktop")));
+        // KDBusService makes the bus name so; a Flatpak may own no other than its ID.
+        QStringList bus = QStringLiteral(KY_APP_DOMAIN).split(QLatin1Char('.'));
+        std::reverse(bus.begin(), bus.end());
+        QCOMPARE(bus.join(QLatin1Char('.')) + QStringLiteral("." KY_APP_NAME), QStringLiteral(KY_APP_ID));
+    }
+
     // Off until turned on; the setting is the entry's real presence, and it quotes the command.
     void nativeEntryFollowsTheSetting()
     {

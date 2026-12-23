@@ -25,7 +25,7 @@ import (
 )
 
 // keyringService names the OS keyring item; its user is the owned account credential slot (origin only until legacy migration).
-const keyringService = "KyDrive"
+const keyringService = brand.Keyring
 
 const (
 	pollEvery = 45 * time.Second
@@ -43,6 +43,7 @@ type daemon struct {
 	exit            func(code int) // os.Exit; Quit calls it
 
 	lock             *os.File        // held for the daemon's life: one core per state directory
+	rootLocks        []*os.File      // held likewise: one app per sync folder
 	memory           *engine.Memory  // retry backoff and announced failures, across passes
 	work             sync.Mutex      // one engine operation at a time
 	mu               sync.Mutex      // guards the fields below
@@ -108,7 +109,10 @@ func newDaemon(dir, root, sock string) (*daemon, error) {
 	return d, nil
 }
 
-var errRunning = errors.New("another kydrive-sync is already running")
+var (
+	errRunning  = errors.New("another kydrive-sync is already running")
+	errRootUsed = errors.New("another app is already syncing the " + brand.Name + " folder")
+)
 
 // listen opens the socket in an owner-only directory, refusing to replace a live core. The
 // state lock comes first: two cores started together can both find no socket.
@@ -118,6 +122,9 @@ func (d *daemon) listen() (net.Listener, error) {
 		return nil, err
 	}
 	d.lock = lock
+	if d.rootLocks, err = lockRoots(d.root, d.root+" Accounts"); err != nil {
+		return nil, err
+	}
 	dir := filepath.Dir(d.sock)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err

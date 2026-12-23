@@ -33,7 +33,7 @@ Autostart::Autostart(const QString& file, const QString& exec, bool flatpak, QOb
 
 QString Autostart::defaultFile()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/autostart/com.kysecurity.drive.desktop");
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/autostart/" KY_APP_ID ".desktop");
 }
 
 bool Autostart::enabled() const
@@ -84,7 +84,7 @@ void Autostart::setEnabled(bool on)
         QDBusMessage msg = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.portal.Desktop"), QStringLiteral("/org/freedesktop/portal/desktop"),
                                                           QStringLiteral("org.freedesktop.portal.Background"), QStringLiteral("RequestBackground"));
         msg << QString() << QVariantMap{{QStringLiteral("handle_token"), token},
-                                        {QStringLiteral("reason"), tr("Keep your KyDrive folder in sync after you sign in.")},
+                                        {QStringLiteral("reason"), tr("Keep your %1 folder in sync after you sign in.").arg(QStringLiteral(KY_BRAND_NAME))},
                                         {QStringLiteral("autostart"), on},
                                         {QStringLiteral("commandline"), QStringList{QStringLiteral("kydrive-desktop"), QStringLiteral("--background")}}};
         if (const QDBusMessage reply = bus.call(msg); reply.type() == QDBusMessage::ErrorMessage) {
@@ -103,7 +103,7 @@ void Autostart::setEnabled(bool on)
         QDir().mkpath(QFileInfo(m_file).absolutePath());
         QSaveFile f(m_file);
         ok = f.open(QIODevice::WriteOnly)
-            && f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=%2\nExec=%1 --background\nIcon=com.kysecurity.drive\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
+            && f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=%2\nExec=%1 --background\nIcon=" KY_APP_ID "\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
                            .arg(quoted(m_exec), QStringLiteral(KY_BRAND_NAME)).toUtf8()) > 0
             && f.commit();
     } else if (QFileInfo::exists(m_file)) {
