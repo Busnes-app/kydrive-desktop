@@ -25,7 +25,7 @@ Root owns the repo layout, CI, licence, dependency list and the app icons: `asse
 - **The server is the source of truth for wire shapes:** KyDrive-server `internal/api` (`drive_changes.go`, `drive_uploads.go`, `devices.go`).
 - Shells contain no sync logic: they call the core and render what it reports.
 - Shells keep Apply disabled while the workspace list is empty: an empty list is one that did not load, and choosing nothing evicts every workspace.
-- Go dependencies are limited to `modernc.org/sqlite`, `github.com/zalando/go-keyring`, `github.com/fsnotify/fsnotify`; any addition needs an MIT/BSD/Apache-compatible licence and an entry in docs/DEPENDENCIES.md.
+- Go dependencies are limited to `modernc.org/sqlite`, `github.com/zalando/go-keyring`, `github.com/fsnotify/fsnotify`, `golang.org/x/sys`; any addition needs an MIT/BSD/Apache-compatible licence and an entry in docs/DEPENDENCIES.md.
 
 ## Work Guidance
 - YAGNI: minimal code, short meaningful comments.

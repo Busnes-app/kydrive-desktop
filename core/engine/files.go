@@ -228,12 +228,10 @@ func (e *Engine) Move(id, from, to string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Lstat(dst); err == nil {
+	if err = renameNew(src, dst); errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("there is already something named %s there", path.Base(to))
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
 	}
-	return os.Rename(src, dst)
+	return err
 }
 
 // Delete removes the item at rel from this device; the next push moves it to the server's
@@ -286,8 +284,8 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	e.Context = ctx
-	_, err = io.Copy(tmp, cancelReader{e, src})
+	// Its own context, not the engine's: a pass may be running, and Pause must still end that.
+	_, err = io.Copy(tmp, cancelReader{ctx.Err, src})
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -297,9 +295,6 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 	if err != nil {
 		return err
 	}
-	dst, err := freePath(filepath.Join(dir, name))
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dst)
+	_, err = moveFree(tmp.Name(), filepath.Join(dir, name))
+	return err
 }

@@ -892,10 +892,7 @@ func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, 
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	if dst, err = freePath(dst); err != nil {
-		return err
-	}
-	if err := os.Rename(p, dst); err != nil {
+	if dst, err = moveFree(p, dst); err != nil {
 		return err
 	}
 	if err := forget(); err != nil {
@@ -953,6 +950,25 @@ func freePath(p string) (string, error) {
 	}
 }
 
+// moveFree renames src to dst, or to the first name freePath finds free, and returns that name.
+// Whatever takes the name meanwhile is not replaced: the next one is tried.
+func moveFree(src, dst string) (string, error) {
+	var err error
+	for range 100 {
+		p, ferr := freePath(dst)
+		if ferr != nil {
+			return "", ferr
+		}
+		if err = renameNew(src, p); err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			break
+		}
+	}
+	return "", err
+}
+
 // conflict renames the local file at rel to a conflict copy, which the next push uploads as
 // a new file, and lists it.
 func (e *Engine) conflict(w Workspace, rel string) error {
@@ -971,11 +987,8 @@ func (e *Engine) conflict(w Workspace, rel string) error {
 	if err != nil {
 		return err
 	}
-	dst, err := freePath(filepath.Join(filepath.Dir(src), name))
+	dst, err := moveFree(src, filepath.Join(filepath.Dir(src), name))
 	if err != nil {
-		return err
-	}
-	if err := os.Rename(src, dst); err != nil {
 		return err
 	}
 	r, _ := filepath.Rel(e.dir(w), dst)
@@ -993,12 +1006,12 @@ func (e *Engine) canceled() error {
 }
 
 type cancelReader struct {
-	e *Engine
-	r io.Reader
+	canceled func() error
+	r        io.Reader
 }
 
 func (r cancelReader) Read(p []byte) (int, error) {
-	if err := r.e.canceled(); err != nil {
+	if err := r.canceled(); err != nil {
 		return 0, err
 	}
 	return r.r.Read(p)
@@ -1011,7 +1024,7 @@ func (e *Engine) sameContent(p, digest string) bool {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, cancelReader{e, f}); err != nil {
+	if _, err := io.Copy(h, cancelReader{e.canceled, f}); err != nil {
 		return false
 	}
 	return hex.EncodeToString(h.Sum(nil)) == digest

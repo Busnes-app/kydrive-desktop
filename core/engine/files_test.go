@@ -2,10 +2,15 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
@@ -260,4 +265,126 @@ func TestEncryptedWorkspaceIsNotChanged(t *testing.T) {
 		}
 	}
 	v.wantList("", "a.txt synced")
+}
+
+// Adding a file during a pass leaves the pass its own context, which Pause and Unlink cancel.
+func TestAddLeavesThePassItsContext(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "a"})
+	src := filepath.Join(t.TempDir(), "new.txt")
+	if err := os.WriteFile(src, []byte("n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pass, cancel := context.WithCancel(context.Background())
+	v.e.Context = pass
+	if err := v.e.Add(context.Background(), v.ws, "", src); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if v.e.canceled() == nil {
+		t.Fatal("the pass can no longer be stopped")
+	}
+	// The race detector watches this part.
+	done := make(chan error)
+	go func() {
+		var err error
+		for range 10 {
+			err = errors.Join(err, v.e.Sync(context.Background()))
+		}
+		done <- err
+	}()
+	for range 10 {
+		if err := v.e.Add(context.Background(), v.ws, "", src); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// And one that is itself cancelled leaves nothing.
+	if err := v.e.Add(pass, v.ws, "", src); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(v.path(""), ".kydrive-*")); len(left) != 0 {
+		t.Errorf("left %q", left)
+	}
+}
+
+// Files added or moved to one name at the same moment never replace each other.
+func TestOneNameAtOnceReplacesNothing(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "a"})
+	const rounds, each = 20, 12
+	for round := range rounds {
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		var moved atomic.Int32
+		for i := range each {
+			src := filepath.Join(t.TempDir(), fmt.Sprintf("added-%d.txt", round))
+			if err := os.WriteFile(src, fmt.Appendf(nil, "%d", i), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			from := fmt.Sprintf("from-%d-%d.txt", round, i)
+			v.write(from, fmt.Sprint(i))
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				if err := v.e.Add(context.Background(), v.ws, "", src); err != nil {
+					t.Error(err)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				if v.e.Move(v.ws, from, fmt.Sprintf("moved-%d.txt", round)) == nil {
+					moved.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		added, _ := filepath.Glob(filepath.Join(v.path(""), fmt.Sprintf("added-%d*", round)))
+		kept, _ := filepath.Glob(filepath.Join(v.path(""), fmt.Sprintf("from-%d-*", round)))
+		if len(added) != each || moved.Load() != 1 || len(kept) != each-1 {
+			t.Fatalf("round %d: %d of %d added files, %d moved, %d not moved", round, len(added), each, moved.Load(), len(kept))
+		}
+	}
+}
+
+func TestRenameNewReplacesNothing(t *testing.T) {
+	for name, rename := range newRenames {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			at := func(n string) string { return filepath.Join(dir, n) }
+			for n, data := range map[string]string{"a": "a", "b": "b", "D/x": "x", "E/y": "y"} {
+				os.MkdirAll(filepath.Dir(at(n)), 0o700)
+				if err := os.WriteFile(at(n), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Mkdir(at("empty"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range [][2]string{{"a", "b"}, {"a", "D"}, {"a", "empty"}, {"D", "a"}, {"D", "E"}, {"D", "empty"}} {
+				if err := rename(at(x[0]), at(x[1])); !errors.Is(err, fs.ErrExist) {
+					t.Errorf("%s to %s: %v", x[0], x[1], err)
+				}
+			}
+			if err := rename(at("gone"), at("new")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a missing file: %v", err)
+			}
+			for _, x := range [][2]string{{"a", "a2"}, {"D", "D2"}} {
+				if err := rename(at(x[0]), at(x[1])); err != nil {
+					t.Error(err)
+				}
+			}
+			for n, want := range map[string]string{"a2": "a", "b": "b", "D2/x": "x", "E/y": "y"} {
+				if got, err := os.ReadFile(at(n)); err != nil || string(got) != want {
+					t.Errorf("%s: %q, %v", n, got, err)
+				}
+			}
+			if left, _ := os.ReadDir(dir); len(left) != 5 {
+				t.Errorf("%d entries, want 5", len(left))
+			}
+		})
+	}
 }

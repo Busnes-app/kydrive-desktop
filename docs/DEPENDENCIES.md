@@ -11,9 +11,10 @@ Commands and unlinked file paths below are relative to the repository root.
 | `modernc.org/sqlite` | BSD-3-Clause | CGO-free SQLite for the state database |
 | `github.com/zalando/go-keyring` | MIT | OS keyring |
 | `github.com/fsnotify/fsnotify` | BSD-3-Clause | file system events |
+| `golang.org/x/sys` | BSD-3-Clause | renames that never replace a file (Linux, macOS) |
 
 Indirect: `modernc.org/libc`, `modernc.org/mathutil`, `modernc.org/memory`,
-`golang.org/x/sys`, `github.com/google/uuid`, `github.com/remyoudompheng/bigfft`
+`github.com/google/uuid`, `github.com/remyoudompheng/bigfft`
 (BSD-3-Clause); `github.com/godbus/dbus/v5` (BSD-2-Clause); `github.com/danieljoos/wincred`,
 `github.com/dustin/go-humanize`, `github.com/mattn/go-isatty`, `github.com/ncruces/go-strftime`
 (MIT).

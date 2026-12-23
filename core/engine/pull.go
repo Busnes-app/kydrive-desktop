@@ -578,15 +578,20 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 		return false, err
 	}
 	sfi, serr := os.Lstat(src)
-	// A case-only rename on a case-insensitive file system finds src at dst.
-	if dfi, err := os.Lstat(dst); err == nil && (serr != nil || !os.SameFile(sfi, dfi)) {
-		return false, nil
+	rename := renameNew
+	if dfi, err := os.Lstat(dst); err == nil {
+		if serr != nil || !os.SameFile(sfi, dfi) {
+			return false, nil
+		}
+		rename = os.Rename // a case-only rename on a case-insensitive file system finds src at dst
 	}
 	if serr == nil {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return false, err
 		}
-		if err := os.Rename(src, dst); err != nil {
+		if err := rename(src, dst); errors.Is(err, fs.ErrExist) {
+			return false, nil // taken meanwhile
+		} else if err != nil {
 			return false, err
 		}
 	}
@@ -851,6 +856,7 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	id, ct := inode(tmp.Name(), tfi), ctime(tmp.Name(), tfi)
+	rename := os.Rename
 	if fi, err := os.Lstat(p); err == nil {
 		old, err := e.DB.Item(f.ID)
 		if err != nil {
@@ -865,10 +871,15 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 			_, err := e.DB.AddRetry(w.ID, f) // back meanwhile; the next pass keeps it in Unsynced/
 			return err
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	} else if errors.Is(err, fs.ErrNotExist) {
+		rename = renameNew
+	} else {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), p); err != nil {
+	if err := rename(tmp.Name(), p); errors.Is(err, fs.ErrExist) {
+		_, err := e.DB.AddRetry(w.ID, f) // taken meanwhile; the next pass decides again
+		return err
+	} else if err != nil {
 		return err
 	}
 	return e.record(w, f, rel, tfi, id, ct)

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/brand"
 	"github.com/Busnes-app/kydrive-desktop/core/engine"
@@ -244,6 +245,64 @@ func TestEncryptedOnlyServerOffersNoPlainWorkspace(t *testing.T) {
 	if err := ctl("Workspaces", struct{}{}, &ws); err != nil || len(ws) != 1 || !ws[0].Encrypted {
 		t.Fatalf("workspaces %+v, %v", ws, err)
 	}
+}
+
+// A file being added takes no lock and leaves a running pass alone: Pause still ends the pass.
+func TestPauseEndsThePassWhileAFileIsAdded(t *testing.T) {
+	srv := server(t)
+	plain := srv.Config.Handler
+	var hold atomic.Bool
+	held, ended := make(chan struct{}, 8), make(chan struct{}, 8)
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hold.Load() && r.URL.Path == "/api/drive/workspaces" {
+			held <- struct{}{}
+			<-r.Context().Done() // a pass waiting for the server until it is cancelled
+			ended <- struct{}{}
+			return
+		}
+		plain.ServeHTTP(w, r)
+	})
+	d, ctl := start(t, srv)
+	var out struct{}
+	ctl("Link", map[string]string{"Server": srv.URL}, &out)
+	if err := ctl("Choose", map[string][]string{"IDs": {"w1"}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(d.root, "Docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "new.txt")
+	if err := os.WriteFile(src, []byte("n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(c chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(20 * time.Second):
+			t.Fatal(what)
+		}
+	}
+	hold.Store(true)
+	over := make(chan struct{})
+	go func() { defer close(over); d.pass(context.Background(), true) }()
+	wait(held, "no pass started")
+	if err := ctl("AddFile", map[string]string{"Workspace": "w1", "Path": "", "Source": src}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(d.root, "Docs", "new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+		t.Fatal("adding a file ended the pass")
+	default:
+	}
+	if err := ctl("Pause", map[string]bool{"Paused": true}, &out); err != nil {
+		t.Fatal(err)
+	}
+	wait(ended, "Pause did not end the pass")
+	wait(over, "the pass did not return")
 }
 
 func TestSecondDaemonRefused(t *testing.T) {
