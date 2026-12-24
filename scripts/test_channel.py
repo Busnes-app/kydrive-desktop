@@ -19,12 +19,22 @@ NAMES = {"ky": "KyDrive", "krotri": "Krotri Drive"}
 
 
 def tree(brand, name=None):
-    """The files of a right build: what check-channel.py reads in a real one."""
+    """The files of a right build: what check-channel.py reads in a real one. CI runs it on the real ones."""
     a = APPS[brand]
     i, home = a["id"], a["folder"]
+
+    def made(template):
+        text = (ROOT / "linux/packaging" / template).read_text()
+        for key, value in {"NAME": name or NAMES[brand], "PROGRAM": a["app"], "APP_ID": i, "FOLDER": home}.items():
+            text = text.replace(f"@KY_{key}@", value)
+        return text.encode()
+
+    icon = "icons/hicolor/256x256/apps"
     tags = {"ky": "httpsonly", "krotri": "krotri,httpsonly"}[brand]
     return {
-        f"export/share/applications/{i}.desktop": f"[Desktop Entry]\nName={name or NAMES[brand]}\nExec={a['app']}\nIcon={i}\n".encode(),
+        f"export/share/applications/{i}.desktop": made("app.desktop.in"),
+        f"export/share/metainfo/{i}.metainfo.xml": made("app.metainfo.xml.in"),
+        f"export/share/{icon}/{i}.png": (ROOT / f"linux/packaging/icons/{brand}/hicolor/256x256/apps/{KY}.png").read_bytes(),
         f"files/bin/{a['app']}": b"\x7fELF" + i.encode("utf-16-le"),
         f"files/bin/{a['core']}": f"\x7fELFanother {a['core']} is already running\0build\t-tags={tags}\nbuild\t-trimpath=true\n".encode(),
         "metadata": f"""[Application]
@@ -75,7 +85,10 @@ class Channel(unittest.TestCase):
             at = Path(tmp.name) / f"tree{i}"
             for p, data in held.items():
                 (at / p).parent.mkdir(parents=True, exist_ok=True)
-                (at / p).write_bytes(data)
+                if isinstance(data, str):  # where a link leads
+                    (at / p).symlink_to(data)
+                else:
+                    (at / p).write_bytes(data)
             for ref in (f"app/{app_id}/x86_64/master", f"runtime/{app_id}.Debug/x86_64/master"):
                 subprocess.run(["ostree", f"--repo={path}", "commit", f"--branch={ref}", f"--tree=dir={at}"],
                                check=True, stdout=subprocess.DEVNULL)
@@ -94,6 +107,15 @@ class Channel(unittest.TestCase):
         code, out = self.check("ky", self.repo((KY, "KyDrive")))
         self.assertEqual(code, 0, out)
 
+    def test_what_flatpak_1_14_writes(self):
+        """GitHub's Ubuntu 24.04 has 1.14.6: other order, and x11 beside fallback-x11."""
+        def older(held):
+            text = held["metadata"].decode()
+            self.assertIn("sockets=fallback-x11;wayland;", text)
+            held["metadata"] = text.replace("sockets=fallback-x11;wayland;", "sockets=x11;wayland;fallback-x11;").encode()
+        code, out = self.check("ky", self.repo((KY, "KyDrive"), change=older))
+        self.assertEqual(code, 0, out)
+
     def test_krotri_under_kydrives_id(self):  # what version 0.7.3 was
         self.refused("Krotri Drive", "ky", self.repo((KY, "Krotri Drive")))
 
@@ -104,6 +126,7 @@ class Channel(unittest.TestCase):
         """Each is refused, and for its own reason: a refusal for another one proves nothing."""
         for brand, other in (("ky", "krotri"), ("krotri", "ky")):
             a, b, theirs = APPS[brand], APPS[other], tree(other)
+            meta, icon = f"export/share/metainfo/{a['id']}.metainfo.xml", f"export/share/icons/hicolor/256x256/apps/{a['id']}.png"
             window, core, entry = f"files/bin/{a['app']}", f"files/bin/{a['core']}", f"export/share/applications/{a['id']}.desktop"
 
             def put(p, data):
@@ -125,9 +148,20 @@ class Channel(unittest.TestCase):
                 ("the same as Qt keeps it", put("files/lib/libx.so", b["id"].encode("utf-16-le")), f"names {b['id']}"),
                 ("the same, packed", put("files/share/x.xml.gz", gzip.compress(b["id"].encode())), f"names {b['id']}"),
                 ("a file named after it", put(f"files/share/{b['id']}/x", b""), f"names {b['id']}"),
-                ("an export of another app", put("export/share/applications/org.other.desktop", b""), "exported for another app"),
-                ("a launcher for something else", edit(entry, f"Exec={a['app']}", "Exec=sh"), "its desktop entry"),
-                ("a second launcher section", edit(entry, "Icon=", "[Desktop Entry]\nIcon="), "cannot be read"),
+                ("an export of another app", put("export/share/applications/org.other.desktop", b""), "its exported files"),
+                ("a second launcher", put(f"export/share/applications/{a['id']}.extra.desktop", b""), "its exported files"),
+                ("a bus service", put(f"export/share/dbus-1/services/{a['id']}.service", b""), "its exported files"),
+                ("no launcher", lambda held: held.pop(entry), "its exported files"),
+                ("a launcher for something else", edit(entry, f"Exec={a['app']}", "Exec=sh"), f"{entry} is not the one made here: it has [b'Exec=sh']"),
+                ("an action of its own", edit(entry, "Mobile;\n", "Mobile;\n[Desktop Action a]\nName=a\nExec=sh\n"), f"{entry} is not the one made here: it has [b'[Desktop Action a]'"),
+                ("its lines in another order", lambda held: held.__setitem__(entry, b"\n".join(reversed(held[entry].splitlines())) + b"\n"), f"{entry} is not the one made here: it has []"),
+                ("another shop entry", edit(meta, "Busnes.app", "Someone"), f"{meta} is not the one made here"),
+                ("the other icon", put(icon, theirs[icon.replace(a["id"], b["id"])]), f"{icon} is not the one made here"),
+                ("a link for a launcher", put(entry, "../../../files/x"), "links where only files belong"),
+                ("a link to a folder", put("export/share/more", "../../files"), "links where only files belong"),
+                ("a link for the metadata", put("metadata", "files/x"), "links where only files belong"),
+                ("X11 beside Wayland", edit("metadata", "sockets=fallback-x11;", "sockets=x11;"), "[Context] sockets"),
+                ("X11 twice over, without the fallback", edit("metadata", "sockets=fallback-x11;wayland;", "sockets=x11;wayland;pulseaudio;"), "[Context] sockets"),
                 ("another command", edit("metadata", f"command={a['app']}", "command=sh"), "[Application] command"),
                 ("another runtime", edit("metadata", "Platform/x86_64/6.11", "Platform/x86_64/6.9"), "[Application] runtime"),
                 ("all files", edit("metadata", "filesystems=", "filesystems=host;"), "[Context] filesystems"),
@@ -153,6 +187,11 @@ class Channel(unittest.TestCase):
                 subprocess.run(["flatpak", "build-bundle", self.repo((KY, "KyDrive"), change=change), bundle, KY], check=True)
                 got, out = self.check("ky", bundle)
                 self.assertEqual(got, code, out)
+
+    def test_an_extension(self):  # flatpak installs it with the app
+        repo, extra = self.repo((KY, "KyDrive")), f"runtime/{KY}.Extra/x86_64/master"
+        subprocess.run(["ostree", f"--repo={repo}", "refs", f"--create={extra}", f"app/{KY}/x86_64/master"], check=True)
+        self.refused(f"{extra} is not {KY}", "ky", repo)
 
     def test_nothing_to_publish(self):
         self.refused("no app", "ky", self.repo())
