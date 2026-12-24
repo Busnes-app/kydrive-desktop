@@ -257,7 +257,10 @@ func TestEveryRemovalAsksForTheFolder(t *testing.T) {
 			return errors.Join(e.DB.Set(wipeKey, wipeConfirmed), os.Rename(filepath.Join(e.Root, "Docs"), filepath.Join(e.Root, "away")), e.KeepFiles())
 		},
 		"release": func(e *Engine, _ string) error { return e.StartRelease() },
-		"delete":  func(e *Engine, ws string) error { return e.Delete(t.Context(), ws, "a.txt") },
+		"evict": func(e *Engine, ws string) error {
+			return e.evict(Workspace{ID: ws, Dir: "Docs"}, "a.txt", deleteFacts{Cause: causeUnchoose})
+		},
+		"delete": func(e *Engine, ws string) error { return e.Delete(t.Context(), ws, "a.txt") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := setup(t, map[string]string{"a.txt": "a"})
@@ -270,6 +273,9 @@ func TestEveryRemovalAsksForTheFolder(t *testing.T) {
 			}
 			if it, err := v.e.DB.ItemAt(v.ws, "a.txt"); err != nil || it == nil {
 				t.Fatalf("record: %v, %v", it, err)
+			}
+			if name != "keep" && v.read("a.txt") != "a" {
+				t.Fatal("the file changed")
 			}
 		})
 	}
