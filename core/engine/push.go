@@ -474,7 +474,14 @@ func (e *Engine) addFolder(ctx context.Context, w Workspace, n entry) error {
 	f, err := e.plain[w.ID].AddFolder(ctx, pid, path.Base(n.rel))
 	if api.Status(err) == 409 {
 		if len(before) == 0 {
-			return e.DB.setRequests(w.ID, newOne(n.rel), nil) // somebody else's
+			if err := e.DB.setRequests(w.ID, newOne(n.rel), nil); err != nil { // somebody else's
+				return err
+			}
+			if due, err := e.nameDue(w, pid, path.Base(n.rel)); err != nil || !due {
+				return err
+			}
+			e.Unsettled = true // what is in it goes with the next pass
+			return e.conflict(w, n.rel)
 		}
 		return nil // the server has one; the next pull adopts this folder
 	}
@@ -559,8 +566,8 @@ func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, i
 
 // refused looks for the reason of a conflict that an upload met. What the server shows is the next
 // pull's to take in: the version or file this computer sent before, or somebody else's, which it
-// puts beside this one. A name that something not synced here has is not free: the file gets
-// another. Else the server is still busy, and the file waits.
+// puts beside this one. If a pull already showed the item that has the name, and it waits here for
+// the name to be free, this file gets another. Else the server is still busy, and the file waits.
 func (e *Engine) refused(ctx context.Context, w Workspace, u api.Upload, rel string, ws *waits) error {
 	shown, err := e.news(ctx, w, u.File, u.Parent, u.Name)
 	if err != nil {
@@ -571,16 +578,20 @@ func (e *Engine) refused(ctx context.Context, w Workspace, u api.Upload, rel str
 		return nil
 	}
 	if u.File == "" {
-		sib, err := e.DB.Siblings(w.ID, u.Parent)
-		if err != nil {
+		if due, err := e.nameDue(w, u.Parent, u.Name); err != nil {
 			return err
-		}
-		if slices.ContainsFunc(sib, func(s Item) bool { return strings.EqualFold(s.Name, u.Name) }) {
+		} else if due {
 			return e.conflict(w, rel)
 		}
 	}
 	ws.old[rel] = sentWhy
 	return nil
+}
+
+// nameDue reports that a pull has shown an item with this name, which waits here to take it.
+func (e *Engine) nameDue(w Workspace, parent, name string) (bool, error) {
+	due, err := e.DB.Retries(w.ID)
+	return slices.ContainsFunc(due, func(f api.File) bool { return f.Parent == parent && strings.EqualFold(f.Name, name) }), err
 }
 
 // gone maps the inode or file ID of each synced item whose path vanished to that item.
