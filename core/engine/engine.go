@@ -149,6 +149,14 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 			current = append(current, w)
 		}
 	}
+	// Noted before anything goes: a removal cut short goes on, and nothing comes back.
+	for _, w := range current {
+		if !slices.Contains(ids, w.ID) {
+			if err := e.DB.SetLeaving(w.ID, causeUnchoose); err != nil {
+				return err
+			}
+		}
+	}
 	taken := []string{Unsynced}
 	for _, w := range current {
 		if !slices.Contains(ids, w.ID) {

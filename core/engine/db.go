@@ -176,10 +176,11 @@ func (d *DB) SetLeaving(workspace string, cause deleteCause) error {
 	if name == "" {
 		return fmt.Errorf("no workspace leaves because of cause %d", cause)
 	}
-	if err := d.ClearLeaving(workspace); err != nil {
+	if err := d.Set(leavingKey(workspace), name); err != nil {
 		return err
 	}
-	return d.Set(leavingKey(workspace), name)
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, lostKey(workspace))
+	return err
 }
 
 // ClearLeaving removes workspace's marks: it is chosen again, or gone.
@@ -319,31 +320,36 @@ func (d *DB) AskedItems(workspace string) (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// DropWorkspace forgets a workspace and every item in it, but no aside: only Engine.forget
-// calls it, once none is left.
+// DropWorkspace forgets a workspace and every item in it, all at once or not at all, but no
+// aside: only Engine.forget calls it, once none is left.
 func (d *DB) DropWorkspace(id string) error {
-	for _, q := range []string{`DELETE FROM items WHERE workspace=?`, `DELETE FROM retries WHERE workspace=?`} {
-		if _, err := d.db.Exec(q, id); err != nil {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	left := leftKey(id, "")
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`DELETE FROM items WHERE workspace=?`, []any{id}},
+		{`DELETE FROM retries WHERE workspace=?`, []any{id}},
+		{`DELETE FROM questions WHERE workspace=?`, []any{id}},
+		{`DELETE FROM question_items WHERE workspace=?`, []any{id}},
+		{`DELETE FROM issues WHERE workspace=? AND kind IN ('waiting',?)`, []any{id, unplacedKind}},
+		// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected
+		// lost access and an unfinished head-back snapshot go with the binding: a
+		// later choice starts afresh.
+		{`DELETE FROM config WHERE key IN (?,?,?,?,?,?,?)`, []any{folderKey(id), madeKey(id), readerKey(id), keptKey(id), leavingKey(id), lostKey(id), headBackKey(id)}},
+		{`DELETE FROM config WHERE key=? OR substr(key,1,length(?)+1)=?||'/'`, []any{left, left, left}},
+		{`DELETE FROM workspaces WHERE id=?`, []any{id}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
 			return err
 		}
 	}
-	if err := d.EndAsked(id); err != nil {
-		return err
-	}
-	// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
-	// the binding: a later choice starts afresh.
-	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?,?)`, folderKey(id), madeKey(id), readerKey(id), keptKey(id))
-	if err := errors.Join(err, d.DropLeft(id, ""), d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
-		return err
-	}
-	if _, err := d.SetWaiting(id, nil); err != nil {
-		return err
-	}
-	if err := d.SetUnplaced(id, nil); err != nil {
-		return err
-	}
-	_, err = d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
-	return err
+	return tx.Commit()
 }
 
 // folderKey holds, in config, the ID (folderID) of the folder in which workspace's records
