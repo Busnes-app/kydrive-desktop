@@ -140,7 +140,8 @@ type Client struct {
 	Pins  *Pins // the session's TLS pin; nil sends over system trust alone (linking)
 }
 
-// Fresh is c on connections of its own, with the same credential and pin.
+// Fresh is c on connections of its own, each closed after its answer, with the same credential
+// and pin.
 func (c *Client) Fresh() *Client {
 	f := *c
 	if c.Pins != nil {
@@ -155,7 +156,9 @@ func (c *Client) Fresh() *Client {
 		tr, ok = http.DefaultTransport.(*http.Transport)
 	}
 	if ok {
-		base.Transport = tr.Clone()
+		tr = tr.Clone()
+		tr.DisableKeepAlives = true // nobody closes this copy, so it keeps no connection
+		base.Transport = tr
 	}
 	f.HTTP = &base
 	return &f
@@ -438,21 +441,24 @@ func (c *Client) TrashFile(ctx context.Context, id string, revision int64) error
 	return c.call(ctx, "PUT", "/api/drive/files/"+url.PathEscape(id)+"/trash", map[string]any{"revision": revision, "trashed": true}, nil)
 }
 
+// ErrNoFolderCondition is a server too old to refuse the delete of a folder that changed since head.
+var ErrNoFolderCondition = errors.New("this version of " + brand.Name + " cannot check a folder before it deletes it")
+
+// TrashFolder moves the folder to the trash if nothing in its workspace changed since head. Nothing is
+// ever sent without that condition.
 func (c *Client) TrashFolder(ctx context.Context, id string, head int64) error {
-	path := "/api/drive/folders/" + url.PathEscape(id) + "/trash"
-	err := c.call(ctx, "PUT", path, map[string]any{"trashed": true, "head": head}, nil)
+	err := c.call(ctx, "PUT", "/api/drive/folders/"+url.PathEscape(id)+"/trash", map[string]any{"trashed": true, "head": head}, nil)
 	if Status(err) != http.StatusBadRequest {
 		return err
 	}
-	// Old servers reject unknown JSON fields. Only a missing device-account route
-	// identifies that legacy surface; never retry a 409 or downgrade a modern server.
+	// Old servers reject unknown JSON fields. Only a missing device-account route tells them.
 	if _, probe := c.DeviceAccount(ctx); Status(probe) != http.StatusNotFound {
 		if probe != nil {
 			return probe
 		}
 		return err
 	}
-	return c.call(ctx, "PUT", path, map[string]bool{"trashed": true}, nil)
+	return ErrNoFolderCondition
 }
 
 // RevokeSelf revokes this device on the server without a wipe. An already revoked device

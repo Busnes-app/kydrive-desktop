@@ -1456,6 +1456,10 @@ func TestFolderMadeForConfirmedDeletes(t *testing.T) {
 				t.Fatal(err)
 			}
 			mkdir(t, filepath.Join(v.root, madePrefix+"crash"))
+			file := filepath.Join(v.root, madePrefix+"file") // not the app's: it makes only folders
+			if err := os.WriteFile(file, []byte("mine"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			switch disk {
 			case "no IDs":
 				named := folderID
@@ -1478,7 +1482,7 @@ func TestFolderMadeForConfirmedDeletes(t *testing.T) {
 				t.Fatalf("%d held, asked %+v", held(v), v.question())
 			}
 			left, err := filepath.Glob(filepath.Join(v.root, madePrefix+"*"))
-			if err != nil || len(left) != 0 {
+			if err != nil || !slices.Equal(left, []string{file}) {
 				t.Fatalf("left beside it: %v, %v", left, err)
 			}
 			v.write("one.txt", "1")

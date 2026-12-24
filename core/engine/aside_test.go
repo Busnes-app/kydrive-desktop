@@ -21,7 +21,12 @@ func (v *env) crashAside(rel string) string { return v.crashAsideAs(rel, asidePr
 func (v *env) crashAsideAs(rel, name string) string {
 	v.t.Helper()
 	ar := path.Join(path.Dir(rel), name)
-	if err := v.e.DB.PutAside(v.ws, ar, rel, v.rootMark(markRoot)); err != nil {
+	root, err := os.OpenRoot(v.path(path.Dir(rel)))
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	defer root.Close()
+	if err := v.e.DB.PutAside(v.ws, ar, rel, v.rootMark(markRoot), fileID(root, path.Base(rel))); err != nil {
 		v.t.Fatal(err)
 	}
 	if err := os.Rename(v.path(rel), v.path(ar)); err != nil {
@@ -412,7 +417,7 @@ func TestAsideOnADiskPulled(t *testing.T) {
 			}
 			for range 2 {
 				err := v.e.Sync(context.Background())
-				if err == nil || !strings.Contains(err.Error(), "disk connected") || !strings.Contains(err.Error(), "Docs/a/b.txt") {
+				if err == nil || !strings.Contains(err.Error(), "disk connected") || !strings.Contains(err.Error(), filepath.Join("Docs", "a", "b.txt")) {
 					t.Fatalf("pass without the disk: %v", err)
 				}
 				if as, err := v.e.DB.Asides(v.ws); err != nil || as[ar] != "a/b.txt" {
@@ -557,17 +562,173 @@ func TestPassKeepsAnAsideInAReplacedFolder(t *testing.T) {
 	}
 }
 
-// A copy that is in the folder put in the place of the synced one, as after a move to a new disk,
-// has its name back too.
-func TestPassFindsAnAsideInACopiedFolder(t *testing.T) {
-	v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
-	v.write("a/b.txt", "edited")
+// On a disk that doesn't say when a folder was made, an empty folder in the place of the one with
+// the copy is not told apart from it. The copy is not taken for gone: it is named, the rest syncs,
+// and it has its name back once its folder is. The workspace is not forgotten before.
+func TestPassKeepsAnAsideInAFolderItCannotTell(t *testing.T) {
+	for _, rel := range []string{"", "a", "a/deep"} {
+		for _, end := range []string{"back", "given up"} {
+			t.Run(rel+" "+end, func(t *testing.T) {
+				v := setup(t, map[string]string{"a/deep/b.txt": "server", "a/2.txt": "2", "top.txt": "top"})
+				unborn := func() { // every ID as such a disk gives it
+					t.Helper()
+					_, err := v.e.DB.db.Exec(`UPDATE items SET local_ctime=0 WHERE kind='folder'`)
+					if rel != "" { // the workspace folder is on a disk that does
+						if err != nil {
+							t.Fatal(err)
+						}
+						return
+					}
+					id, _, _ := strings.Cut(v.e.DB.Get(folderKey(v.ws)), "-")
+					if err := errors.Join(err, v.e.DB.Set(folderKey(v.ws), id+"-0")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				v.write("a/deep/b.txt", "edited")
+				ar := v.crashAside("a/deep/b.txt")
+				synced := v.swapped(rel, nil)
+				for range 2 {
+					unborn()
+					if err := v.e.recoverAsides(v.binding(), false); err != nil || len(v.asides()) != 1 {
+						t.Fatalf("%v, recorded %v", err, v.asides())
+					}
+					issues, _ := v.e.DB.Issues()
+					if len(issues) != 1 || issues[0].Path != "Docs/a/deep/b.txt" || !strings.Contains(issues[0].Detail, path.Base(ar)) {
+						t.Fatalf("told %+v", issues)
+					}
+					if err := v.e.forget(v.binding()); err == nil || !strings.Contains(err.Error(), rootGone) || len(v.asides()) != 1 {
+						t.Fatalf("forget: %v, recorded %v", err, v.asides())
+					}
+					v.reopen()
+				}
+				if end == "given up" {
+					mkdir(t, filepath.Join(v.root, rootGone))
+					if err := v.e.recoverAsides(v.binding(), false); err != nil || len(v.asides()) != 0 {
+						t.Fatalf("%v, recorded %v", err, v.asides())
+					}
+					return
+				}
+				os.RemoveAll(v.path(rel))
+				rename(t, synced, v.path(rel))
+				if err := v.e.recoverAsides(v.binding(), false); err != nil {
+					t.Fatal(err)
+				}
+				if issues, _ := v.e.DB.Issues(); v.read("a/deep/b.txt") != "edited" || v.exists(ar) || len(v.asides()) != 0 || len(issues) != 0 {
+					t.Fatalf("on disk %v, recorded %v, told %+v", contents(t, v.root), v.asides(), issues)
+				}
+			})
+		}
+	}
+}
+
+// A copy of the folder that holds a copy left aside, elsewhere in the workspace, does not take the
+// record while the folder itself is away. The copied file is kept in Unsynced/, and the edit has
+// its name back once its folder is. Moved with its folder, the file takes its record along.
+func TestCopiedAsideLeavesTheRecord(t *testing.T) {
+	for _, how := range []string{"copied", "copied, no ID in the record", "moved"} {
+		t.Run(how, func(t *testing.T) {
+			v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+			v.write("a/b.txt", "edited")
+			ar := v.crashAside("a/b.txt")
+			if strings.Contains(how, "no ID") {
+				if err := v.e.DB.Set(asideKey(v.ws, ar), v.rootMark(rootID)+"\na/b.txt"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			disk := v.root + "-disk"
+			if how == "moved" {
+				rename(t, v.path("a"), v.path("z"))
+			} else {
+				copyTree(t, v.path("a"), v.path("z"))
+				rename(t, v.path("a"), disk)
+			}
+			for range 2 {
+				v.sync()
+				if got := contents(t, filepath.Join(v.root, Unsynced)); !slices.Equal(got, []string{"Docs/z/recovered-1.txt=edited"}) {
+					t.Fatalf("kept %v", got)
+				}
+				v.reopen()
+			}
+			if how == "moved" {
+				if len(v.asides()) != 0 {
+					t.Fatalf("recorded %v", v.asides())
+				}
+				return
+			}
+			if v.asides()[ar] != "a/b.txt" {
+				t.Fatalf("recorded %v", v.asides())
+			}
+			os.RemoveAll(v.path("a"))
+			rename(t, disk, v.path("a"))
+			v.sync()
+			if v.read("a/b.txt") != "edited" || v.exists(ar) || len(v.asides()) != 0 {
+				t.Fatalf("on disk %v, recorded %v", contents(t, v.root), v.asides())
+			}
+		})
+	}
+}
+
+// The folder with a copy left aside was copied, and the copy put in its place, as from a backup: what is
+// in that is only a copy of the edit, so it stays as it is and the record waits for the real one,
+// which can be newer. Whoever moved to a new disk for good says so, and the copy gets its name back.
+func TestPassLeavesAnAsideInACopiedFolder(t *testing.T) {
+	for _, rel := range []string{"", "a", "a/deep"} {
+		for _, id := range []string{"its ID", "no ID"} { // in the record
+			for _, end := range []string{"back", "given up"} {
+				t.Run(rel+", "+id+", "+end, func(t *testing.T) {
+					v := setup(t, map[string]string{"a/deep/b.txt": "server", "top.txt": "top"})
+					v.write("a/deep/b.txt", "edited")
+					ar := v.crashAside("a/deep/b.txt")
+					if id == "no ID" {
+						if err := v.e.DB.Set(asideKey(v.ws, ar), v.rootMark(rootID)+"\na/deep/b.txt"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					disk := v.root + "-disk"
+					copyTree(t, v.path(rel), v.root+"-copy")
+					rename(t, v.path(rel), disk)
+					rename(t, v.root+"-copy", v.path(rel))
+					before := contents(t, v.path(""))
+					for range 2 {
+						if err := v.e.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), rootGone) {
+							t.Fatal(err)
+						}
+						if err := v.e.evict(v.binding(), "a", deleteFacts{Cause: causeFeed}); err == nil {
+							t.Fatal("removed")
+						}
+						if got := contents(t, v.path("")); v.asides()[ar] != "a/deep/b.txt" || !slices.Equal(got, before) {
+							t.Fatalf("recorded %v, on disk %v", v.asides(), got)
+						}
+						v.reopen()
+					}
+					want := "edited"
+					if end == "given up" {
+						mkdir(t, filepath.Join(v.root, rootGone))
+					} else {
+						os.RemoveAll(v.path(rel))
+						rename(t, disk, v.path(rel))
+						v.write(ar, "edited again, on the disk")
+						want = "edited again, on the disk"
+					}
+					v.e.Sync(context.Background())
+					if v.read("a/deep/b.txt") != want || v.exists(ar) || len(v.asides()) != 0 {
+						t.Fatalf("on disk %v, recorded %v", contents(t, v.root), v.asides())
+					}
+				})
+			}
+		}
+	}
+}
+
+// In the synced folder the file at an aside's name is the one left there, also if a program saved it as
+// a new file.
+func TestPassTakesAnAsideSavedAnew(t *testing.T) {
+	v := setup(t, map[string]string{"a/b.txt": "server"})
 	ar := v.crashAside("a/b.txt")
-	copyTree(t, v.path(""), v.root+"-copy")
-	os.RemoveAll(v.path(""))
-	rename(t, v.root+"-copy", v.path(""))
-	v.e.Sync(context.Background())
-	if v.read("a/b.txt") != "edited" || v.exists(ar) || len(v.asides()) != 0 {
+	v.write("new", "saved anew")
+	rename(t, v.path("new"), v.path(ar))
+	v.sync()
+	if v.read("a/b.txt") != "saved anew" || v.exists(ar) || len(v.asides()) != 0 {
 		t.Fatalf("on disk %v, recorded %v", contents(t, v.root), v.asides())
 	}
 }
@@ -608,6 +769,209 @@ func TestAsideOnADiskThatIsGone(t *testing.T) {
 	}
 }
 
+// The folder an aside is in is away, as when a disk is mounted there: the rest syncs, with one note
+// about the file, and with the folder back the edit has its real name.
+func TestAsideWhoseFolderIsAway(t *testing.T) {
+	for _, reader := range []bool{false, true} {
+		t.Run("reader="+strconv.FormatBool(reader), func(t *testing.T) {
+			v := setup(t, map[string]string{"d/a/b.txt": "server", "d/a/c.txt": "c", "top.txt": "top"})
+			v.write("d/a/b.txt", "edited")
+			ar := v.crashAside("d/a/b.txt")
+			if reader {
+				v.frontLists(nil, func(list []map[string]any) []map[string]any {
+					for _, w := range list {
+						w["role"] = "reader"
+					}
+					return list
+				})
+			}
+			disk := v.root + "-disk"
+			rename(t, v.path("d/a"), disk)
+			notes := func() (n int) {
+				issues, err := v.e.DB.Issues()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, i := range issues {
+					if i.Path == "Docs/d/a/b.txt" && strings.Contains(i.Detail, path.Base(ar)) {
+						n++
+					}
+				}
+				return n
+			}
+			for i := range 2 {
+				v.r.Put(t, v.ws, "top.txt", []byte(strconv.Itoa(i)))
+				if !reader {
+					v.write("new.txt", strconv.Itoa(i))
+				}
+				v.sync()
+				if v.read("top.txt") != strconv.Itoa(i) || !reader && v.remote("new.txt") != strconv.Itoa(i) {
+					t.Fatalf("pass %d: the rest waits", i)
+				}
+				if as, err := v.e.DB.Asides(v.ws); err != nil || as[ar] != "d/a/b.txt" || notes() != 1 {
+					t.Fatalf("pass %d: records %v, %v, told %d times", i, as, err, notes())
+				}
+				v.reopen()
+			}
+			os.RemoveAll(v.path("d/a"))
+			os.MkdirAll(v.path("d"), 0o755)
+			rename(t, disk, v.path("d/a"))
+			v.sync()
+			if v.read("d/a/b.txt") != "edited" || v.exists(ar) || len(v.asides()) != 0 || notes() != 0 {
+				t.Fatalf("on disk %v, records %v, told %d times", tree(t, v.path("")), v.asides(), notes())
+			}
+			if !reader && v.remote("d/a/b.txt") != "edited" {
+				t.Fatal("the edit did not upload")
+			}
+		})
+	}
+}
+
+// Its folder deleted, an aside is named once and holds up neither the delete nor the rest. Only the
+// binding stays, as the folder may have been moved, until the person says that it is gone.
+func TestAsideWhoseFolderIsDeleted(t *testing.T) {
+	for how := range ending {
+		t.Run(how, func(t *testing.T) {
+			v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+			ar := v.crashAside("a/b.txt")
+			if err := os.RemoveAll(v.path("a")); err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				v.write("top.txt", "edited")
+				v.sync()
+			}
+			if v.remote("top.txt") != "edited" || slices.Contains(v.r.Paths(t, v.ws), "a/b.txt") {
+				t.Fatalf("on the server: %v", v.r.Paths(t, v.ws))
+			}
+			v.waitsFor(t, how)
+			mkdir(t, filepath.Join(v.root, rootGone))
+			v.ends(t, how)
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 || len(v.asides()) != 0 || !missing(filepath.Join(v.root, rootMark)) || !missing(filepath.Join(v.root, rootGone)) {
+				t.Fatalf("bindings %+v, records %v", all, v.asides())
+			}
+			issues, _ := v.e.DB.Issues()
+			if n := len(slices.DeleteFunc(issues, func(i Issue) bool { return !strings.Contains(i.Detail, path.Base(ar)) })); n != 1 {
+				t.Fatalf("told %d times", n)
+			}
+		})
+	}
+}
+
+// The folder an aside was in, or the whole workspace folder, was deleted and is made again, the
+// deletes taken back or confirmed: the record holds up neither, and the file stays named.
+func TestAsideWhoseFolderIsMadeAgain(t *testing.T) {
+	for _, rel := range []string{"", "a"} {
+		for _, allow := range []bool{true, false} {
+			t.Run("folder="+rel+", deletes confirmed="+strconv.FormatBool(allow), func(t *testing.T) {
+				files := map[string]string{"a/b.txt": "server", "top.txt": "top"}
+				for i := range 25 {
+					files["a/"+strconv.Itoa(i)+".txt"] = "x"
+				}
+				v := setup(t, files)
+				ar := v.crashAside("a/b.txt")
+				if err := os.RemoveAll(v.path(rel)); err != nil {
+					t.Fatal(err)
+				}
+				v.sync()
+				if err := v.answer(allow); err != nil {
+					t.Fatal(err)
+				}
+				for i := range 3 {
+					v.sync()
+					v.write("new.txt", strconv.Itoa(i))
+				}
+				v.sync()
+				if v.remote("new.txt") != "2" {
+					t.Fatal("the rest waits")
+				}
+				if _, left := v.r.Read(t, v.ws, "a/b.txt"); left == allow || v.exists("a/b.txt") == allow {
+					t.Fatalf("on the server %v, here %v", left, v.exists("a/b.txt"))
+				}
+				issues, _ := v.e.DB.Issues()
+				if n := len(slices.DeleteFunc(issues, func(i Issue) bool { return !strings.Contains(i.Detail, path.Base(ar)) })); n != 1 {
+					t.Fatalf("told %d times", n)
+				}
+			})
+		}
+	}
+}
+
+// The same with the snapshot that fills the new workspace folder cut short: the next pass goes on,
+// and with the old folder back the file still gets its name.
+func TestAsideWhileTheWorkspaceFolderIsFilledAgain(t *testing.T) {
+	for _, back := range []bool{false, true} {
+		t.Run("back="+strconv.FormatBool(back), func(t *testing.T) {
+			v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
+			v.write("a/b.txt", "edited")
+			ar := v.crashAside("a/b.txt")
+			old := v.root + "-old"
+			rename(t, v.path(""), old)
+			v.sync()
+			id, err := v.e.makeWorkspaceFolder(v.path(""))
+			mkdir(t, v.path("a"))
+			if err := errors.Join(err, v.e.DB.Set(madeKey(v.ws), id), v.e.recoverAsides(v.binding(), false)); err != nil || len(v.asides()) != 1 {
+				t.Fatalf("%v, records %v", err, v.asides())
+			}
+			if back {
+				os.RemoveAll(v.path(""))
+				rename(t, old, v.path(""))
+				v.sync()
+				if v.read("a/b.txt") != "edited" || v.exists(ar) || v.remote("a/b.txt") != "edited" {
+					t.Fatalf("on disk %v", tree(t, v.path("")))
+				}
+				return
+			}
+			if err := errors.Join(os.Remove(v.path("a")), v.answer(false)); err != nil {
+				t.Fatal(err)
+			}
+			v.sync()
+			if v.read("a/b.txt") != "server" || v.read("top.txt") != "top" {
+				t.Fatalf("on disk %v", tree(t, v.path("")))
+			}
+		})
+	}
+}
+
+// A copy set aside in the folder a snapshot made, before a pass took that for the synced one, has
+// its name back like any other.
+func TestAsideInAFolderJustMade(t *testing.T) {
+	for _, first := range []bool{true, false} { // the workspace's first folder, or one after it
+		t.Run("first="+strconv.FormatBool(first), func(t *testing.T) {
+			v := setup(t, map[string]string{"a/b.txt": "server"})
+			old := "1-1"
+			if first {
+				old = ""
+			}
+			if err := v.e.DB.SetConfig(map[string]string{madeKey(v.ws): idAt(v.path("")), folderKey(v.ws): old}); err != nil {
+				t.Fatal(err)
+			}
+			for _, only := range []bool{false, true} {
+				ar := v.crashAside("a/b.txt")
+				if err := v.e.recoverAsides(v.binding(), only); err != nil || v.exists(ar) || !v.exists("a/b.txt") || len(v.asides()) != 0 {
+					t.Fatalf("%v, on disk %v", err, tree(t, v.path("")))
+				}
+			}
+		})
+	}
+}
+
+// Two copies of one name in a folder that is away are both named.
+func TestTwoAsidesWhoseFolderIsAway(t *testing.T) {
+	v := setup(t, map[string]string{"a/b.txt": "server"})
+	v.crashAside("a/b.txt")
+	v.write("a/b.txt", "second")
+	v.crashAsideAs("a/b.txt", asidePrefix+"2")
+	disk := v.root + "-disk"
+	rename(t, v.path("a"), disk)
+	for range 2 {
+		v.sync()
+		if issues, _ := v.e.DB.Issues(); len(issues) != 2 || len(v.asides()) != 2 {
+			t.Fatalf("told %+v, records %v", issues, v.asides())
+		}
+	}
+}
+
 // The mark is there while a copy is aside, and gone when the evict ends.
 func TestEvictMarksTheRoot(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})
@@ -617,6 +981,10 @@ func TestEvictMarksTheRoot(t *testing.T) {
 		as, _ := v.e.DB.Asides(v.ws)
 		for ar := range as {
 			id = v.e.DB.asideRoot(v.ws, ar)
+			p := v.path(ar)
+			if fi, err := os.Lstat(p); err != nil || v.e.DB.asideID(v.ws, ar) != folderID(inode(p, fi), birth(p, fi)) {
+				t.Errorf("record names the file %q, %v", v.e.DB.asideID(v.ws, ar), err)
+			}
 		}
 		if id == "" || id != v.rootMark(rootID) {
 			t.Errorf("record names %q, root %q", id, v.rootMark(rootID))
@@ -649,7 +1017,7 @@ func TestEvictWithoutAMark(t *testing.T) {
 // the aside is known to be gone, without it every record stays.
 func TestAsideWithoutARootID(t *testing.T) {
 	v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
-	if err := v.e.DB.PutAside(v.ws, "a/"+asidePrefix+"1", "a/b.txt", ""); err != nil {
+	if err := v.e.DB.PutAside(v.ws, "a/"+asidePrefix+"1", "a/b.txt", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	back := v.pull(true)

@@ -6,10 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -251,7 +251,7 @@ func TestAppleDoubleStaysWithItsFile(t *testing.T) {
 					facts := deleteFacts{Cause: causeUnchoose} // deletes synced copies, as confirmed lost access does
 					err := v.e.evict(v.binding(), "", facts)
 					testAfterAside = nil
-					if err == nil || strings.Count(err.Error(), "still there") != 1 || !strings.Contains(err.Error(), path.Base(strings.TrimSuffix(tc.saved, "/x"))) {
+					if !errors.Is(err, errLate) {
 						t.Fatalf("evict %v", err)
 					}
 					if v.read(tc.saved) != "saved meanwhile" || tc.tagged != "" && v.read(tc.tagged) != double || v.binding().ID != v.ws {
@@ -276,38 +276,25 @@ func TestAppleDoubleInASwappedFolder(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows keeps an open folder in its place")
 	}
-	onMac(t, true)
-	v := setup(t, map[string]string{"Sub/foo": "foo"})
-	v.write("Sub/._foo", double)
-	v.sync()
-	testBeforeSweep = func() {
-		testBeforeSweep = nil
-		rename(t, v.path("Sub"), v.root+"-away")
-		v.write("Sub/._foo", double+"other")
-	}
-	defer func() { testBeforeSweep = nil }()
-	if err := v.e.evict(v.binding(), "", deleteFacts{Cause: causeUnchoose}); !errors.Is(err, errSwapped) {
-		t.Fatalf("evict %v", err)
-	}
-	if got := tree(t, v.root); !slices.Equal(got, []string{"Docs/Sub/._foo"}) {
-		t.Fatalf("on disk %v", got)
-	}
-}
-
-// After an unchoose what was saved meanwhile stays where it is, and the app names it.
-func TestUnchooseNamesWhatStays(t *testing.T) {
-	v := setup(t, map[string]string{"foo": "foo"})
-	testAfterAside = func() { v.write("new.txt", "saved meanwhile") }
-	t.Cleanup(func() { testAfterAside = nil })
-	if err := v.e.Choose(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	a, err := v.e.DB.Activity(0)
-	if err != nil || !slices.ContainsFunc(a, func(a Activity) bool { return strings.Contains(a.Message, "new.txt") }) {
-		t.Fatalf("activity %+v, %v", a, err)
-	}
-	if v.read("new.txt") != "saved meanwhile" || v.exists("foo") {
-		t.Fatalf("on disk %v", tree(t, v.root))
+	for rel, sub := range map[string]string{"": "Sub", "Top": "Top/Sub"} { // the whole workspace, one folder
+		t.Run("evict "+rel, func(t *testing.T) {
+			onMac(t, true)
+			v := setup(t, map[string]string{sub + "/foo": "foo"})
+			v.write(sub+"/._foo", double)
+			v.sync()
+			testBeforeSweep = func() {
+				testBeforeSweep = nil
+				rename(t, v.path(sub), v.root+"-away")
+				v.write(sub+"/._foo", double+"other")
+			}
+			defer func() { testBeforeSweep = nil }()
+			if err := v.e.evict(v.binding(), rel, deleteFacts{Cause: causeUnchoose}); !errors.Is(err, errSwapped) {
+				t.Fatalf("evict %v", err)
+			}
+			if got := tree(t, v.root); !slices.Equal(got, []string{"Docs/" + sub + "/._foo"}) {
+				t.Fatalf("on disk %v", got)
+			}
+		})
 	}
 }
 
@@ -389,7 +376,7 @@ func TestAppleDoubleOfTar(t *testing.T) {
 }
 
 // A folder that cannot be removed is still there, also an empty one: a wipe is not finished
-// until it goes, and an unchoose names it.
+// until it goes.
 func TestFolderThatCannotGo(t *testing.T) {
 	stuck := func(t *testing.T) *env {
 		v := setup(t, map[string]string{"foo": "foo", "Sub/bar": "bar"})
@@ -416,24 +403,11 @@ func TestFolderThatCannotGo(t *testing.T) {
 			t.Fatalf("not finished: %v", err)
 		}
 	})
-	t.Run("unchoose", func(t *testing.T) {
-		v := stuck(t)
-		if err := v.e.Choose(context.Background(), nil); err != nil {
-			t.Fatal(err)
-		}
-		a, err := v.e.DB.Activity(0)
-		if err != nil || !slices.ContainsFunc(a, func(a Activity) bool { return strings.Contains(a.Message, "Sub/deep/empty") }) {
-			t.Fatalf("activity %+v, %v", a, err)
-		}
-		if !v.exists("Sub/deep/empty") || v.exists("foo") {
-			t.Fatalf("on disk %v", tree(t, v.root))
-		}
-	})
 	// The folder of the whole workspace can be the mount point of a disk, which only goes with it.
 	t.Run("mount point", func(t *testing.T) {
 		for _, saved := range []bool{false, true} {
 			v := setup(t, map[string]string{"foo": "foo"})
-			dropFolder = func(dir *os.Root, name string) error {
+			dropFolder = func(dir *os.Root, name string, was fs.FileInfo) error {
 				p := filepath.Join(dir.Name(), name)
 				if p == v.path("") {
 					if saved {
@@ -441,7 +415,7 @@ func TestFolderThatCannotGo(t *testing.T) {
 					}
 					return &os.PathError{Op: "remove", Path: p, Err: syscall.EBUSY}
 				}
-				return removeFolder(dir, name)
+				return removeFolder(dir, name, was)
 			}
 			t.Cleanup(func() { dropFolder = removeFolder })
 			if err := v.e.StartWipe(); (err != nil) != saved || (v.e.DB.Get(wipeKey) != "") != saved {
@@ -451,26 +425,12 @@ func TestFolderThatCannotGo(t *testing.T) {
 	})
 	t.Run("mount point, evict", func(t *testing.T) {
 		v := setup(t, map[string]string{"foo": "foo"})
-		dropFolder = func(dir *os.Root, name string) error {
+		dropFolder = func(dir *os.Root, name string, was fs.FileInfo) error {
 			return &os.PathError{Op: "remove", Path: name, Err: syscall.EBUSY}
 		}
 		t.Cleanup(func() { dropFolder = removeFolder })
 		if err := v.e.evict(v.binding(), "", deleteFacts{Cause: causeLost}); err != nil || v.exists("foo") || !v.exists("") {
 			t.Fatalf("evict: %v, on disk %v", err, tree(t, v.root))
-		}
-	})
-	t.Run("busy inside", func(t *testing.T) {
-		v := setup(t, map[string]string{"Sub/bar": "bar"})
-		dropFolder = func(dir *os.Root, name string) error {
-			p := filepath.Join(dir.Name(), name)
-			if p == v.path("Sub") {
-				return &os.PathError{Op: "remove", Path: p, Err: syscall.EBUSY}
-			}
-			return removeFolder(dir, name)
-		}
-		t.Cleanup(func() { dropFolder = removeFolder })
-		if err := v.e.evict(v.binding(), "", deleteFacts{Cause: causeLost}); !errors.Is(err, syscall.EBUSY) || strings.Contains(err.Error(), "still there") || v.binding().ID != v.ws {
-			t.Fatalf("evict: %v", err)
 		}
 	})
 }

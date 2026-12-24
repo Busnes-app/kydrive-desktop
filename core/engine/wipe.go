@@ -94,14 +94,29 @@ func enterSynced(dir *os.Root, name string, it *Item, waits *WipeWaits) (sub *os
 	return nil, nil
 }
 
+// absent reports whether the synced folder in it is not at name in the open folder dir, with files
+// recorded in it, or after a wipe went into it and did not remove it (leftKey); waits, if not nil, names it then.
+// Whether its disk is away or it was deleted here since cannot be told. Any other is not waited for.
+func (e *Engine) absent(dir *os.Root, name string, it *Item, waits *WipeWaits) (bool, error) {
+	if !syncedFolder(it) {
+		return false, nil
+	}
+	if _, err := dir.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	has, err := e.DB.HasFiles(it.Workspace, it.Path)
+	if has = has || e.DB.Get(leftKey(it.Workspace, it.Path)) != ""; has && waits != nil {
+		waits.Folders = append(waits.Folders, filepath.Join(dir.Name(), filepath.FromSlash(name)))
+	}
+	return has, err
+}
+
 // waitFor adds the folder of w to waits if err, of openSynced, leaves it to wait for. One that
-// was never recorded, with no synced copy in it, is not waited for, nor one this wipe emptied.
+// was never recorded, with no synced copy in it, is not waited for.
 func (e *Engine) waitFor(w Workspace, err error, waits *WipeWaits) error {
 	switch {
 	case errors.Is(err, errAway):
-		if e.DB.Get(emptiedKey(w.ID)) == "" {
-			waits.Folders = append(waits.Folders, e.dir(w))
-		}
+		waits.Folders = append(waits.Folders, e.dir(w))
 	case errors.Is(err, errUnknown):
 		if e.DB.Get(folderKey(w.ID)) == "" && e.DB.Get(madeKey(w.ID)) == "" {
 			if copies, err := e.hasCopies(w); err != nil || !copies {
@@ -115,8 +130,7 @@ func (e *Engine) waitFor(w Workspace, err error, waits *WipeWaits) error {
 	return nil
 }
 
-// waits says which folders of w a wipe would leave now. A folder in it that is not there at all
-// was deleted or moved here, and is not waited for.
+// waits says which folders of w a wipe would leave now.
 func (e *Engine) waits(w Workspace) (*WipeWaits, error) {
 	waits := &WipeWaits{}
 	root, dir, err := e.openSynced(w)
@@ -133,25 +147,26 @@ func (e *Engine) waits(w Workspace) (*WipeWaits, error) {
 		if !syncedFolder(&it) || slices.ContainsFunc(left, func(p string) bool { return strings.HasPrefix(it.Path, p+"/") }) {
 			continue
 		}
+		gone, err := e.absent(dir, it.Path, &it, waits)
+		if err != nil {
+			return waits, err
+		}
 		sub, err := enterSynced(dir, it.Path, &it, waits)
-		if closeAll(sub); sub == nil && err == nil {
+		if closeAll(sub); gone || sub == nil && err == nil {
 			left = append(left, it.Path)
 		}
 	}
 	return waits, nil
 }
 
-// emptiedKey marks, in config, a workspace folder that a wipe has emptied and removes next, so a
-// crash in between leaves nothing to wait for.
-func emptiedKey(workspace string) string { return "emptied:" + workspace }
-
 // wipe removes the synced files of w from the folder they were synced in, and moves what never
-// uploaded to Unsynced/. What it leaves to wait for is in waits; without an error, the rest is gone.
+// uploaded to Unsynced/. What it leaves to wait for is in waits; without an error, the rest is gone,
+// and with nothing to wait for the caller releases w at once (unbind).
 // Something saved in a folder meanwhile is gone through too, but a program that keeps saving there
 // does not keep the wipe busy: the next one goes on.
 func (e *Engine) wipe(w Workspace) (waits *WipeWaits, err error) {
 	for range 3 {
-		if waits, err = e.wipeOnce(w); !errors.Is(err, errLate) && !errors.Is(err, errSwapped) {
+		if waits, err = e.wipeOnce(w); !errors.Is(err, errLate) && !errors.Is(err, errSwapped) && !errors.Is(err, fs.ErrNotExist) {
 			break
 		}
 	}
@@ -182,28 +197,30 @@ func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
 	if r.asides, err = e.DB.Asides(w.ID); err != nil {
 		return waits, err
 	}
+	items, err := e.DB.Items(w.ID)
+	if err != nil {
+		return waits, err
+	}
+	r.folders = recorded(items)
 	err = r.folder(dir, "")
 	if c := e.canceled(); c != nil {
 		return waits, c
 	}
-	if err = errors.Join(err, r.sweep(dir)); err != nil || r.kept[""] {
+	if err = errors.Join(err, r.sweep(dir)); err != nil || waits.orNil() != nil {
 		return waits, err
+	} else if r.kept[""] {
+		return waits, r.late(dir)
 	}
 	if names, err := namesIn(dir); err != nil {
 		return waits, err
 	} else if len(names) > 0 {
 		return waits, fmt.Errorf("%s: %w", e.dir(w), errLate)
 	}
-	if err := e.DB.Set(emptiedKey(w.ID), "1"); err != nil {
-		return waits, err
-	}
 	dir.Close() // Windows removes no open one
 	dir = nil
-	// Another folder in its place meanwhile is not removed for it.
-	if err := r.drop(root, w.Dir, r.been[0]); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errSwapped) {
-		return waits, errors.Join(err, e.DB.Set(emptiedKey(w.ID), ""))
-	}
-	return waits, nil
+	// If it is not there any more, or another is, it was not removed here: something may have been
+	// saved in it since the last look, so it is waited for. So it is after a crash before unbind.
+	return waits, r.drop(root, w.Dir, r.been[0])
 }
 
 func aliasIn(dir *os.Root, name string) bool { return aliases && regularIn(dir, name, isAlias) }
@@ -230,7 +247,7 @@ func isAlias(f *os.File) bool {
 
 // WipeWaits is a wipe that leaves folders as they are.
 type WipeWaits struct {
-	Folders []string // not the folders that were synced, as when a disk is disconnected; the wipe goes on when they are back
+	Folders []string // missing, or not the folders that were synced, as when a disk is disconnected; the wipe goes on when they are back
 	Unsure  []string // it cannot be told whether they are
 	mounts  []string // emptied, but a disk is mounted there, so they stay; nothing waits for them
 }
@@ -238,7 +255,7 @@ type WipeWaits struct {
 func (w *WipeWaits) Error() string {
 	var s []string
 	if len(w.Folders) > 0 {
-		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but that is not the folder %s synced, as when a disk is disconnected, or a link or a file is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
+		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but the folder %s synced is not there, as when a disk is disconnected, or another one, a link or a file is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
 	}
 	for _, p := range w.Unsure {
 		s = append(s, p+": this folder can't be recognised for certain, so its files were not removed. Delete them yourself")

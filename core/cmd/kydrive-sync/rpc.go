@@ -507,7 +507,7 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 		if err := d.engine().WipeCan(); errors.As(err, &away) && len(away.Folders) == 0 {
 			return fmt.Errorf("not unlinked: %s can't recognise %s for certain, so it would not remove the files in it. Unlink and keep the files, and delete them yourself", brand.Name, strings.Join(away.Unsure, " and "))
 		} else if away != nil {
-			return fmt.Errorf("not unlinked: %s is not the folder %s synced, as when a disk is disconnected. Connect the disk, or unlink and keep the files", strings.Join(away.Folders, " and "), brand.Name)
+			return fmt.Errorf("not unlinked: %s is missing or is not the folder %s synced, as when a disk is disconnected. Connect the disk, or unlink and keep the files. If you deleted or moved the folder, let %s sync first", strings.Join(away.Folders, " and "), brand.Name, brand.Name)
 		} else if err != nil {
 			return err
 		}
