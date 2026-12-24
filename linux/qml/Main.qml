@@ -356,6 +356,31 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            // Encrypted since it was chosen: nothing syncs and every file stays.
+            Repeater {
+                model: root.linked ? (Core.status.Workspaces || []) : []
+                delegate: Banner {
+                    required property var modelData
+                    theme: root.ky
+                    kind: "warning"
+                    visible: modelData.Encrypted === true
+                    text: i18n("%1 is encrypted, and this app cannot sync encrypted files yet. Its files stay on this %2; nothing is sent or received.", modelData.Name, deviceWord)
+                          + (modelData.Unuploaded > 0 ? " " + i18np("1 file added or edited here has not uploaded.", "%1 files added or edited here have not uploaded.", modelData.Unuploaded) : "")
+                }
+            }
+
+            // A disk that can give a new file its name neither by a safe rename nor by a link.
+            Repeater {
+                model: root.linked ? (Core.status.Workspaces || []) : []
+                delegate: Banner {
+                    required property var modelData
+                    theme: root.ky
+                    kind: "warning"
+                    visible: (modelData.Unplaced || 0) > 0
+                    text: i18np("1 new file of %2 is not here: this disk cannot store new files safely. Move the sync folder to another disk to get it.", "%1 new files of %2 are not here: this disk cannot store new files safely. Move the sync folder to another disk to get them.", modelData.Unplaced || 0, modelData.Name)
+                }
+            }
+
             // Signed out: the browser signs in to the same account; the workspaces stay.
             Card {
                 theme: root.ky

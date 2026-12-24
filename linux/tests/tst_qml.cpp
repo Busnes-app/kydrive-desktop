@@ -735,6 +735,16 @@ private slots:
         QVERIFY(!clipped(control(window, QStringLiteral("Delete…"))));
         QVERIFY(click(control(window, QStringLiteral("Share with another app…"))));
         QTRY_COMPARE(m_portal.opened.value(1), QStringLiteral("/sync/Budget 2027.xlsx 1 0")); // the app list, read only
+        // The page still shows the folder as it was listed, but the core now says read only, or
+        // does not say: the file is opened to read.
+        for (const QJsonValue& now : {QJsonValue(false), QJsonValue(QJsonValue::Undefined)}) {
+            core.writable = now;
+            const int before = m_portal.opened.size();
+            QVERIFY(click(row(window, QStringLiteral("Budget 2027.xlsx"))));
+            QTRY_COMPARE(m_portal.opened.size(), before + 1);
+            QCOMPARE(m_portal.opened.last(), QStringLiteral("/sync/Budget 2027.xlsx 0 0"));
+        }
+        core.writable = true;
         QVERIFY(click(control(window, menu)));
         QVERIFY(click(control(window, QStringLiteral("Rename…"))));
         QQuickItem* name = window->activeFocusItem();
@@ -954,6 +964,17 @@ private slots:
         flick->setProperty("contentY", 420);
         QTest::qWait(100);
         save(window, QStringLiteral("phone-encrypted-list"));
+        // One chosen before it was encrypted says what stays here, and so does a disk that cannot
+        // take new files; both also in the file browser's terms.
+        core.status[QStringLiteral("Workspaces")] = QJsonArray{
+            QJsonObject{{QStringLiteral("ID"), QStringLiteral("v")}, {QStringLiteral("Name"), QStringLiteral("Sealed")}, {QStringLiteral("Encrypted"), true}, {QStringLiteral("Unuploaded"), 2}},
+            QJsonObject{{QStringLiteral("ID"), QStringLiteral("w1")}, {QStringLiteral("Name"), QStringLiteral("Docs")}, {QStringLiteral("Unplaced"), 1}}};
+        QTRY_VERIFY(shows(window, QStringLiteral("Sealed is encrypted, and this app cannot sync encrypted files yet. Its files stay on this phone; nothing is sent or received. 2 files added or edited here have not uploaded.")));
+        QVERIFY(shows(window, QStringLiteral("1 new file of Docs is not here")));
+        flick->setProperty("contentY", 0);
+        QTest::qWait(100);
+        checkFits(window, QStringLiteral("encrypted, chosen"));
+        save(window, QStringLiteral("phone-encrypted-chosen"));
         QVERIFY2(m_warnings.isEmpty(), qPrintable(m_warnings.join(QLatin1Char('\n'))));
     }
 

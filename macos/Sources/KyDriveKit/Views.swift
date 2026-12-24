@@ -116,6 +116,9 @@ public struct MenuContent: View {
         ForEach((model.status.workspaces ?? []).filter { $0.accessCheck }) { w in
             AccessCheckBanner(workspace: w, fill: true)
         }
+        ForEach((model.status.workspaces ?? []).filter { !StaysBanner.text($0).isEmpty }) { w in
+            StaysBanner(workspace: w, fill: true)
+        }
 
         KySection(Text("Workspaces on this computer")) {
             Card {
@@ -410,6 +413,27 @@ struct AccessCheckBanner: View {
         let pending = w.unuploaded == 1 ? " 1 file added or edited here has not uploaded."
             : w.unuploaded > 1 ? " " + String(w.unuploaded) + " files added or edited here have not uploaded." : ""
         return "Access to " + w.name + " is being checked; syncing is paused and its files are kept." + pending
+    }
+}
+
+// A workspace that is encrypted now, or new files that this disk cannot take.
+struct StaysBanner: View {
+    let workspace: WorkspaceStatus
+    var fill = false
+    var body: some View {
+        Banner(danger: false, verbatim: StaysBanner.text(workspace), fill: fill) { EmptyView() }
+    }
+
+    static func text(_ w: WorkspaceStatus) -> String {
+        if w.encrypted == true {
+            let pending = w.unuploaded == 1 ? " 1 file added or edited here has not uploaded."
+                : w.unuploaded > 1 ? " " + String(w.unuploaded) + " files added or edited here have not uploaded." : ""
+            return w.name + " is encrypted, and this app cannot sync encrypted files yet. Its files stay on this computer; nothing is sent or received." + pending
+        }
+        let n = w.unplaced ?? 0
+        if n == 0 { return "" }
+        return (n == 1 ? "1 new file of " + w.name + " is not here" : String(n) + " new files of " + w.name + " are not here")
+            + ": this disk cannot store new files safely. Move the sync folder to another disk to get " + (n == 1 ? "it." : "them.")
     }
 }
 

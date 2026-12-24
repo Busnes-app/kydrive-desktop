@@ -201,6 +201,9 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 		if err := e.DB.PutWorkspace(Workspace{ID: s.ID, Name: s.Name, Dir: dir, Cursor: -1}); err != nil {
 			return err
 		}
+		if err := e.DB.setReader(s.ID, s.Role == "reader"); err != nil {
+			return err
+		}
 	}
 	return nil
 }

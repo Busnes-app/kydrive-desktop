@@ -215,6 +215,11 @@ Kirigami.ScrollablePage {
             }
             Notice {
                 kind: "warning"
+                visible: page.workspaceStatus.Encrypted === true
+                text: i18n("%1 is encrypted, and this app cannot sync encrypted files yet. You can open its files here; nothing is sent or received.", page.workspaceName)
+            }
+            Notice {
+                kind: "warning"
                 visible: (page.workspaceStatus.HeldDeletes || 0) > 0
                 text: i18n("Deleted items wait for you to confirm them on the main page.")
             }

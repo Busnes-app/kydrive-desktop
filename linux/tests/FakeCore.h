@@ -36,6 +36,7 @@ public:
             socket->write(reply);
     }
     QString filePath; // Core.FilePath's answer
+    QJsonValue writable = true; // and its Writable; undefined leaves it out
 
     // The parameters of the last call of a method.
     QJsonObject last(const QString& method) const
@@ -77,7 +78,7 @@ private:
                 return;
             }
         } else if (method == QStringLiteral("Core.FilePath"))
-            result = filePath;
+            result = QJsonObject{{QStringLiteral("Path"), filePath}, {QStringLiteral("Writable"), writable}};
         else if (method == QStringLiteral("Core.Link")) {
             m_held = QJsonObject{{QStringLiteral("id"), req[QStringLiteral("id")]}, {QStringLiteral("result"), QJsonObject{}}, {QStringLiteral("error"), QJsonValue::Null}};
             return;

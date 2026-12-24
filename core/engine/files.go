@@ -60,8 +60,13 @@ func (e *Engine) writable(id string) (Workspace, error) {
 		var sealed bool
 		if sealed, err = e.DB.sealedNow(id); sealed {
 			err = errors.New("this workspace is encrypted, and this app cannot change encrypted files yet")
-		} else if err == nil && e.DB.Get(readerKey(id)) != "" {
-			err = errors.New("you can only read this workspace")
+		} else if err == nil {
+			switch _, lost := e.DB.lostMark(id); {
+			case e.DB.Get(readerKey(id)) == "1":
+				err = errors.New("you can only read this workspace")
+			case lost || e.DB.Get(readerKey(id)) != "0": // also when the record cannot be read
+				err = errors.New("whether you can change this workspace is not known right now; try again once it has synced")
+			}
 		}
 	}
 	return w, err
@@ -185,17 +190,28 @@ func (e *Engine) List(id, rel string) (Listing, error) {
 	return out, nil
 }
 
-// File is the path of one local file, for a shell to open or share.
-func (e *Engine) File(id, rel string) (string, error) {
+// Local is one local file, for a shell to open or share.
+type Local struct {
+	Path     string
+	Writable bool // as last known, at the moment of the answer: another app may be given it to edit
+}
+
+// File finds the file at rel. A shell may show a folder for hours, so what the file may be opened
+// for is said here, not in List.
+func (e *Engine) File(id, rel string) (Local, error) {
 	w, err := e.bound(id)
 	if err != nil {
-		return "", err
+		return Local{}, err
 	}
 	p, fi, err := e.inside(w, rel)
 	if err == nil && fi.IsDir() {
 		err = errors.New("that is a folder")
 	}
-	return p, err
+	if err != nil {
+		return Local{}, err
+	}
+	_, denied := e.writable(id)
+	return Local{Path: p, Writable: denied == nil}, nil
 }
 
 // Move renames the item at from to to within its workspace; nothing there is replaced.

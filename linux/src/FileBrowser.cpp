@@ -127,7 +127,9 @@ void FileBrowser::show(const QString& path, bool ask)
                      if (!error.isEmpty())
                          return setNotice(error);
                      // A shared file is handed over to read; an opened one may be edited and saved.
-                     m_portal->openFile(result.toString(), ask, !ask && !m_readOnly, [this, folder](const QString& failed) {
+                     // Whether it may be edited is the core's answer of now, not the list's of some time
+                     // ago; without a clear one it is read only.
+                     m_portal->openFile(result[QStringLiteral("Path")].toString(), ask, !ask && result[QStringLiteral("Writable")].toBool(false), [this, folder](const QString& failed) {
                          if (folder == m_folder && !failed.isEmpty())
                              setNotice(failed);
                      });

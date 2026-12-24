@@ -463,18 +463,19 @@ func (d *DB) PutItem(i Item) error {
 	return err
 }
 
-// readerKey says, in config, that this account only reads workspace, as last listed.
+// readerKey says, in config, whether this account only reads workspace, as last listed: "1", or
+// "0" if it may change it. Before any list has said so it is missing, and not known.
 func readerKey(workspace string) string { return "reader:" + workspace }
 
 func (d *DB) setReader(workspace string, on bool) error {
-	if on == (d.Get(readerKey(workspace)) != "") {
+	v := "0"
+	if on {
+		v = "1"
+	}
+	if d.Get(readerKey(workspace)) == v {
 		return nil
 	}
-	if on {
-		return d.Set(readerKey(workspace), "1")
-	}
-	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, readerKey(workspace))
-	return err
+	return d.Set(readerKey(workspace), v)
 }
 
 // sealedPrefix marks, in config, what is encrypted (api.Marks). A mark outlives the binding of

@@ -314,7 +314,7 @@ sealed class MainWindow : Window
     // The large-delete guard: deletes wait here until the user answers.
     void RenderHeld(WorkspaceStatus[] workspaces)
     {
-        var waiting = workspaces.Where(w => w.HeldDeletes > 0 || w.AccessCheck).ToList();
+        var waiting = workspaces.Where(w => w.HeldDeletes > 0 || w.AccessCheck || w.StaysText() != "").ToList();
         var key = string.Join("\n", waiting);
         if (key == heldKey)
             return;
@@ -327,6 +327,14 @@ sealed class MainWindow : Window
                 IsOpen = true,
                 IsClosable = false,
                 Message = w.AccessCheckText(),
+            });
+        foreach (var w in waiting.Where(w => w.StaysText() != ""))
+            held.Children.Add(new InfoBar
+            {
+                Severity = InfoBarSeverity.Warning,
+                IsOpen = true,
+                IsClosable = false,
+                Message = w.StaysText(),
             });
         foreach (var w in waiting.Where(w => w.HeldDeletes > 0))
             held.Children.Add(new InfoBar

@@ -679,8 +679,9 @@ func (c *Core) Files(in FileArgs, out *engine.Listing) error {
 	return err
 }
 
-// FilePath answers where a synced file is, for the shell to open or share.
-func (c *Core) FilePath(in FileArgs, out *string) error {
+// FilePath answers where a synced file is, for the shell to open or share, and whether another app
+// may be given it to edit.
+func (c *Core) FilePath(in FileArgs, out *engine.Local) error {
 	p, err := c.d.engine().File(in.Workspace, in.Path)
 	*out = p
 	return err
