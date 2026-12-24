@@ -417,9 +417,17 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(sock), 10000);
         CoreClient client(sock, QStringLiteral("/nonexistent/kydrive-sync"));
         client.refresh();
+#if KY_KROTRI
+        // It is KyDrive's, which has nothing to do with this app.
+        QTRY_VERIFY(client.error().startsWith(QStringLiteral("An older " KY_BRAND_NAME)));
+        QVERIFY(!old.waitForFinished(500));
+        old.terminate();
+        QVERIFY(old.waitForFinished());
+#else
         QTRY_COMPARE_WITH_TIMEOUT(old.state(), QProcess::NotRunning, 10000);
         QCOMPARE(old.exitStatus(), QProcess::NormalExit);
         QCOMPARE(client.error().startsWith(QStringLiteral("An older " KY_BRAND_NAME)), false);
+#endif
     }
 
     // A shell upgraded alone starts the same older core again: it is not asked to quit again.

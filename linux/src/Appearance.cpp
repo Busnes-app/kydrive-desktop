@@ -165,15 +165,19 @@ void Appearance::save()
     emit changed();
 }
 
-// System follows the desktop. GNOME and Phosh report no preference for their light style, so an
-// unknown scheme goes by the platform's own window colour.
 bool Appearance::dark() const
 {
     if (m_choice.mode != QLatin1String("system"))
         return m_choice.mode == QLatin1String("dark");
-    const Qt::ColorScheme scheme = QGuiApplication::styleHints()->colorScheme();
+    return dark(QGuiApplication::styleHints()->colorScheme(), QGuiApplication::palette());
+}
+
+// System follows the desktop. GNOME and Phosh report no preference for their light style, so an
+// unknown scheme goes by the platform's own window colour.
+bool Appearance::dark(Qt::ColorScheme scheme, const QPalette& palette)
+{
     if (scheme == Qt::ColorScheme::Unknown)
-        return QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
+        return palette.color(QPalette::Window).lightness() < 128;
     return scheme == Qt::ColorScheme::Dark;
 }
 

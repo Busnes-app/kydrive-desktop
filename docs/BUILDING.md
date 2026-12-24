@@ -66,6 +66,8 @@ without it that works, for development.
 
 `scripts/flatpak.sh KyDrive-linux.flatpak` builds KyDrive's Flatpak bundle, for the architecture it
 runs on; `KY_BRAND=krotri scripts/flatpak.sh KrotriDrive.flatpak` builds Krotri Drive's.
+The file appears only once `scripts/check-channel.py` has passed it; a build that fails leaves none, not even an
+older one. A second build in the same checkout or into the same folder is refused.
 
 Needs CMake 3.21+, Ninja, a C++20 compiler, Qt 6.5+, Kirigami, KI18n, KDBusAddons and KStatusNotifierItem (KF6). The Flatpak
 manifest is `linux/packaging/flatpak/com.kysecurity.drive.yml`. Install the released bundle with

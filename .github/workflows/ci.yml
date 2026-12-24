@@ -176,7 +176,20 @@ jobs:
             qml6-module-org-kde-kirigami dbus-daemon
       - run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKY_BRAND=${{ matrix.brand }}
       - run: cmake --build build
+      # A core as people have it: the window ends an older one after an update.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Build the released core
+        run: |
+          git fetch --depth=1 origin tag v0.6.0
+          mkdir "$RUNNER_TEMP/old" && git -C .. archive v0.6.0 core | tar -x -C "$RUNNER_TEMP/old"
+          cd "$RUNNER_TEMP/old/core" && CGO_ENABLED=0 go build ./cmd/kydrive-sync # the window looks at its name
+          echo "KYDRIVE_OLD_SYNC_BIN=$PWD/kydrive-sync" >> "$GITHUB_ENV"
       - run: ctest --test-dir build --output-on-failure --parallel 4
+      - name: No test was skipped
+        run: tests/no-skips.sh build
 
   # Both apps build with scripts/flatpak.sh. Releases publish KyDrive only; Krotri Drive is an
   # artifact under another file name, which the release job does not collect.
@@ -206,6 +219,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils appstream desktop-file-utils ostree
       - name: Test the channel check
         run: python3 -I scripts/test_channel.py
+      - name: Test the build script
+        run: python3 -I scripts/test_flatpak.py
       - name: Install runtime and SDK
         run: |
           flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -237,6 +252,28 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.file }}
           if-no-files-found: error
+
+  # The two finished bundles as people get them, side by side.
+  two-apps:
+    name: Both apps on one bus and keyring
+    needs: flatpak
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '*-flatpak'
+          merge-multiple: true
+      - name: Install flatpak and the runtime
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak dbus-daemon python3-gi
+          flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak --user install -y --noninteractive flathub org.kde.Platform//6.11
+      - run: /usr/bin/python3 linux/tests/two-apps.py KyDrive-linux.flatpak KrotriDrive-linux-unreleased.flatpak
 
   macos-shell:
     needs: core-tests
@@ -486,7 +523,7 @@ jobs:
   # A v* tag publishes every package to a GitHub Release, once all jobs pass. The tag must
   # match the version in the CMake project, metainfo, Info.plist and MSIX manifest.
   release:
-    needs: [core-tests, core-checks, core-other, real-server, linux-shell, flatpak, macos-shell, macos-sign, windows-shell]
+    needs: [core-tests, core-checks, core-other, real-server, linux-shell, flatpak, two-apps, macos-shell, macos-sign, windows-shell]
     # macos-sign is skipped, not failed, when signing is not configured.
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
@@ -556,7 +593,7 @@ jobs:
 
   core:
     name: core (ubuntu-24.04)
-    needs: [core-tests, core-checks, core-other, real-server, linux-shell, flatpak, macos-shell, windows-shell]
+    needs: [core-tests, core-checks, core-other, real-server, linux-shell, flatpak, two-apps, macos-shell, windows-shell]
     if: (always()) && github.event.pull_request.draft != true
     permissions: {}
     runs-on: ubuntu-latest
