@@ -190,10 +190,17 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 						p.late = nil
 					}
 					late(when == "before the pull")
+					made := v.serverFolders()["Sub"]
 					if a.do != nil {
 						a.do(v)
 					}
-					v.reopen() // the program ended meanwhile
+					scan := func() []entry {
+						all, err := v.e.scan(Workspace{ID: v.ws, Dir: "Docs"})
+						then(v, err)
+						return all
+					}
+					dirs := foldersIn(scan()) // as the person left them
+					v.reopen()                // the program ended meanwhile
 					v.via(p.URL)
 					v.e.Sync(t.Context())
 					late(true)
@@ -217,8 +224,7 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 						t.Errorf("the server has %v, want %v", got, want)
 					}
 					here := map[string]string{}
-					entries, err := v.e.scan(Workspace{ID: v.ws, Dir: "Docs"})
-					then(v, err)
+					entries := scan()
 					for _, n := range entries {
 						if !n.dir() {
 							here[n.rel] = v.read(n.rel)
@@ -227,9 +233,13 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 					if !maps.Equal(here, want) {
 						t.Errorf("here is %v, want %v", here, want)
 					}
-					// Nor is a folder left there that was renamed or deleted here meanwhile.
-					if there, dirs := v.serverFolders(), foldersIn(entries); !slices.Equal(there, dirs) {
-						t.Errorf("the server has the folders %v, here are %v", there, dirs)
+					// Nor does a folder come back that was renamed or deleted here meanwhile.
+					if there, here := slices.Sorted(maps.Keys(v.serverFolders())), foldersIn(entries); !slices.Equal(there, dirs) || !slices.Equal(here, dirs) {
+						t.Errorf("the server has the folders %v, here are %v, want %v", there, here, dirs)
+					}
+					// The new folder is the one the server made, not another beside its trashed one.
+					if is := v.serverFolders()[map[string]string{"nothing": "Sub", "renamed": "Sub2"}[what]]; made != "" && is != made && what != "deleted" {
+						t.Errorf("the folder is %q, the server had made %q", is, made)
 					}
 					if op.id != "" && what != "deleted" {
 						it, err := v.e.DB.Item(ids[op.id])
@@ -262,8 +272,8 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 	}
 }
 
-// serverFolders are the paths of all folders of the workspace on the server.
-func (v *env) serverFolders() []string {
+// serverFolders are the IDs of all folders of the workspace on the server, by path.
+func (v *env) serverFolders() map[string]string {
 	v.t.Helper()
 	all, after := map[string]api.Folder{}, ""
 	for {
@@ -278,15 +288,14 @@ func (v *env) serverFolders() []string {
 			break
 		}
 	}
-	out := []string{}
-	for _, f := range all {
+	out := map[string]string{}
+	for id, f := range all {
 		p := f.Name
 		for up, ok := all[f.Parent]; ok; up, ok = all[up.Parent] {
 			p = path.Join(up.Name, p)
 		}
-		out = append(out, p)
+		out[p] = id
 	}
-	slices.Sort(out)
 	return out
 }
 
