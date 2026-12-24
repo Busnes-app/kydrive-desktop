@@ -954,6 +954,15 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	defer os.Remove(tmp.Name())
+	if missing(p) {
+		if err := e.canPlace(w, tmp.Name()); errors.Is(err, errNoSafeMove) {
+			tmp.Close()
+			return e.unplaced(w, f, rel)
+		} else if err != nil {
+			tmp.Close()
+			return err
+		}
+	}
 	err = e.plain[w.ID].Download(ctx, f, tmp)
 	if err == nil {
 		err = tmp.Sync()
@@ -1025,45 +1034,101 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	} else {
 		return err
 	}
-	if err := rename(tmp.Name(), p); errors.Is(err, fs.ErrExist) {
+	if err := rename(tmp.Name(), p); errors.Is(err, errNoSafeMove) {
+		return e.unplaced(w, f, rel)
+	} else if errors.Is(err, fs.ErrExist) {
 		_, err := e.DB.AddRetry(w.ID, f) // taken meanwhile; the next pass decides again
 		return err
 	} else if err != nil {
 		return err
 	}
 	syncDir(filepath.Dir(p))
-	if fi, err := os.Lstat(p); err == nil && !os.SameFile(fi, tfi) && fi.Size() == tfi.Size() && fi.ModTime().Equal(tfi.ModTime()) {
-		tfi, id, ct = fi, inode(p, fi), ctime(p, fi) // written again (placeNew)
-	}
 	return e.record(w, f, rel, tfi, id, ct)
 }
 
-// placeNew moves tmp, a finished copy this app made, to the free name p. Where the disk has no
-// safe move (renameNew) it is written again as a new file, which replaces nothing either: only
-// this app uses tmp, so nothing saved under that name can be lost.
+// placeNew gives tmp, a finished copy this app made, the free name p in one step: by a rename that
+// refuses a taken name, or on a disk without one by a hard link, which refuses it too (the caller
+// removes tmp). So p never holds half a file, not even after a crash, and nothing is replaced. A
+// disk that can do neither leaves p as it is (errNoSafeMove).
 func placeNew(tmp, p string) error {
-	err := renameNew(tmp, p)
-	if !errors.Is(err, errNoSafeMove) {
-		return err
-	}
-	f, err := os.Open(tmp)
+	fi, err := os.Lstat(tmp)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	fi, err := f.Stat()
+	if err = renameNew(tmp, p); errors.Is(err, errNoSafeMove) {
+		if lerr := linkNew(tmp, p); lerr == nil || errors.Is(lerr, fs.ErrExist) {
+			err = lerr
+		}
+	}
+	if err != nil {
+		// A network disk can do it and say no, when its answer was lost and it was asked again.
+		if now, lerr := os.Lstat(p); lerr == nil && os.SameFile(now, fi) {
+			return nil
+		}
+		if errors.Is(err, fs.ErrExist) {
+			return fs.ErrExist
+		}
+	}
+	return err
+}
+
+// linkNew is replaced only by tests, for a disk without hard links.
+var linkNew = os.Link
+
+const unplacedWhy = "not downloaded: this disk has no way to give a new file its name in one step (as exFAT and FAT on a Mac), and without one half a file could be sent as yours. Files already here still sync. To get the new ones, move the sync folder to another disk"
+
+// canPlace probes, once a finished download could not get its name in this workspace, whether
+// the disk can do it now, so that nothing is downloaded again for nothing. tmp is empty.
+func (e *Engine) canPlace(w Workspace, tmp string) error {
+	if !e.Memory.has(w.ID + "/unplaced") {
+		return nil
+	}
+	probe := strings.TrimSuffix(tmp, ".tmp") + "-probe.tmp"
+	defer os.Remove(probe)
+	if err := placeNew(tmp, probe); err != nil {
+		return err
+	}
+	e.Memory.clear(w.ID + "/unplaced")
+	if !missing(tmp) {
+		return nil
+	}
+	return renameNew(probe, tmp)
+}
+
+// unplaced keeps f for later and lists it: this disk cannot give it its name (errNoSafeMove).
+func (e *Engine) unplaced(w Workspace, f api.File, rel string) error {
+	if _, err := e.DB.AddRetry(w.ID, f); err != nil {
+		return err
+	}
+	if e.Memory.once(w.ID + "/unplaced") {
+		e.warn("New files of %s cannot be stored in its folder and are listed as %s", w.Name, unplacedWhy)
+	}
+	return e.DB.AddIssueOnce(w.ID, rel, unplacedKind, unplacedWhy)
+}
+
+// placed takes off that list what has arrived, moved or gone from the server since.
+func (e *Engine) placed(w Workspace) error {
+	n, err := e.DB.Unplaced(w.ID)
+	if err != nil || n == 0 {
+		return err
+	}
+	retries, err := e.DB.Retries(w.ID)
 	if err != nil {
 		return err
 	}
-	dir, err := os.OpenRoot(filepath.Dir(p))
-	if err != nil {
-		return err
+	still := map[string]bool{}
+	for _, f := range retries {
+		dir := ""
+		if p, err := e.DB.Item(f.Parent); err != nil {
+			return err
+		} else if p != nil {
+			dir = p.Path
+		}
+		if f.Digest != "" {
+			still[path.Join(dir, f.Name)] = true
+		}
 	}
-	defer dir.Close()
-	if err := copyNew(f, dir, filepath.Base(p)); err != nil {
-		return err
-	}
-	return dir.Chtimes(filepath.Base(p), fi.ModTime(), fi.ModTime())
+	return e.DB.SetUnplaced(w.ID, still)
 }
 
 // syncDir makes a new name in dir survive a power cut. The record of a download or a new folder

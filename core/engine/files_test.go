@@ -309,6 +309,39 @@ func TestAddLeavesThePassItsContext(t *testing.T) {
 	}
 }
 
+// A long copy runs beside passes. What happened to the workspace meanwhile decides whether the
+// finished file gets its name; if not, nothing of it is left.
+func TestAddAsksAgainBeforeTheFileAppears(t *testing.T) {
+	for name, meanwhile := range map[string]func(v *env){
+		"encrypted": func(v *env) { v.e.DB.Seal(v.ws) },
+		"read only": func(v *env) { v.e.DB.setReader(v.ws, true) },
+		"unchosen": func(v *env) {
+			if err := v.e.Choose(context.Background(), nil); err != nil {
+				v.t.Error(err)
+			}
+		},
+		"folder moved": func(v *env) { os.Rename(v.path("In"), v.path("Elsewhere")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setupOn(t, newFake(t), map[string]string{"In/a.txt": "a"})
+			src := filepath.Join(t.TempDir(), "new.txt")
+			if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { testBeforeAdd = nil }()
+			testBeforeAdd = func() { testBeforeAdd = nil; meanwhile(v) }
+			if err := v.e.Add(context.Background(), v.ws, "In", src); err == nil {
+				t.Error("added")
+			}
+			for _, rel := range tree(t, v.root) {
+				if strings.Contains(rel, "new") {
+					t.Errorf("%s is there", rel)
+				}
+			}
+		})
+	}
+}
+
 // Files added or moved to one name at the same moment never replace each other.
 func TestOneNameAtOnceReplacesNothing(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})

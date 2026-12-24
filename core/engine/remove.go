@@ -484,8 +484,27 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 	return true, nil
 }
 
-// copyNew writes the content of f to the new file base in the open folder to.
+// copyNew writes the content of f to the new file base in the open folder to, which has that name
+// only once it is whole. A disk that can do that neither by a rename nor by a link gets it written
+// under the name at once: it is kept in Unsynced/ or as an aside, which nothing uploads, and f is
+// the last there is of it.
 func copyNew(f *os.File, to *os.Root, base string) error {
+	tmp := ".kydrive-" + crand.Text() + ".tmp"
+	if err := writeNew(f, to, tmp); err != nil {
+		return err
+	}
+	defer to.Remove(tmp)
+	err := renameNewTo(to, tmp, to, base)
+	if !errors.Is(err, errNoSafeMove) {
+		return err
+	}
+	if err = to.Link(tmp, base); err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return writeNew(f, to, base)
+}
+
+func writeNew(f *os.File, to *os.Root, base string) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}

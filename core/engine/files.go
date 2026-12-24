@@ -251,6 +251,9 @@ func (e *Engine) Delete(ctx context.Context, id, rel string) error {
 	return e.evict(w, rel, deleteFacts{Cause: causeDeleted})
 }
 
+// testBeforeAdd, set only by tests, runs once the copy is whole, before it gets its name.
+var testBeforeAdd func()
+
 // Add copies the file at source into the folder rel of a workspace under its own name, or a
 // numbered one if that is taken. The copy appears complete or not at all.
 func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
@@ -294,6 +297,21 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 	if err != nil {
 		return err
 	}
+	if testBeforeAdd != nil {
+		testBeforeAdd()
+	}
+	// No lock against a running pass, which would wait for a long copy: the scan does not see the
+	// copy until it has its name, and that is one step that replaces nothing, as when a file
+	// manager moves one here. But what allowed it may have changed during the copy.
+	if _, err := e.writable(id); err != nil {
+		return err
+	}
+	if now, err := e.folder(w, rel); err != nil || now != dir {
+		return cmpErr(err, errors.New("its folder was moved meanwhile"))
+	}
 	_, err = moveFree(tmp.Name(), filepath.Join(dir, name), placeNew)
+	if errors.Is(err, errNoSafeMove) {
+		return errors.New(name + " was not added: this disk has no way to give a new file its name in one step. Copy it into the folder with your file manager")
+	}
 	return err
 }

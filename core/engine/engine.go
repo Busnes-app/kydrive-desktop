@@ -464,6 +464,9 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		if err != nil {
 			return err
 		}
+		if err := e.placed(w); err != nil {
+			return err
+		}
 		if !local {
 			continue
 		}

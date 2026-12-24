@@ -53,6 +53,7 @@ type WorkspaceStatus struct {
 	HeldMissing   bool   // the workspace folder itself is missing, as when its disk is not connected
 	AccessCheck   bool   // access is being checked: nothing syncs, every file is kept
 	Encrypted     bool   // it, or its whole server, is encrypted: nothing syncs, every file is kept
+	Unplaced      int    // new files of the server's that this disk cannot take
 	Unuploaded    int    // while AccessCheck or Encrypted: files added or edited here that have not uploaded
 }
 
@@ -69,8 +70,10 @@ func (c *Core) Status(_ struct{}, out *Status) error {
 	for _, w := range ws {
 		checking, unuploaded := d.db.AccessCheck(w.ID)
 		s := WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded}
+		var perr error
+		s.Unplaced, perr = d.db.Unplaced(w.ID)
 		sealed, unsent, serr := d.db.Encrypted(w.ID)
-		if err = errors.Join(err, serr); sealed {
+		if err = errors.Join(err, perr, serr); sealed {
 			// Nothing it was asked about can be sent.
 			s.Encrypted, s.HeldDeletes, s.Unuploaded = true, 0, max(unsent, unuploaded)
 		} else if w.Deletes > 0 {

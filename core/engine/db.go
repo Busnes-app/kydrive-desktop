@@ -339,6 +339,9 @@ func (d *DB) DropWorkspace(id string) error {
 	if _, err := d.SetWaiting(id, nil); err != nil {
 		return err
 	}
+	if err := d.SetUnplaced(id, nil); err != nil {
+		return err
+	}
 	_, err = d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
 	return err
 }
@@ -628,6 +631,26 @@ func (d *DB) AddIssue(workspace, path, kind, detail string) error {
 // DropIssue takes an issue that is settled off the list.
 func (d *DB) DropIssue(workspace, path, detail string) error {
 	_, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND path=? AND detail=?`, workspace, path, detail)
+	return err
+}
+
+// unplacedKind lists a new file of the server's that this disk cannot take (Engine.unplaced).
+const unplacedKind = "unplaced"
+
+// Unplaced counts those of workspace.
+func (d *DB) Unplaced(workspace string) (n int, err error) {
+	err = d.db.QueryRow(`SELECT count(*) FROM issues WHERE workspace=? AND kind=?`, workspace, unplacedKind).Scan(&n)
+	return n, err
+}
+
+// SetUnplaced takes the listed ones that are not in still, by path, off the list.
+func (d *DB) SetUnplaced(workspace string, still map[string]bool) error {
+	issues, err := d.Issues()
+	for _, i := range issues {
+		if i.Workspace == workspace && i.Kind == unplacedKind && !still[i.Path] {
+			err = errors.Join(err, d.DropIssue(workspace, i.Path, i.Detail))
+		}
+	}
 	return err
 }
 
