@@ -15,8 +15,9 @@ KY, KROTRI = APPS["ky"]["id"], APPS["krotri"]["id"]
 
 
 class Channel(unittest.TestCase):
-    def repo(self, *apps):
-        """An OSTree repository with these (app ID, name) builds, and the debug ref a build also exports."""
+    def repo(self, *apps, window=None, core=None):
+        """An OSTree repository with these (app ID, name) builds, and the debug ref a build also exports.
+        window and core name the app whose program is inside, the build's own by default."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "repo"
@@ -26,6 +27,10 @@ class Channel(unittest.TestCase):
             entry = tree / f"export/share/applications/{app_id}.desktop"
             entry.parent.mkdir(parents=True)
             entry.write_text(f"[Desktop Entry]\nName={name}\n")
+            own = "krotri" if app_id == KROTRI else "ky"
+            (tree / "files/bin").mkdir(parents=True)
+            (tree / "files/bin" / APPS[own]["app"]).write_bytes(b"\x7fELF" + APPS[window or own]["id"].encode("utf-16-le"))
+            (tree / "files/bin" / APPS[own]["core"]).write_text(f"\x7fELFanother {APPS[core or own]['core']} is already running")
             for ref in (f"app/{app_id}/x86_64/master", f"runtime/{app_id}.Debug/x86_64/master"):
                 subprocess.run(["ostree", f"--repo={path}", "commit", f"--branch={ref}", f"--tree=dir={tree}"],
                                check=True, stdout=subprocess.DEVNULL)
@@ -49,6 +54,14 @@ class Channel(unittest.TestCase):
 
     def test_krotri_beside_kydrive(self):
         self.refused("is not", "ky", self.repo((KY, "KyDrive"), (KROTRI, "Krotri Drive")))
+
+    def test_the_other_apps_window_inside(self):
+        self.refused("kydrive-desktop is not", "ky", self.repo((KY, "KyDrive"), window="krotri"))
+        self.refused("krotri-drive is not", "krotri", self.repo((KROTRI, "Krotri Drive"), window="ky"))
+
+    def test_the_other_apps_core_inside(self):
+        self.refused("kydrive-sync is not", "ky", self.repo((KY, "KyDrive"), core="krotri"))
+        self.refused("krotri-drive-sync is not", "krotri", self.repo((KROTRI, "Krotri Drive"), core="ky"))
 
     def test_nothing_to_publish(self):
         self.refused("no app", "ky", self.repo())
