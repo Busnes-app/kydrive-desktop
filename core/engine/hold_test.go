@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -39,78 +42,170 @@ func filesNow(t *testing.T, root string) map[string]string {
 	return out
 }
 
-// The folder can go to another app at any moment of a pass. From the first refusal on, nothing in
-// it changes, whichever step comes next; and once it is free again the work is done.
+// The folder can go to another app at any moment: at each question, during each answer of the
+// server, during each long read and after each removal. From then on nothing in it changes, and
+// nobody is told about a file that could not sync. Once the folder is free again the work is done,
+// and what the person had is there.
 func TestNothingChangesOnceTheFolderIsAnotherApps(t *testing.T) {
 	refused := errors.New("another app")
-	run := func(t *testing.T, at int) (asked int) {
-		f := newFake(t)
-		v := setupOn(t, f, map[string]string{"new.txt": "1", "moved.txt": "2", "gone.txt": "3", "both.txt": "4", "Old/in.txt": "5", "Away/x.txt": "6", "edited.txt": "7"})
-		f.Put(t, v.ws, "new.txt", []byte("a new version"))
-		f.Rename(t, v.ws, "moved.txt", "elsewhere.txt")
-		f.Remove(t, v.ws, "gone.txt")
-		f.Remove(t, v.ws, "edited.txt")
-		f.Put(t, v.ws, "both.txt", []byte("theirs"))
-		f.Rename(t, v.ws, "Old", "New")
-		f.Remove(t, v.ws, "Away")
-		f.Put(t, v.ws, "Sub/Deep/added.txt", []byte("added"))
-		v.write("both.txt", "mine")
-		v.write("edited.txt", "my edit")
-		var then map[string]string
-		v.e.Hold = func() error {
-			if asked++; at > 0 && asked >= at {
-				if then == nil {
-					then = filesNow(t, v.root)
-				}
-				return refused
+	put := func(rel, data string) func(v *env) { return func(v *env) { v.r.Put(v.t, v.ws, rel, []byte(data)) } }
+	write := func(rel, data string) func(v *env) { return func(v *env) { v.write(rel, data) } }
+	gone := func(rel string) func(v *env) { return func(v *env) { v.r.Remove(v.t, v.ws, rel) } }
+	named := func(rel, to string) func(v *env) { return func(v *env) { v.r.Rename(v.t, v.ws, rel, to) } }
+	all := func(do ...func(v *env)) func(v *env) {
+		return func(v *env) {
+			for _, f := range do {
+				f(v)
 			}
-			return nil
 		}
-		err := v.e.Sync(t.Context())
-		if at == 0 {
-			if err != nil {
-				t.Fatal(err)
+	}
+	files := map[string]string{"a.txt": "a", "Old/in.txt": "in", "Old/on.txt": "on", "Old/Sub/deep.txt": "deep"}
+	pass := func(v *env) error { return v.e.Sync(v.t.Context()) }
+	for name, c := range map[string]struct {
+		before func(v *env)
+		do     func(v *env) error
+		want   []string // these contents are here in the end
+		least  int      // moments: fewer means that the test looks at less than it did
+	}{
+		"a new file":            {put("n.txt", "new"), pass, []string{"a", "in", "new"}, 6},
+		"a new version":         {put("a.txt", "a2"), pass, []string{"a2", "in"}, 6},
+		"a new folder":          {put("New/Sub/n.txt", "new"), pass, []string{"a", "in", "new"}, 8},
+		"a file renamed":        {named("a.txt", "b.txt"), pass, []string{"a", "in"}, 5},
+		"a folder renamed":      {named("Old", "New"), pass, []string{"a", "in", "on", "deep"}, 5},
+		"a file removed":        {gone("a.txt"), pass, []string{"in", "on"}, 7},
+		"a folder removed":      {gone("Old"), pass, []string{"a"}, 12},
+		"an edited one removed": {all(gone("Old"), write("Old/on.txt", "mine")), pass, []string{"a", "mine"}, 10},
+		"both edited":           {all(put("a.txt", "theirs"), write("a.txt", "mine")), pass, []string{"mine", "theirs"}, 6},
+		"its folder is gone here": {all(put("Old/in.txt", "in2"), func(v *env) { os.RemoveAll(v.path("Old")) }),
+			pass, []string{"a", "in2"}, 6},
+		"a name given away": {all(named("a.txt", "b.txt"), write("b.txt", "mine")), pass, []string{"a", "mine"}, 8},
+		"put back":          {func(v *env) { v.crashAside("a.txt") }, pass, []string{"a", "in"}, 4},
+		"put in Unsynced":   {func(v *env) { v.crashAside("a.txt"); v.write("a.txt", "mine") }, pass, []string{"a", "mine"}, 4},
+		"no longer chosen": {write("Old/on.txt", "mine"), func(v *env) error {
+			// What could not go is said in the messages, and goes later.
+			if err := v.e.Choose(v.t.Context(), nil); err != nil {
+				return err
 			}
-			return asked
+			return v.e.Sync(v.t.Context())
+		}, []string{"mine"}, 12},
+		"wiped": {write("Old/on.txt", "mine"), func(v *env) error {
+			if err := v.e.DB.Set(wipeKey, wipeConfirmed); err != nil {
+				return err
+			}
+			return v.e.ResumeWipe()
+		}, []string{"mine"}, 12},
+		"moved by the person": {func(*env) {}, func(v *env) error { return v.e.Move(v.ws, "a.txt", "Old/a.txt") }, []string{"a", "in"}, 1},
+		"deleted by the person": {write("Old/on.txt", "mine"), func(v *env) error {
+			return v.e.Delete(v.t.Context(), v.ws, "Old")
+		}, []string{"a", "mine"}, 10},
+		"added by the person": {func(*env) {}, func(v *env) error {
+			from := filepath.Join(v.t.TempDir(), "added.txt")
+			if err := os.WriteFile(from, []byte("added"), 0o600); err != nil {
+				return err
+			}
+			return v.e.Add(v.t.Context(), v.ws, "Old", from)
+		}, []string{"a", "in", "added"}, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := takenAt(t, files, c.before, c.do, c.want, 0, refused)
+			if n < c.least {
+				t.Fatalf("only %d moments", n)
+			}
+			for at := 1; at <= n; at++ {
+				takenAt(t, files, c.before, c.do, c.want, at, refused)
+			}
+		})
+	}
+}
+
+// takenAt runs do while another app takes the folder at the moment at (0: never), and counts them.
+func takenAt(t *testing.T, files map[string]string, before func(*env), do func(*env) error, want []string, at int, refused error) int {
+	f := newFake(t)
+	v := setupOn(t, f, files)
+	before(v)
+	var mu sync.Mutex
+	moments, what, then := 0, "", map[string]string(nil)
+	moment := func(now string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if moments++; moments == at {
+			what, then = now, filesNow(t, v.root)
 		}
-		if !errors.Is(err, refused) {
-			t.Errorf("refused at step %d, and the pass ended with %v", at, err)
+	}
+	defer func(a, b, c, d, e func()) {
+		testAfterAside, testBeforeDiscard, testAfterDiscard, testBeforeSweep, testBeforeAdd = a, b, c, d, e
+	}(testAfterAside, testBeforeDiscard, testAfterDiscard, testBeforeSweep, testBeforeAdd)
+	testAfterAside = func() { moment("once it is aside") }
+	testBeforeDiscard = func() { moment("once it was read") }
+	testAfterDiscard = func() { moment("once one was removed") }
+	testBeforeSweep = func() { moment("once the files are gone") }
+	testBeforeAdd = func() { moment("once it was copied") }
+	f.mu.Lock()
+	f.answer = func(_ http.ResponseWriter, r *http.Request) bool { moment(r.Method + " " + r.URL.Path); return false }
+	f.mu.Unlock()
+	v.e.Hold = func() error {
+		moment("the question")
+		mu.Lock()
+		defer mu.Unlock()
+		if then != nil {
+			return refused
+		}
+		return nil
+	}
+	err := do(v)
+	f.mu.Lock()
+	f.answer = nil
+	f.mu.Unlock()
+	v.e.Hold = nil
+	if at == 0 && err != nil {
+		t.Fatal(err)
+	}
+	if at > 0 {
+		if err != nil && !errors.Is(err, refused) {
+			t.Errorf("taken at %d (%s): it ended with %v", at, what, err)
 		}
 		now := filesNow(t, v.root)
 		for p, h := range then {
-			// The one it was about to remove goes back under its name: nothing else may.
-			if strings.HasPrefix(filepath.Base(p), asidePrefix) {
-				delete(then, p)
-				for q := range now {
-					if _, ok := then[q]; !ok && filepath.Dir(q) == filepath.Dir(p) && now[q] == h {
-						delete(now, q)
-					}
+			// The one that was aside at that moment is back under its name: nothing else moved.
+			if _, still := now[p]; still || !strings.HasPrefix(filepath.Base(p), asidePrefix) {
+				continue
+			}
+			for q := range now {
+				if _, ok := then[q]; !ok && filepath.Dir(q) == filepath.Dir(p) && now[q] == h {
+					delete(then, p)
+					delete(now, q)
 				}
 			}
 		}
 		if !maps.Equal(then, now) {
-			t.Errorf("refused at step %d, and the folder changed:\n%v\n%v", at, then, now)
+			t.Errorf("taken at %d (%s), and the folder changed:\n%v\n%v", at, what, then, now)
 		}
-		v.e.Hold = nil
-		for range 3 {
-			v.e.Sync(t.Context())
+		msgs, err := v.e.DB.Activity(0)
+		if err != nil {
+			t.Fatal(err)
 		}
+		for _, m := range msgs {
+			if strings.HasPrefix(m.Message, "Could not ") && strings.Contains(m.Message, refused.Error()) {
+				t.Errorf("taken at %d (%s), and told about one file: %s", at, what, m.Message)
+			}
+		}
+	}
+	var lost []string
+	for range 5 {
+		v.e.Sync(t.Context())
 		texts := map[string]bool{}
 		for _, h := range filesNow(t, v.root) {
 			texts[h] = true
 		}
-		for _, want := range []string{"a new version", "2", "theirs", "mine", "my edit", "5", "added"} {
-			if !texts[fmt.Sprintf("%x", sha256.Sum256([]byte(want)))] {
-				t.Errorf("refused at step %d: %q is not there afterwards", at, want)
-			}
+		lost = slices.DeleteFunc(slices.Clone(want), func(w string) bool {
+			return texts[fmt.Sprintf("%x", sha256.Sum256([]byte(w)))] || at > 0 && w == "added" // that one the person adds again
+		})
+		if len(lost) == 0 {
+			break
 		}
-		return asked
 	}
-	n := run(t, 0)
-	if n < 12 {
-		t.Fatalf("only %d questions in a pass that changes ten things", n)
+	if len(lost) > 0 {
+		t.Errorf("taken at %d (%s): %q are not there afterwards: %v", at, what, lost, tree(t, v.root))
 	}
-	for at := 1; at <= n; at++ {
-		t.Run(fmt.Sprint(at), func(t *testing.T) { t.Parallel(); run(t, at) })
-	}
+	return moments
 }

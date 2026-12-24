@@ -1288,7 +1288,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		if !r.kept[rel] {
 			closeAll(dir) // Windows removes no open one
 			dir = nil
-			if err := r.drop(in, name, r.been[0]); err != nil && r.whole {
+			if err := r.drop(in, name, r.been[0]); err != nil && (r.whole || isNotHeld(err)) {
 				return went(e.dir(w), err)
 			}
 		}

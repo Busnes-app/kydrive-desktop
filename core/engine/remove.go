@@ -235,7 +235,9 @@ func (r *remover) folder(dir *os.Root, rel string) error {
 		if err := r.e.canceled(); err != nil {
 			return err
 		}
-		if err := r.entry(dir, name, path.Join(rel, name)); err != nil {
+		if err := r.entry(dir, name, path.Join(rel, name)); isNotHeld(err) {
+			return err
+		} else if err != nil {
 			r.keep(rel)
 			failed = errors.Join(failed, err)
 		}
@@ -376,9 +378,6 @@ func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 // file takes away the file name in the open folder dir, at rel.
 func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	e, w := r.e, r.w
-	if err := e.hold(); err != nil {
-		return err
-	}
 	if r.waits != nil && (isLink(fi) || fi.Mode().IsRegular() && aliasIn(dir, name)) {
 		return errLink(filepath.Join(dir.Name(), name))
 	}
@@ -389,6 +388,9 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 		}
 	}
 	if strings.HasPrefix(name, ".kydrive-") && strings.HasSuffix(name, ".tmp") || osJunk(name) {
+		if err := e.hold(); err != nil {
+			return err
+		}
 		return dir.Remove(name)
 	}
 	// Each file's record goes with it, so a removal cut short leaves no record of a file that is
@@ -413,6 +415,9 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	// after the check is never deleted. Not a .tmp name: one left by a crash is kept like any
 	// unsynced file, never discarded. Its real path is recorded first, so one a crash leaves
 	// aside gets its name back.
+	if err := e.hold(); err != nil { // the hash was long
+		return err
+	}
 	aside := fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano())
 	ar := path.Join(path.Dir(rel), aside)
 	// Without a mark (a full disk) the removal goes on: it may be what frees the space.
@@ -576,13 +581,13 @@ func (r *remover) sweep(top *os.Root) error {
 		if r.kept[b.rel] {
 			continue
 		}
-		if err := r.e.hold(); err != nil {
-			return err
-		}
 		in, err := down(top, path.Dir(strings.TrimPrefix(b.rel, r.been[0].rel+"/")), nil)
 		if err == nil {
 			err = r.drop(in, path.Base(b.rel), b)
 			in.Close()
+		}
+		if isNotHeld(err) {
+			return err
 		}
 		if r.waits == nil && !r.whole && errors.Is(err, fs.ErrNotExist) {
 			err = nil
@@ -640,6 +645,9 @@ func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 	at := filepath.Join(in.Name(), name)
 	if testBeforeDrop != nil {
 		testBeforeDrop(at)
+	}
+	if err := r.e.hold(); err != nil {
+		return err
 	}
 	err := dropFolder(in, name, b.fi)
 	if errors.Is(err, errSwapped) || errors.Is(err, errNoFolder) {

@@ -1070,9 +1070,6 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	id, ct := inode(tmp.Name(), tfi), ctime(tmp.Name(), tfi)
-	if err := e.hold(); err != nil { // the download was long
-		return err
-	}
 	rename := os.Rename
 	if fi, err := os.Lstat(p); err == nil {
 		old, err := e.DB.Item(f.ID)
@@ -1091,6 +1088,9 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	} else if errors.Is(err, fs.ErrNotExist) {
 		rename = placeNew
 	} else {
+		return err
+	}
+	if err := e.hold(); err != nil { // the download was long, and so was the hash
 		return err
 	}
 	if err := rename(tmp.Name(), p); errors.Is(err, errNoSafeMove) {

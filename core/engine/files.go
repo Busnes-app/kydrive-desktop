@@ -300,6 +300,9 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 		return err
 	}
 	defer src.Close()
+	if err := e.hold(); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(dir, ".kydrive-*.tmp") // a name the scan ignores
 	if err != nil {
 		return err
@@ -327,6 +330,9 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 	}
 	if now, err := e.folder(w, rel); err != nil || now != dir {
 		return cmpErr(err, errors.New("its folder was moved meanwhile"))
+	}
+	if err := e.hold(); err != nil {
+		return err
 	}
 	_, err = moveFree(tmp.Name(), filepath.Join(dir, name), placeNew)
 	if errors.Is(err, errNoSafeMove) {
