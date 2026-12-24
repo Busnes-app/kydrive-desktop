@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -70,7 +71,7 @@ func TestListShowsEachItemsState(t *testing.T) {
 	if x := l.Entries[1]; x.Path != "Plans/q1/later.pdf" || x.Size != 7 {
 		t.Fatalf("got %+v", x)
 	}
-	if _, err := v.e.File(v.ws, "Plans/q1/later.pdf"); err == nil {
+	if _, err := v.e.File(v.ws, "Plans/q1/later.pdf", v.shown("Plans/q1/later.pdf")); err == nil {
 		t.Fatal("a file that is not here has a path")
 	}
 }
@@ -79,11 +80,11 @@ func TestListShowsEachItemsState(t *testing.T) {
 func TestFileActionsReachTheServer(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a", "Plans/q1.txt": "q", "Old/x.txt": "x", "Old/sub/y.txt": "y"})
 	id := v.r.ID(t, v.ws, "a.txt")
-	if err := v.e.Move(v.ws, "a.txt", "Plans/b.txt"); err != nil {
+	if err := v.e.Move(v.ws, "a.txt", v.shown("a.txt"), "Plans/b.txt"); err != nil {
 		t.Fatal(err)
 	}
 	v.wantList("Plans", "b.txt waiting", "q1.txt synced")
-	if err := v.e.Delete(context.Background(), v.ws, "Old"); err != nil {
+	if err := v.e.Delete(context.Background(), v.ws, "Old", v.shown("Old")); err != nil {
 		t.Fatal(err)
 	}
 	if v.exists("Old") {
@@ -101,7 +102,7 @@ func TestDeleteKeepsWhatNeverUploaded(t *testing.T) {
 	v := setup(t, map[string]string{"Work/kept.txt": "old", "Work/plain.txt": "p"})
 	v.write("Work/kept.txt", "edited here")
 	v.write("Work/new.txt", "never sent")
-	if err := v.e.Delete(context.Background(), v.ws, "Work"); err != nil {
+	if err := v.e.Delete(context.Background(), v.ws, "Work", v.shown("Work")); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"kept.txt": "edited here", "new.txt": "never sent"} {
@@ -170,26 +171,26 @@ func TestFileActionsStayInside(t *testing.T) {
 	v.wantList("", "Dir/ synced", "a.txt synced")
 	ctx := context.Background()
 	for _, p := range []string{"link", "link/secret.txt", "file-link", "../Docs/a.txt", "../../x", "/etc/passwd", `Dir\b.txt`, "Dir/../../x"} {
-		if _, err := v.e.File(v.ws, p); err == nil {
+		if _, err := v.e.File(v.ws, p, v.shown(p)); err == nil {
 			t.Errorf("File(%s)", p)
 		}
 		if _, err := v.e.List(v.ws, p); err == nil {
 			t.Errorf("List(%s)", p)
 		}
-		if err := v.e.Delete(ctx, v.ws, p); err == nil {
+		if err := v.e.Delete(ctx, v.ws, p, v.shown(p)); err == nil {
 			t.Errorf("Delete(%s)", p)
 		}
-		if err := v.e.Move(v.ws, p, "moved"); err == nil {
+		if err := v.e.Move(v.ws, p, v.shown(p), "moved"); err == nil {
 			t.Errorf("Move(%s)", p)
 		}
-		if err := v.e.Move(v.ws, "a.txt", p+"/a.txt"); err == nil {
+		if err := v.e.Move(v.ws, "a.txt", v.shown("a.txt"), p+"/a.txt"); err == nil {
 			t.Errorf("Move to %s", p)
 		}
 		if err := v.e.Add(ctx, v.ws, p, secret); err == nil {
 			t.Errorf("Add to %s", p)
 		}
 	}
-	if err := v.e.Delete(ctx, v.ws, ""); err == nil {
+	if err := v.e.Delete(ctx, v.ws, "", v.shown("")); err == nil {
 		t.Error("deleted the workspace folder")
 	}
 	if b, err := os.ReadFile(secret); err != nil || string(b) != "s" || !v.exists("a.txt") {
@@ -201,14 +202,14 @@ func TestMoveRefuses(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a", "b.txt": "b", "Dir/c.txt": "c"})
 	for to, why := range map[string]string{"b.txt": "already", "Dir": "already", "x.tmp": "does not accept", " x": "does not accept",
 		"No/a.txt": "no longer", "b.txt/a.txt": "not a folder", "": "leaves"} {
-		if err := v.e.Move(v.ws, "a.txt", to); err == nil || !strings.Contains(err.Error(), why) {
+		if err := v.e.Move(v.ws, "a.txt", v.shown("a.txt"), to); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("a.txt to %q: %v", to, err)
 		}
 	}
-	if err := v.e.Move(v.ws, "Dir", "Dir/In"); err == nil {
+	if err := v.e.Move(v.ws, "Dir", v.shown("Dir"), "Dir/In"); err == nil {
 		t.Error("a folder moved into itself")
 	}
-	if err := v.e.Move("other", "a.txt", "z.txt"); err == nil {
+	if err := v.e.Move("other", "a.txt", v.shown("a.txt"), "z.txt"); err == nil {
 		t.Error("moved in a workspace that is not chosen")
 	}
 	if v.read("a.txt") != "a" || v.read("b.txt") != "b" {
@@ -229,7 +230,7 @@ func TestReaderCanOnlyLook(t *testing.T) {
 		t.Fatalf("%+v, %v", l, err)
 	}
 	v.wantList("", "a.txt synced", "mine.txt readonly")
-	if v.e.Move(v.ws, "a.txt", "b.txt") == nil || v.e.Delete(context.Background(), v.ws, "a.txt") == nil ||
+	if v.e.Move(v.ws, "a.txt", v.shown("a.txt"), "b.txt") == nil || v.e.Delete(context.Background(), v.ws, "a.txt", v.shown("a.txt")) == nil ||
 		v.e.Add(context.Background(), v.ws, "", v.path("a.txt")) == nil {
 		t.Fatal("a reader changed the workspace")
 	}
@@ -237,7 +238,7 @@ func TestReaderCanOnlyLook(t *testing.T) {
 	f.reader = false
 	f.mu.Unlock()
 	v.sync()
-	if err := v.e.Move(v.ws, "a.txt", "b.txt"); err != nil {
+	if err := v.e.Move(v.ws, "a.txt", v.shown("a.txt"), "b.txt"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -257,8 +258,8 @@ func TestEncryptedWorkspaceIsNotChanged(t *testing.T) {
 	add := v.e.Add(context.Background(), v.ws, "", src)
 	for name, err := range map[string]error{
 		"add":    add,
-		"move":   v.e.Move(v.ws, "a.txt", "b.txt"),
-		"delete": v.e.Delete(context.Background(), v.ws, "a.txt"),
+		"move":   v.e.Move(v.ws, "a.txt", v.shown("a.txt"), "b.txt"),
+		"delete": v.e.Delete(context.Background(), v.ws, "a.txt", v.shown("a.txt")),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "encrypted") {
 			t.Errorf("%s: %v", name, err)
@@ -316,7 +317,7 @@ func TestFileSaysWhetherItMayBeEdited(t *testing.T) {
 	v := setupOn(t, f, map[string]string{"a.txt": "a"})
 	want := func(when string, may bool) {
 		t.Helper()
-		got, err := v.e.File(v.ws, "a.txt")
+		got, err := v.e.File(v.ws, "a.txt", v.shown("a.txt"))
 		if err != nil || got.Path != v.path("a.txt") || got.Writable != may {
 			t.Errorf("%s: %+v, %v", when, got, err)
 		}
@@ -406,7 +407,7 @@ func TestOneNameAtOnceReplacesNothing(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				if v.e.Move(v.ws, from, fmt.Sprintf("moved-%d.txt", round)) == nil {
+				if v.e.Move(v.ws, from, v.shown(from), fmt.Sprintf("moved-%d.txt", round)) == nil {
 					moved.Add(1)
 				}
 			}()
@@ -453,5 +454,112 @@ func TestRenameNewReplacesNothing(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 5 {
 		t.Errorf("%d entries, want 5", len(left))
+	}
+}
+
+// shown is the ID the list gives with rel, or would if it listed it.
+func (v *env) shown(rel string) string {
+	parent := path.Dir(rel)
+	if parent == "." {
+		parent = ""
+	}
+	if l, err := v.e.List(v.ws, parent); err == nil {
+		for _, x := range l.Entries {
+			if x.Path == rel {
+				return x.ID
+			}
+		}
+	}
+	p := v.path(rel)
+	fi, err := os.Stat(p)
+	if err != nil {
+		return "/"
+	}
+	return folderID(inode(p, fi), birth(p, fi)) + "/"
+}
+
+// The menu, the rename and delete dialogs and a move stay open while passes go on. They act on the
+// file or folder they were opened for, never on another one that has its name by then.
+func TestAnActionIsForTheItemThatWasShown(t *testing.T) {
+	files := map[string]string{"a.txt": "first", "b.txt": "other", "A/in.txt": "in A", "B/in.txt": "in B"}
+	local := func(moves ...string) func(v *env) {
+		return func(v *env) {
+			for i := 0; i < len(moves); i += 2 {
+				if err := os.Rename(v.path(moves[i]), v.path(moves[i+1])); err != nil {
+					v.t.Fatal(err)
+				}
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		rel       string
+		before    func(v *env)
+		meanwhile func(v *env)
+		same      bool
+	}{
+		"nothing happened": {"a.txt", nil, func(*env) {}, true},
+		"edited in place":  {"a.txt", nil, func(v *env) { v.write("a.txt", "edited") }, true},
+		"saved by an editor": {"a.txt", nil, func(v *env) {
+			v.write("a.txt~new", "edited")
+			local("a.txt~new", "a.txt")(v)
+		}, true},
+		"new version from the server":     {"a.txt", nil, func(v *env) { v.r.Put(v.t, v.ws, "a.txt", []byte("second")); v.sync() }, true},
+		"uploaded for the first time":     {"new.txt", func(v *env) { v.write("new.txt", "new") }, (*env).sync, true},
+		"a folder, with a new file in it": {"A", nil, func(v *env) { v.r.Put(v.t, v.ws, "A/more.txt", []byte("more")); v.sync() }, true},
+		"another got its name on the server": {"a.txt", nil, func(v *env) {
+			v.r.Rename(v.t, v.ws, "a.txt", "old.txt")
+			v.r.Rename(v.t, v.ws, "b.txt", "a.txt")
+			v.sync()
+		}, false},
+		"deleted and made again on the server": {"a.txt", nil, func(v *env) {
+			v.r.Remove(v.t, v.ws, "a.txt")
+			v.sync()
+			v.r.Put(v.t, v.ws, "a.txt", []byte("theirs"))
+			v.sync()
+		}, false},
+		"another folder got its name on the server": {"A", nil, func(v *env) {
+			v.r.Rename(v.t, v.ws, "A", "Old")
+			v.r.Rename(v.t, v.ws, "B", "A")
+			v.sync()
+		}, false},
+		"another got its name here":        {"a.txt", nil, local("a.txt", "old.txt", "b.txt", "a.txt"), false},
+		"another folder got its name here": {"A", nil, local("A", "Old", "B", "A"), false},
+	} {
+		for action, do := range map[string]func(v *env, id string) error{
+			"open": func(v *env, id string) error { _, err := v.e.File(v.ws, c.rel, id); return err },
+			"move": func(v *env, id string) error { return v.e.Move(v.ws, c.rel, id, "moved") },
+			"delete": func(v *env, id string) error {
+				return v.e.Delete(context.Background(), v.ws, c.rel, id)
+			},
+		} {
+			if action == "open" && !strings.HasSuffix(c.rel, ".txt") {
+				continue
+			}
+			t.Run(name+"/"+action, func(t *testing.T) {
+				v := setup(t, files)
+				if c.before != nil {
+					c.before(v)
+				}
+				id := v.shown(c.rel)
+				c.meanwhile(v)
+				before := contents(t, v.path(""))
+				if err := do(v, ""); err == nil {
+					t.Error("done without saying which item")
+				}
+				err := do(v, id)
+				if c.same {
+					if err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "something else has the name") {
+					t.Errorf("got %v", err)
+				}
+				if now := contents(t, v.path("")); !slices.Equal(now, before) {
+					t.Errorf("here is %v, was %v", now, before)
+				}
+			})
+		}
 	}
 }

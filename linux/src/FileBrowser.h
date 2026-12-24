@@ -36,11 +36,13 @@ public:
     Q_INVOKABLE void close(); // stops following the folder
     Q_INVOKABLE void reload();
     Q_INVOKABLE void clearNotice() { setNotice({}); }
-    Q_INVOKABLE void move(const QString& path, const QString& to);
-    Q_INVOKABLE void remove(const QString& path);
+    // entry is one of entries, whole: its ID goes with it, so that nothing happens to another item
+    // that has its path by now.
+    Q_INVOKABLE void move(const QVariantMap& entry, const QString& to);
+    Q_INVOKABLE void remove(const QVariantMap& entry);
     Q_INVOKABLE void add();
-    Q_INVOKABLE void openFile(const QString& path) { show(path, false); }
-    Q_INVOKABLE void share(const QString& path) { show(path, true); }
+    Q_INVOKABLE void openFile(const QVariantMap& entry) { show(entry, false); }
+    Q_INVOKABLE void share(const QVariantMap& entry) { show(entry, true); }
 
 signals:
     void folderChanged();
@@ -48,7 +50,7 @@ signals:
     void stateChanged();
 
 private:
-    void show(const QString& path, bool ask);
+    void show(const QVariantMap& entry, bool ask);
     void change(const QString& method, const QVariantMap& params);
     void setNotice(const QString& notice);
 

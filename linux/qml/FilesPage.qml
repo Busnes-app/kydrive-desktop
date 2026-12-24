@@ -11,7 +11,7 @@ Kirigami.ScrollablePage {
     required property QtObject ky
     required property string workspaceName
     property string sort: "name" // name, newest or largest
-    property var chosen: null // the item its menu, rename or delete dialog is about
+    property var chosen: null // the entry its menu, rename or delete dialog is about, whole (its ID)
     property var moving: null // the item being moved while the user picks a folder
     readonly property string folderName: Files.path === "" ? workspaceName : Files.path.split("/").pop()
     readonly property var workspaceStatus: (Core.status.Workspaces || []).find(w => w.ID === Files.workspace) || ({})
@@ -163,7 +163,7 @@ Kirigami.ScrollablePage {
                     enabled: page.moving !== null && !Files.loading && !Files.busy && Files.error === "" && Files.path !== page.parentOf(page.moving.Path)
                              && !(Files.path + "/").startsWith(page.moving.Path + "/")
                     onClicked: {
-                        Files.move(page.moving.Path, page.join(Files.path, page.moving.Name))
+                        Files.move(page.moving, page.join(Files.path, page.moving.Name))
                         page.moving = null
                     }
                 }
@@ -243,7 +243,7 @@ Kirigami.ScrollablePage {
             enabled: here && !(page.moving && (!modelData.Folder || modelData.Path === page.moving.Path))
             Accessible.role: Accessible.ListItem
             Accessible.name: modelData.Name + ", " + page.about(modelData)
-            onClicked: modelData.Folder ? page.enter(modelData.Path) : Files.openFile(modelData.Path)
+            onClicked: modelData.Folder ? page.enter(modelData.Path) : Files.openFile(modelData)
             background: Rectangle {
                 color: row.down || row.hovered ? Qt.tint(page.ky.panel, Qt.alpha(page.ky.inkStrong, 0.06)) : page.ky.panel
                 border.width: row.visualFocus ? 2 : 0
@@ -349,8 +349,8 @@ Kirigami.ScrollablePage {
             signal picked()
             onClicked: { itemDialog.close(); picked() }
         }
-        Choice { visible: page.chosen !== null && !page.chosen.Folder; text: i18n("Open"); icon.name: "document-open-symbolic"; onPicked: Files.openFile(page.chosen.Path) }
-        Choice { visible: page.chosen !== null && !page.chosen.Folder; text: i18n("Share with another app…"); icon.name: "document-share-symbolic"; onPicked: Files.share(page.chosen.Path) }
+        Choice { visible: page.chosen !== null && !page.chosen.Folder; text: i18n("Open"); icon.name: "document-open-symbolic"; onPicked: Files.openFile(page.chosen) }
+        Choice { visible: page.chosen !== null && !page.chosen.Folder; text: i18n("Share with another app…"); icon.name: "document-share-symbolic"; onPicked: Files.share(page.chosen) }
         Choice { visible: !Files.readOnly; text: i18n("Rename…"); icon.name: "edit-rename-symbolic"; onPicked: renameDialog.open() }
         Choice { visible: !Files.readOnly; text: i18n("Move…"); icon.name: "edit-move-symbolic"; onPicked: { search.clear(); page.moving = page.chosen } }
         Choice { visible: !Files.readOnly; text: i18n("Delete…"); icon.name: "edit-delete-symbolic"; icon.color: page.ky.danger; onPicked: deleteDialog.open() }
@@ -364,7 +364,7 @@ Kirigami.ScrollablePage {
         function rename() {
             if (!ready)
                 return
-            Files.move(page.chosen.Path, page.join(page.parentOf(page.chosen.Path), newName.text.trim()))
+            Files.move(page.chosen, page.join(page.parentOf(page.chosen.Path), newName.text.trim()))
             close()
         }
         onOpened: {
@@ -397,7 +397,7 @@ Kirigami.ScrollablePage {
                 theme: page.ky
                 kind: "danger"
                 text: i18n("Delete")
-                onClicked: { Files.remove(page.chosen.Path); deleteDialog.close() }
+                onClicked: { Files.remove(page.chosen); deleteDialog.close() }
             },
             KyButton { theme: page.ky; text: i18n("Cancel"); onClicked: deleteDialog.close() }
         ]

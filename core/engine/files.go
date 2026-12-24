@@ -32,6 +32,7 @@ var stateOrder = []string{StateSynced, StateDownload, StateWaiting, StateReadOnl
 
 type Entry struct {
 	Name, Path     string // Path is slash-separated, relative to the workspace folder
+	ID             string // which item that is; every action on it sends this back (meant)
 	Folder         bool
 	Size, Modified int64 // Modified is in Unix seconds
 	State          string
@@ -70,6 +71,47 @@ func (e *Engine) writable(id string) (Workspace, error) {
 		}
 	}
 	return w, err
+}
+
+// itemID names what is at n: "<its folderID>/<its server ID>", either part empty if it is not
+// known. inodes has the recorded items by their local number.
+func itemID(n entry, it Item, inodes map[uint64]string) string {
+	server := it.ID
+	// An editor's save is a new file and still that item. Another recorded one that was moved here is not.
+	if other, ok := inodes[n.inode]; it.State != "synced" || n.dir() != (it.Kind == "folder") || ok && other != it.ID {
+		server = ""
+	}
+	return folderID(n.inode, birth(n.p, n.fi)) + "/" + server
+}
+
+func byInode(items []Item) map[uint64]string {
+	out := map[uint64]string{}
+	for _, it := range items {
+		if it.LocalInode != 0 && it.State == "synced" {
+			out[it.LocalInode] = it.ID
+		}
+	}
+	return out
+}
+
+// meant fails unless the item at rel is the one a shell showed there as id; "" is none. A dialog can stay open for
+// hours, and a pass can put another file or folder under the same name meanwhile.
+func (e *Engine) meant(w Workspace, rel, id, p string, fi fs.FileInfo) error {
+	items, err := e.DB.Items(w.ID)
+	if err != nil {
+		return err
+	}
+	var it Item
+	if i := slices.IndexFunc(items, func(i Item) bool { return i.Path == rel }); i >= 0 {
+		it = items[i]
+	}
+	now := itemID(entry{rel: rel, p: p, fi: fi, inode: inode(p, fi)}, it, byInode(items))
+	local, server, _ := strings.Cut(id, "/")
+	nowLocal, nowServer, _ := strings.Cut(now, "/")
+	if id == now || local != "" && local == nowLocal || server != "" && server == nowServer {
+		return nil
+	}
+	return errors.New("something else has the name " + path.Base(rel) + " now, so nothing was done; look at the folder again")
 }
 
 // inside resolves rel and returns what is there now, refusing a link in its own place too.
@@ -137,7 +179,7 @@ func (e *Engine) List(id, rel string) (Listing, error) {
 			folders[it.ID] = it.Path
 		}
 	}
-	at := map[string]int{}
+	inodes, at := byInode(items), map[string]int{}
 	// note raises the state of the direct child of rel that p is or is in.
 	note := func(p, state string) {
 		if rel != "" {
@@ -152,6 +194,7 @@ func (e *Engine) List(id, rel string) (Listing, error) {
 		if path.Dir(n.rel) == path.Clean(rel) {
 			at[path.Base(n.rel)] = len(out.Entries)
 			x := Entry{Name: path.Base(n.rel), Path: n.rel, Folder: n.dir(), Modified: n.fi.ModTime().Unix(), State: StateSynced}
+			x.ID = itemID(n, record[n.rel], inodes)
 			if !n.dir() {
 				x.Size = n.fi.Size()
 			}
@@ -196,9 +239,9 @@ type Local struct {
 	Writable bool // as last known, at the moment of the answer: another app may be given it to edit
 }
 
-// File finds the file at rel. A shell may show a folder for hours, so what the file may be opened
+// File finds the file at rel, shown as item. A shell may show a folder for hours, so what the file may be opened
 // for is said here, not in List.
-func (e *Engine) File(id, rel string) (Local, error) {
+func (e *Engine) File(id, rel, item string) (Local, error) {
 	w, err := e.bound(id)
 	if err != nil {
 		return Local{}, err
@@ -207,6 +250,9 @@ func (e *Engine) File(id, rel string) (Local, error) {
 	if err == nil && fi.IsDir() {
 		err = errors.New("that is a folder")
 	}
+	if err == nil {
+		err = e.meant(w, rel, item, p, fi)
+	}
 	if err != nil {
 		return Local{}, err
 	}
@@ -214,8 +260,8 @@ func (e *Engine) File(id, rel string) (Local, error) {
 	return Local{Path: p, Writable: denied == nil}, nil
 }
 
-// Move renames the item at from to to within its workspace; nothing there is replaced.
-func (e *Engine) Move(id, from, to string) error {
+// Move renames the item at from, shown as item, to to within its workspace; nothing there is replaced.
+func (e *Engine) Move(id, from, item, to string) error {
 	w, err := e.writable(id)
 	if err != nil {
 		return err
@@ -223,8 +269,11 @@ func (e *Engine) Move(id, from, to string) error {
 	if from == "" || to == "" {
 		return errOutside
 	}
-	src, _, err := e.inside(w, from)
+	src, fi, err := e.inside(w, from)
 	if err != nil {
+		return err
+	}
+	if err := e.meant(w, from, item, src, fi); err != nil {
 		return err
 	}
 	if err := syncable(path.Base(to)); err != nil {
@@ -253,9 +302,9 @@ func (e *Engine) Move(id, from, to string) error {
 	return err
 }
 
-// Delete removes the item at rel from this device; the next push moves it to the server's
+// Delete removes the item at rel, shown as item, from this device; the next push moves it to the server's
 // trash. Anything that never uploaded moves to Unsynced/ instead of going (mayDelete).
-func (e *Engine) Delete(ctx context.Context, id, rel string) error {
+func (e *Engine) Delete(ctx context.Context, id, rel, item string) error {
 	w, err := e.writable(id)
 	if err != nil {
 		return err
@@ -263,7 +312,11 @@ func (e *Engine) Delete(ctx context.Context, id, rel string) error {
 	if rel == "" {
 		return errOutside
 	}
-	if _, _, err := e.inside(w, rel); err != nil {
+	p, fi, err := e.inside(w, rel)
+	if err != nil {
+		return err
+	}
+	if err := e.meant(w, rel, item, p, fi); err != nil {
 		return err
 	}
 	e.Context = ctx

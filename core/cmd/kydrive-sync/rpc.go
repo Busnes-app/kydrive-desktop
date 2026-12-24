@@ -606,6 +606,8 @@ type Choice struct {
 	Encrypted            bool // its files are readable only in the browser; not supported here
 }
 
+// Workspaces lists what can be chosen, and every chosen one, also while the server does not list it
+// (its access is being checked): Choose removes whatever a shell does not send back.
 func (c *Core) Workspaces(_ struct{}, out *[]Choice) error {
 	d := c.d
 	check, err := d.engine().API.Check(c.ctx, d.db)
@@ -618,6 +620,12 @@ func (c *Core) Workspaces(_ struct{}, out *[]Choice) error {
 		_, refused := check.Plain(s.ID)
 		chosen := slices.ContainsFunc(ws, func(w engine.Workspace) bool { return w.ID == s.ID })
 		*out = append(*out, Choice{ID: s.ID, Name: s.Name, Kind: s.Kind, Role: s.Role, Chosen: chosen, Encrypted: refused != nil})
+	}
+	for _, w := range ws {
+		if !slices.ContainsFunc(*out, func(c Choice) bool { return c.ID == w.ID }) {
+			_, refused := check.Plain(w.ID)
+			*out = append(*out, Choice{ID: w.ID, Name: w.Name, Chosen: true, Encrypted: refused != nil})
+		}
 	}
 	return err
 }
@@ -677,8 +685,9 @@ func (c *Core) ConfirmDeletes(in struct {
 	return err
 }
 
-// FileArgs name an item of a chosen workspace by its path in it, slash-separated.
-type FileArgs struct{ Workspace, Path string }
+// FileArgs name an item of a chosen workspace by its path in it, slash-separated, and by the ID that
+// Files gave with it: another item can have the path by now. Files itself needs no Item.
+type FileArgs struct{ Workspace, Path, Item string }
 
 // Files lists a folder of a chosen workspace as it is on this device, with sync states.
 func (c *Core) Files(in FileArgs, out *engine.Listing) error {
@@ -690,18 +699,18 @@ func (c *Core) Files(in FileArgs, out *engine.Listing) error {
 // FilePath answers where a synced file is, for the shell to open or share, and whether another app
 // may be given it to edit.
 func (c *Core) FilePath(in FileArgs, out *engine.Local) error {
-	p, err := c.d.engine().File(in.Workspace, in.Path)
+	p, err := c.d.engine().File(in.Workspace, in.Path, in.Item)
 	*out = p
 	return err
 }
 
-type MoveArgs struct{ Workspace, Path, To string }
+type MoveArgs struct{ Workspace, Path, Item, To string }
 
 // MoveFile renames or moves a file or folder within its workspace.
 func (c *Core) MoveFile(in MoveArgs, _ *struct{}) error {
 	d := c.d
 	unlock := d.lockWork()
-	err := d.engine().Move(in.Workspace, in.Path, in.To)
+	err := d.engine().Move(in.Workspace, in.Path, in.Item, in.To)
 	unlock()
 	d.trigger(true)
 	return err
@@ -711,7 +720,7 @@ func (c *Core) MoveFile(in MoveArgs, _ *struct{}) error {
 func (c *Core) DeleteFile(in FileArgs, _ *struct{}) error {
 	d := c.d
 	unlock := d.lockWork()
-	err := d.engine().Delete(c.ctx, in.Workspace, in.Path)
+	err := d.engine().Delete(c.ctx, in.Workspace, in.Path, in.Item)
 	unlock()
 	d.trigger(true)
 	return err

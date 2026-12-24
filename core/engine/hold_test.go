@@ -94,9 +94,9 @@ func TestNothingChangesOnceTheFolderIsAnotherApps(t *testing.T) {
 			}
 			return v.e.ResumeWipe()
 		}, []string{"mine"}, 12},
-		"moved by the person": {func(*env) {}, func(v *env) error { return v.e.Move(v.ws, "a.txt", "Old/a.txt") }, []string{"a", "in"}, 1},
+		"moved by the person": {func(*env) {}, func(v *env) error { return v.e.Move(v.ws, "a.txt", v.shown("a.txt"), "Old/a.txt") }, []string{"a", "in"}, 1},
 		"deleted by the person": {write("Old/on.txt", "mine"), func(v *env) error {
-			return v.e.Delete(v.t.Context(), v.ws, "Old")
+			return v.e.Delete(v.t.Context(), v.ws, "Old", v.shown("Old"))
 		}, []string{"a", "mine"}, 10},
 		"added by the person": {func(*env) {}, func(v *env) error {
 			from := filepath.Join(v.t.TempDir(), "added.txt")

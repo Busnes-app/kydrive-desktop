@@ -1432,10 +1432,10 @@ func TestWipeKeepsWhatChanged(t *testing.T) {
 	})
 	t.Run("only litter goes with the files", func(t *testing.T) {
 		v := setup(t, map[string]string{"a.txt": "a"})
-		for _, p := range []string{".kydrive-1.tmp", ".DS_Store", "mine.tmp"} {
+		for _, p := range []string{".kydrive-1.tmp", ".kydrive-1-probe.tmp", ".DS_Store", "mine.tmp", ".kydrive-MINE.tmp"} {
 			v.write(p, "x")
 		}
-		if err := v.e.StartWipe(); err != nil || !slices.Equal(tree(t, v.root), []string{"Unsynced/Docs/mine.tmp"}) {
+		if err := v.e.StartWipe(); err != nil || !slices.Equal(tree(t, v.root), []string{"Unsynced/Docs/.kydrive-MINE.tmp", "Unsynced/Docs/mine.tmp"}) {
 			t.Fatalf("%v, on disk %v", err, tree(t, v.root))
 		}
 	})

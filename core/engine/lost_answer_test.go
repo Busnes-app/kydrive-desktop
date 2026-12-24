@@ -260,7 +260,7 @@ func TestEveryRemovalAsksForTheFolder(t *testing.T) {
 		"evict": func(e *Engine, ws string) error {
 			return e.evict(Workspace{ID: ws, Dir: "Docs"}, "a.txt", deleteFacts{Cause: causeUnchoose})
 		},
-		"delete": func(e *Engine, ws string) error { return e.Delete(t.Context(), ws, "a.txt") },
+		"delete": func(e *Engine, ws string) error { return e.Delete(t.Context(), ws, "a.txt", "") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := setup(t, map[string]string{"a.txt": "a"})

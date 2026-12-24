@@ -331,8 +331,8 @@ func TestNothingTouchesAnotherAppsFolder(t *testing.T) {
 	}
 	for name, do := range map[string]func() error{
 		"Choose":     func() error { return c.Choose(struct{ IDs []string }{}, nil) },
-		"MoveFile":   func() error { return c.MoveFile(MoveArgs{"docs", "a.txt", "b.txt"}, nil) },
-		"DeleteFile": func() error { return c.DeleteFile(FileArgs{"docs", "a.txt"}, nil) },
+		"MoveFile":   func() error { return c.MoveFile(MoveArgs{"docs", "a.txt", "", "b.txt"}, nil) },
+		"DeleteFile": func() error { return c.DeleteFile(FileArgs{"docs", "a.txt", ""}, nil) },
 		"AddFile":    func() error { return c.AddFile(AddArgs{"docs", "", source}, nil) },
 	} {
 		if err := do(); !errors.Is(err, errRootUsed) {

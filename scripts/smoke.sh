@@ -85,9 +85,10 @@ waitfor 'curl -s -b "$W/cookies" "$BASE/api/drive/workspaces/$WS/snapshot" | gre
 snapshot() { curl -s -b "$W/cookies" "$BASE/api/drive/workspaces/$WS/snapshot"; }
 waitfor 'ctl Files "{\"Workspace\":\"$WS\"}" | grep -c "\"State\": \"synced\"" | grep -qx 2' && ok "Files lists both as synced" || bad "Files: \$(ctl Files '{"Workspace":"$WS"}')"
 printf 'added' >"$W/added.txt"
+item() { ctl Files "{\"Workspace\":\"$WS\"}" | python3 -Ic 'import json, sys; print(next(e["ID"] for e in json.load(sys.stdin)["Entries"] if e["Name"] == sys.argv[1]))' "\$1"; }
 ctl AddFile '{"Workspace":"$WS","Path":"","Source":"$W/added.txt"}' >/dev/null && waitfor 'snapshot | grep -q added.txt' && ok "AddFile uploads" || bad "AddFile"
-waitfor 'ctl MoveFile "{\"Workspace\":\"$WS\",\"Path\":\"added.txt\",\"To\":\"renamed.txt\"}" >/dev/null 2>&1' && waitfor 'snapshot | grep -q renamed.txt' && ok "MoveFile renames on the server" || bad "MoveFile"
-waitfor 'ctl DeleteFile "{\"Workspace\":\"$WS\",\"Path\":\"renamed.txt\"}" >/dev/null 2>&1' && waitfor '! snapshot | grep -q renamed.txt' && [ ! -e "$HOME/KyDrive/Docs/renamed.txt" ] && ok "DeleteFile deletes on the server" || bad "DeleteFile"
+waitfor 'ctl MoveFile "{\"Workspace\":\"$WS\",\"Path\":\"added.txt\",\"Item\":\"\$(item added.txt)\",\"To\":\"renamed.txt\"}" >/dev/null 2>&1' && waitfor 'snapshot | grep -q renamed.txt' && ok "MoveFile renames on the server" || bad "MoveFile"
+waitfor 'ctl DeleteFile "{\"Workspace\":\"$WS\",\"Path\":\"renamed.txt\",\"Item\":\"\$(item renamed.txt)\"}" >/dev/null 2>&1' && waitfor '! snapshot | grep -q renamed.txt' && [ ! -e "$HOME/KyDrive/Docs/renamed.txt" ] && ok "DeleteFile deletes on the server" || bad "DeleteFile"
 waitfor 'ctl Status | grep -q "\"State\": \"idle\""' || :
 if grep -rlaF -e "\$TOKEN" -e "\$KEY" "$W/home" "$W/run" "$W/sync.log" 2>/dev/null; then bad "credential found on disk"; else ok "token and key in no file under HOME, runtime dir or log"; fi
 ctl Status | grep -q '"State": "idle"' && ok "Status idle" || bad "Status: \$(ctl Status)"

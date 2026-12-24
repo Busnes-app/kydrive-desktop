@@ -612,7 +612,7 @@ private slots:
 private:
     static QJsonObject entry(const QString& path, const QString& state, qint64 size = -1)
     {
-        return {{QStringLiteral("Name"), path.section(QLatin1Char('/'), -1)}, {QStringLiteral("Path"), path}, {QStringLiteral("Folder"), size < 0},
+        return {{QStringLiteral("Name"), path.section(QLatin1Char('/'), -1)}, {QStringLiteral("Path"), path}, {QStringLiteral("ID"), QStringLiteral("id of ") + path}, {QStringLiteral("Folder"), size < 0},
                 {QStringLiteral("Size"), qMax<qint64>(size, 0)}, {QStringLiteral("Modified"), 1790000000 + size}, {QStringLiteral("State"), state}};
     }
     static QJsonObject folder(const QJsonArray& entries, bool readOnly = false)
@@ -734,6 +734,8 @@ private slots:
         QVERIFY(click(row(window, QStringLiteral("Budget 2027.xlsx"))));
         QTRY_COMPARE(m_portal.opened, QStringList{QStringLiteral("/sync/Budget 2027.xlsx 0 1")});
         QCOMPARE(core.last(QStringLiteral("Core.FilePath"))[QStringLiteral("Path")].toString(), QStringLiteral("Budget 2027.xlsx"));
+        const QString which = QStringLiteral("id of Budget 2027.xlsx"); // every action says which item it is for
+        QCOMPARE(core.last(QStringLiteral("Core.FilePath"))[QStringLiteral("Item")].toString(), which);
 
         // Its menu: share, rename, delete.
         const QString menu = QStringLiteral("Actions for Budget 2027.xlsx");
@@ -745,6 +747,7 @@ private slots:
         QVERIFY(!clipped(control(window, QStringLiteral("Delete…"))));
         QVERIFY(click(control(window, QStringLiteral("Share with another app…"))));
         QTRY_COMPARE(m_portal.opened.value(1), QStringLiteral("/sync/Budget 2027.xlsx 1 0")); // the app list, read only
+        QCOMPARE(core.last(QStringLiteral("Core.FilePath"))[QStringLiteral("Item")].toString(), which);
         // The page still shows the folder as it was listed, but the core now says read only, or
         // does not say: the file is opened to read.
         for (const QJsonValue& now : {QJsonValue(false), QJsonValue(QJsonValue::Undefined)}) {
@@ -768,6 +771,7 @@ private slots:
         name->setProperty("text", QStringLiteral("Budget 2028.xlsx"));
         QVERIFY(click(control(window, QStringLiteral("Rename"))));
         QTRY_COMPARE(core.last(QStringLiteral("Core.MoveFile"))[QStringLiteral("To")].toString(), QStringLiteral("Budget 2028.xlsx"));
+        QCOMPARE(core.last(QStringLiteral("Core.MoveFile"))[QStringLiteral("Item")].toString(), which);
         QVERIFY(click(control(window, menu)));
         QVERIFY(click(control(window, QStringLiteral("Delete…"))));
         QVERIFY(shows(window, QStringLiteral("trash on the server")));
@@ -776,8 +780,23 @@ private slots:
             checkFits(window, shot + QStringLiteral(" delete"));
         save(window, shot + QStringLiteral("-delete"));
         core.errors[QStringLiteral("Core.DeleteFile")] = QStringLiteral("it is no longer on this device");
+        // Another file gets the name while the question is open: the answer is still about the first one.
+        const QJsonObject listed = core.files[QString()].toObject();
+        QJsonArray now = listed[QStringLiteral("Entries")].toArray();
+        for (QJsonValueRef e : now) {
+            QJsonObject o = e.toObject();
+            o[QStringLiteral("ID")] = QStringLiteral("another");
+            e = o;
+        }
+        core.files[QString()] = folder(now);
+        const int lists = core.methods.count(QStringLiteral("Core.Files"));
+        QVERIFY(QMetaObject::invokeMethod(engine.rootContext()->contextProperty(QStringLiteral("Files")).value<QObject*>(), "reload"));
+        QTRY_VERIFY(core.methods.count(QStringLiteral("Core.Files")) > lists);
+        QTRY_COMPARE(row(window, QStringLiteral("Budget 2027.xlsx"))->property("modelData").toMap()[QStringLiteral("ID")].toString(), QStringLiteral("another"));
+        core.files[QString()] = listed;
         QVERIFY(click(control(window, QStringLiteral("Delete"))));
         QTRY_COMPARE(core.last(QStringLiteral("Core.DeleteFile"))[QStringLiteral("Path")].toString(), QStringLiteral("Budget 2027.xlsx"));
+        QCOMPARE(core.last(QStringLiteral("Core.DeleteFile"))[QStringLiteral("Item")].toString(), which);
         QTRY_VERIFY(shows(window, QStringLiteral("it is no longer on this device"))); // a refusal is shown
         QVERIFY(click(control(window, QStringLiteral("Close"))));
 
@@ -794,6 +813,7 @@ private slots:
         save(window, shot + QStringLiteral("-move"));
         QVERIFY(click(control(window, QStringLiteral("Move here"))));
         QTRY_COMPARE(core.last(QStringLiteral("Core.MoveFile"))[QStringLiteral("To")].toString(), QStringLiteral("Archive/Budget 2027.xlsx"));
+        QCOMPARE(core.last(QStringLiteral("Core.MoveFile"))[QStringLiteral("Item")].toString(), which);
         save(window, shot + QStringLiteral("-empty"));
 
         // Add from the desktop's file dialog into the folder in view; a name search finds nothing.
