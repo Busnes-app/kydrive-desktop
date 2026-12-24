@@ -120,8 +120,10 @@ func (s *sight) folder(rel string) (*os.Root, error) {
 }
 
 // opened is the inode or file ID of the open folder r, and when it was made.
-func opened(r *os.Root) (uint64, int64, error) {
-	f, err := r.Open(".")
+func opened(r *os.Root) (uint64, int64, error) { return openedAt(r, ".") }
+
+func openedAt(r *os.Root, name string) (uint64, int64, error) {
+	f, err := r.Open(name)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -143,13 +145,38 @@ func (s *sight) still(rel string) error {
 	return r.Close()
 }
 
-// stillAbove is still for the folders above rel that the scan saw; one it did not see is gone.
-func (s *sight) stillAbove(rel string) error {
-	d := above(rel)
+// back reports whether it, missing in the scan, is there again right before the server is told, as
+// when an app saves it. It fails as still does for the folders above it that the scan saw; one it did
+// not see was gone.
+func (s *sight) back(it Item) (bool, error) {
+	d := above(it.Path)
 	for d != "" && s.seen[d].fi == nil {
 		d = above(d)
 	}
-	return s.still(d)
+	r, err := s.folder(d)
+	if err != nil {
+		return false, err
+	}
+	defer r.Close()
+	name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(it.Path, d), "/"), "/")
+	if _, err := r.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	// Something answers to the name: read the folders again, as it can be a case variant (Budget.xlsx
+	// deleted, budget.xlsx saved), and that, or a file in the place of a folder, is a delete.
+	clear(s.lists)
+	gone, _, err := s.gone(it.Path)
+	if gone || err != nil {
+		return false, err
+	}
+	l := s.lists[above(it.Path)]
+	if l == nil {
+		return true, nil
+	}
+	mode, ok := l.names[path.Base(it.Path)]
+	return !ok || !mode.IsRegular() && !mode.IsDir() || mode.IsDir() == (it.Kind == "folder"), nil
 }
 
 // open opens the file at rel, in the folders the scan saw.
@@ -501,6 +528,58 @@ func (e *Engine) unanswered(w Workspace, it *Item) (bool, error) {
 		}
 	}
 	return len(s.replaced) > 0 && !((w.Asked.Allowed || w.Asked.Refused) && s.asked(above(it.Path))), nil
+}
+
+// unansweredIn is unanswered for a removal of it: also of the folder it is, and of each synced one in it.
+func (e *Engine) unansweredIn(w Workspace, it *Item) (bool, error) {
+	if wait, err := e.unanswered(w, it); err != nil || wait || w.reader || it == nil || it.Workspace != w.ID || !syncedFolder(it) {
+		return wait, err
+	}
+	items, err := e.DB.Items(w.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, f := range items {
+		if !syncedFolder(&f) || f.Path != it.Path && !strings.HasPrefix(f.Path, it.Path+"/") {
+			continue
+		}
+		f.Path += "/." // anything in it
+		if wait, err := e.unanswered(w, &f); err != nil || wait {
+			return wait, err
+		}
+	}
+	return false, nil
+}
+
+// stranger reports that the open folder dir at rel, "" being the workspace folder, is another one than
+// was synced there: unanswered for what a removal has opened, as another can have taken the place since
+// that looked. It is errSwapped until the user has answered about it; only a reader, who is never
+// asked, gets true.
+func (e *Engine) stranger(w Workspace, dir *os.Root, rel string) (bool, error) {
+	n, born, err := opened(dir)
+	if err != nil {
+		return false, err
+	}
+	id, asked := folderID(n, born), map[string]string{}
+	if rel == "" {
+		if want := e.DB.Get(folderKey(w.ID)); id == "" || want == "" || id == want || id == e.DB.Get(madeKey(w.ID)) {
+			return false, nil
+		}
+		asked[""] = w.Asked.Root
+	} else if it, err := e.DB.ItemAt(w.ID, rel); err != nil || !syncedFolder(it) || !otherFolder(*it, n, born) {
+		return false, err
+	} else if w.Asked.Folders != "" {
+		if err := json.Unmarshal([]byte(w.Asked.Folders), &asked); err != nil {
+			return false, err
+		}
+	}
+	switch {
+	case w.reader:
+		return true, nil
+	case w.Asked.ID != "" && (w.Asked.Allowed || w.Asked.Refused) && asked[rel] == id:
+		return false, nil
+	}
+	return false, fmt.Errorf("%s: %w", path.Join(w.Dir, rel), errSwapped)
 }
 
 // above is the path of the folder p is in, "" being the workspace folder.

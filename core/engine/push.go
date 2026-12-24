@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"io/fs"
 	"maps"
 	"net/url"
@@ -38,7 +37,7 @@ func (n entry) dir() bool { return n.fi.IsDir() }
 func (e *Engine) scan(w Workspace) ([]entry, error) {
 	root := e.dir(w)
 	var out []entry
-	var leftovers [][2]string
+	leftovers := false
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err := e.canceled(); err != nil {
 			return err
@@ -59,7 +58,7 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 			// Recorded asides were put back before the scan; one left here has no record.
 			rel, _ := filepath.Rel(root, p)
 			if e.DB.Get(asideKey(w.ID, filepath.ToSlash(rel))) == "" {
-				leftovers = append(leftovers, [2]string{p, filepath.ToSlash(rel)})
+				leftovers = true
 			}
 			return nil
 		}
@@ -84,9 +83,51 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		out = append(out, n)
 		return nil
 	})
-	for _, l := range leftovers {
-		if err == nil {
-			err = e.keepLeftover(w, l[0], l[1])
+	if err != nil {
+		return out, err
+	}
+	moved, err := e.asidesAway(w)
+	if err != nil {
+		return out, err
+	}
+	found := e.found(w, moved)
+	if leftovers {
+		// What could not be read here waits for a later pass, and at the latest for forget.
+		if err := e.keepLeftovers(w, found); err != nil && !errors.Is(err, errUnread) {
+			return out, err // the record stays: nothing else says where the edit is
+		}
+	}
+	if len(moved) > 0 { // or the user has given it a name since
+		for _, n := range out {
+			if !n.dir() {
+				if err := found(folderID(n.inode, birth(n.p, n.fi))); err != nil {
+					return out, err
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// found forgets the asides among moved (asidesAway) that are the file with this ID now, moved there with
+// their folder. A copy of one has another ID, and leaves the record to the original.
+func (e *Engine) found(w Workspace, moved map[string][]string) func(id string) error {
+	return func(id string) error {
+		var err error
+		for _, ar := range moved[id] {
+			err = errors.Join(err, e.DB.DropAside(w.ID, ar))
+		}
+		return err
+	}
+}
+
+// asidesAway lists, by the ID of the file, the recorded asides of w that are not where they were.
+func (e *Engine) asidesAway(w Workspace) (map[string][]string, error) {
+	asides, err := e.DB.Asides(w.ID)
+	out := map[string][]string{}
+	for ar := range asides {
+		if id := e.DB.asideID(w.ID, ar); certain(id) && missing(filepath.Join(e.dir(w), filepath.FromSlash(ar))) {
+			out[id] = append(out[id], ar)
 		}
 	}
 	return out, err
@@ -103,8 +144,11 @@ type waits struct {
 	dirs  map[string]bool   // by local path: folders below which nothing is new on the server; true if listed
 	paths []string          // to show as waiting
 	held  map[string]string // by real path: an aside that cannot go back (Engine.held)
+	old   map[string]string // folders whose delete an older server cannot check
 	see   *sight            // of this pass; nil when the workspace folder is missing
 }
+
+const oldServerWhy = "waiting: it was deleted here, but this server is too old to check for a colleague's new files in it first. Update the server, or delete the folder in the web app"
 
 const waitingWhy = "waiting: the server went back to an earlier state and this item is not settled with it yet; nothing is sent for it until then"
 
@@ -135,7 +179,7 @@ func (e *Engine) push(ctx context.Context, w Workspace) error {
 	if err != nil {
 		return err
 	}
-	ws := &waits{moved: map[string]bool{}, dirs: map[string]bool{}, held: held}
+	ws := &waits{moved: map[string]bool{}, dirs: map[string]bool{}, old: map[string]string{}, held: held}
 	if err := e.pushAll(ctx, w, ws); err != nil {
 		return err
 	}
@@ -148,6 +192,7 @@ func (e *Engine) push(ctx context.Context, w Workspace) error {
 			waiting[rel] = restlessWhy
 		}
 	}
+	maps.Copy(waiting, ws.old)
 	maps.Copy(waiting, held)
 	added, err := e.DB.SetWaiting(w.ID, waiting)
 	for _, rel := range added {
@@ -282,7 +327,7 @@ func (e *Engine) sameCopy(it *Item, n entry) bool {
 // aliases is whether Finder aliases exist here (macOS); a variable for tests.
 var aliases = runtime.GOOS == "darwin"
 
-// finderAlias reports a Finder alias: a bookmark file, which starts "book\0\0\0\0mark".
+// finderAlias reports a Finder alias at p (isAlias).
 func finderAlias(p string) bool {
 	if !aliases {
 		return false
@@ -295,9 +340,7 @@ func finderAlias(p string) bool {
 		return false
 	}
 	defer f.Close()
-	b := make([]byte, 12)
-	_, err = io.ReadFull(f, b)
-	return err == nil && string(b) == "book\x00\x00\x00\x00mark"
+	return isAlias(f)
 }
 
 // unsettled reports a file written within settle. A future mtime (an archive from another
@@ -318,7 +361,7 @@ func (e *Engine) itemErr(w Workspace, rel string, err error) error {
 		e.Memory.clear(key)
 		return nil
 	}
-	if api.Status(err) == 401 || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
+	if api.Status(err) == 401 || api.OrgNotActive(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
 		return err
 	}
 	if errors.Is(err, errSwapped) {
@@ -699,11 +742,15 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		}
 		// Asked again before each request: the disk may have gone, or come back, meanwhile.
 		if !folderGone {
-			if err := see.stillAbove(it.Path); errors.Is(err, errSwapped) {
+			if back, err := see.back(it); errors.Is(err, errSwapped) {
 				e.Unsettled = true
 				return nil
 			} else if err != nil {
 				return err
+			} else if back {
+				e.Unsettled = true
+				busy[it.ID] = true // its record stays, and the next scan decides
+				continue
 			}
 		} else if !missing(e.dir(w)) {
 			e.Unsettled = true
@@ -715,6 +762,9 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			err = e.API.TrashFile(ctx, it.ID, it.Revision)
 		}
 		switch s := api.Status(err); {
+		case errors.Is(err, api.ErrNoFolderCondition):
+			busy[it.ID] = true
+			ws.old[it.Path] = oldServerWhy
 		case err == nil || s == 404:
 			if err := e.DB.DropTree(w.ID, it.Path); err != nil {
 				return err
@@ -729,7 +779,7 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			if err := e.DB.PutItem(it); err != nil {
 				return err
 			}
-		case s == 0 || s == 401:
+		case s == 0 || s == 401 || api.OrgNotActive(err):
 			return err
 		default:
 			e.warn("%s refused to delete %s: %v", brand.Name, it.Path, err)

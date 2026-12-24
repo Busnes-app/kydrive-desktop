@@ -109,6 +109,18 @@ public class CoreClientTests
     }
 
     [Fact]
+    public async Task WaitingFilesCanBeKept()
+    {
+        using var core = new FakeCore();
+        var client = new CoreClient(core.Path);
+        Assert.False((await client.Status()).FilesWait); // an older core does not say
+        core.Status = JsonNode.Parse("""{"Linked":false,"State":"revoked","Error":"not there","FilesWait":true}""")!;
+        Assert.True((await client.Status()).FilesWait);
+        await client.KeepFiles();
+        Assert.Single(core.Requests, r => (string?)r["method"] == "Core.KeepFiles");
+    }
+
+    [Fact]
     public async Task HeldFilesOfAReplacedFolderSaySo()
     {
         using var core = new FakeCore();

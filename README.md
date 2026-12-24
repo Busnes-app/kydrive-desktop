@@ -83,7 +83,7 @@ A wipe pauses at a symlink, junction or Finder alias and reports that it is unfi
 Restore the moved folder or remove the link, then let KyDrive retry; it does not follow the
 link to delete files elsewhere. Unuploaded edits in a restored folder still go to `Unsynced`.
 
-On an updated server, a colleague’s file change arriving while a local folder deletion is being sent makes the server refuse that deletion. The next sync pulls the change before deciding again. Older servers keep the earlier feed check and its small final request window; upgrade the server for the atomic protection.
+On an updated server, a colleague’s file change arriving while a local folder deletion is being sent makes the server refuse that deletion. The next sync pulls the change before deciding again. An older server cannot check that, so the app doesn't ask it to delete a folder: the deletion waits and is listed until the server is updated or you delete the folder in the web app.
 
 ### Real-server integration tests
 

@@ -99,6 +99,23 @@ final class CoreClientTests: XCTestCase {
         XCTAssertEqual(fake.params("Core.RemoveAccount").first?["RemoveFiles"] as? Bool, true)
     }
 
+    func testFilesWaitUntilTheyAreKept() async {
+        await model.refresh()
+        XCTAssertNil(model.filesWait) // an older core does not say
+        var status = FakeCore.status
+        status["Linked"] = false
+        status["Error"] = "the folder is not there"
+        status["FilesWait"] = true
+        fake.answer("Core.Status", status)
+        await model.keepFiles()
+        XCTAssertEqual(fake.methods.filter { $0 == "Core.KeepFiles" }.count, 1)
+        XCTAssertEqual(model.filesWait, "the folder is not there")
+        fake.fail("Core.KeepFiles", "refused")
+        await model.keepFiles()
+        XCTAssertNil(model.filesWait)
+        XCTAssertEqual(model.shownError, "refused")
+    }
+
     // A failed action's error stays up through the refresh that follows it.
     func testCoreErrorIsShown() async {
         await model.refresh()

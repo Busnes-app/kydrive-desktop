@@ -58,7 +58,11 @@ func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
 		if err != nil {
 			return err
 		}
-		if wait, err := e.unanswered(w, it); err != nil {
+		unanswered := e.unanswered
+		if f.Name == "" {
+			unanswered = e.unansweredIn
+		}
+		if wait, err := unanswered(w, it); err != nil {
 			return err
 		} else if wait {
 			continue // not backed off: it goes on right after the answer
@@ -152,7 +156,7 @@ func (e *Engine) apply(ctx context.Context, w Workspace, c api.Change) error {
 		if err != nil || it == nil || it.Workspace != w.ID {
 			return err
 		}
-		if wait, err := e.wait(w, it, api.File{ID: it.ID, Workspace: w.ID}); err != nil || wait {
+		if wait, err := e.waitRemoval(w, it); err != nil || wait {
 			return err
 		}
 		return e.removeLater(w, *it, e.remove(w, *it, causeFeed))
@@ -223,6 +227,15 @@ func (e *Engine) wait(w Workspace, it *Item, f api.File) (bool, error) {
 	wait, err := e.unanswered(w, it)
 	if err == nil && wait {
 		_, err = e.DB.AddRetry(w.ID, f)
+	}
+	return wait, err
+}
+
+// waitRemoval is wait for the removal of it, which takes all in it along.
+func (e *Engine) waitRemoval(w Workspace, it *Item) (bool, error) {
+	wait, err := e.unansweredIn(w, it)
+	if err == nil && wait {
+		_, err = e.DB.AddRetry(w.ID, api.File{ID: it.ID, Workspace: w.ID})
 	}
 	return wait, err
 }
@@ -439,7 +452,7 @@ func (e *Engine) snapshot(ctx context.Context, w Workspace) error {
 		if cur, err := e.DB.Item(it.ID); err != nil || cur == nil {
 			continue // already gone with its folder
 		}
-		if wait, err := e.wait(w, &it, api.File{ID: it.ID, Workspace: w.ID}); err != nil {
+		if wait, err := e.waitRemoval(w, &it); err != nil {
 			return err
 		} else if wait {
 			continue
@@ -872,7 +885,7 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		case old != nil && old.State == "synced" && f.Digest != old.Digest && !mayDelete(replaced):
 			// The server went back to an earlier state: the copy here is not overwritten with
 			// its version, whatever the revisions say, but kept in Unsynced/ with a notice.
-			if err := e.evictFile(w, p, fs.FileInfoToDirEntry(fi), replaced, differsWhy, nil); err != nil {
+			if err := e.evictFile(w, rel, replaced, differsWhy); err != nil {
 				return err
 			}
 			e.warn("%s on the server differs from the copy here since it went back to an earlier state; the copy here was kept in %s", rel, path.Join(Unsynced, w.Dir))
@@ -935,8 +948,13 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
-	// Only KyDrive's own answer (a JSON error) means gone; the feed says so next.
-	if ae := (*api.Error)(nil); errors.As(err, &ae) && (ae.Status == 403 || ae.Status == 404) && ae.Code != "" {
+	ae := (*api.Error)(nil)
+	if errors.As(err, &ae) && ae.Revoked() || api.OrgNotActive(err) {
+		return err // about the account, not this file: the pass ends, and a later one downloads it
+	}
+	// Only KyDrive's own refusal, which it gives for a trashed file too, means gone; the feed says
+	// so next. After any other answer the file stays due.
+	if ae != nil && ae.WorkspaceDenied() {
 		return e.DB.DropRetry(w.ID, f.ID)
 	}
 	if ctx.Err() != nil {

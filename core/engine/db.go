@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -328,10 +329,10 @@ func (d *DB) DropWorkspace(id string) error {
 	if err := d.EndAsked(id); err != nil {
 		return err
 	}
-	// Which folder it was synced in, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
+	// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
 	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, folderKey(id), madeKey(id))
-	if err := errors.Join(err, d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
+	if err := errors.Join(err, d.DropLeft(id, ""), d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
 	if _, err := d.SetWaiting(id, nil); err != nil {
@@ -363,31 +364,39 @@ func (d *DB) Asides(workspace string) (map[string]string, error) {
 		if err := rows.Scan(&k, &v); err != nil {
 			return nil, err
 		}
-		_, r := cutAside(v)
+		_, _, r := cutAside(v)
 		out[k[len(prefix):]] = r
 	}
 	return out, rows.Err()
 }
 
 // PutAside records, before the move, that the file at r goes aside to rel in the sync root
-// with the ID root ("" if it has none).
-func (d *DB) PutAside(workspace, rel, r, root string) error {
-	return d.Set(asideKey(workspace, rel), root+"\n"+r)
+// with the ID root ("" if it has none). id is the file's own ID (fileID).
+func (d *DB) PutAside(workspace, rel, r, root, id string) error {
+	return d.Set(asideKey(workspace, rel), root+" "+id+"\n"+r)
 }
 
-// cutAside splits an aside's record in the ID of its sync root and its real path.
-func cutAside(v string) (root, r string) {
-	root, r, ok := strings.Cut(v, "\n")
+// cutAside splits an aside's record in the ID of its sync root, its own (each "" in a record
+// from before there was one) and its real path.
+func cutAside(v string) (root, id, r string) {
+	ids, r, ok := strings.Cut(v, "\n")
 	if !ok {
-		return "", v
+		return "", "", v
 	}
-	return root, r
+	root, id, _ = strings.Cut(ids, " ")
+	return root, id, r
 }
 
 // asideRoot is the ID of the sync root the aside at rel was left in, "" if it had none.
 func (d *DB) asideRoot(workspace, rel string) string {
-	root, _ := cutAside(d.Get(asideKey(workspace, rel)))
+	root, _, _ := cutAside(d.Get(asideKey(workspace, rel)))
 	return root
+}
+
+// asideID is the ID of the file set aside at rel, "" if its record has none.
+func (d *DB) asideID(workspace, rel string) string {
+	_, id, _ := cutAside(d.Get(asideKey(workspace, rel)))
+	return id
 }
 
 // asideCount counts the asides recorded for all workspaces.
@@ -477,6 +486,28 @@ func (d *DB) DropTree(workspace, path string) error {
 	return err
 }
 
+// DropFiles forgets the files below path, not the folders.
+func (d *DB) DropFiles(workspace, path string) error {
+	_, err := d.db.Exec(`DELETE FROM items WHERE kind='file' AND `+under, workspace, path, path, path)
+	return err
+}
+
+// HasFiles reports whether a file is recorded below path that was on this computer.
+func (d *DB) HasFiles(workspace, path string) (has bool, err error) {
+	err = d.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM items WHERE kind='file' AND state<>'skipped' AND `+under+`)`, workspace, path, path, path).Scan(&has)
+	return has, err
+}
+
+// leftKey marks, in config, a folder that a wipe went into and has not removed; rel "" is for all of the workspace.
+func leftKey(workspace, rel string) string { return path.Join("left:"+workspace, rel) }
+
+// DropLeft forgets that mark at rel and below it.
+func (d *DB) DropLeft(workspace, rel string) error {
+	k := leftKey(workspace, rel)
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=? OR substr(key,1,length(?)+1)=?||'/'`, k, k, k)
+	return err
+}
+
 // Tree lists the item at path and everything below it, parents first.
 func (d *DB) Tree(workspace, path string) ([]Item, error) {
 	return scanItems(d.db.Query(`SELECT `+itemCols+` FROM items WHERE `+under+` ORDER BY path`, workspace, path, path, path))
@@ -537,6 +568,12 @@ func (d *DB) Retries(workspace string) ([]api.File, error) {
 
 func (d *DB) AddIssue(workspace, path, kind, detail string) error {
 	_, err := d.db.Exec(`INSERT INTO issues(workspace,path,kind,detail,created) VALUES(?,?,?,?,?)`, workspace, path, kind, detail, time.Now().Unix())
+	return err
+}
+
+// DropIssue takes an issue that is settled off the list.
+func (d *DB) DropIssue(workspace, path, detail string) error {
+	_, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND path=? AND detail=?`, workspace, path, detail)
 	return err
 }
 

@@ -303,6 +303,12 @@ void CoreClient::confirmDeletes(const QString& workspace, const QString& questio
     call(QStringLiteral("ConfirmDeletes"), {{QStringLiteral("Workspace"), workspace}, {QStringLiteral("Question"), question}, {QStringLiteral("Allow"), allow}}, reportErrors());
 }
 
+// Ends the wait of a file removal for a folder that is not there (FilesWait).
+void CoreClient::keepFiles()
+{
+    call(QStringLiteral("KeepFiles"), {}, reportErrors());
+}
+
 void CoreClient::openFolder()
 {
     QDesktopServices::openUrl(QUrl::fromLocalFile(m_status.value(QStringLiteral("Root")).toString()));
