@@ -42,17 +42,18 @@ type daemon struct {
 	open            func(url string) error
 	exit            func(code int) // os.Exit; Quit calls it
 
-	lock             *os.File            // held for the daemon's life: one core per state directory
-	rootMu           sync.Mutex          // guards rootLocks and ended
-	rootLocks        map[string]*os.File // by folder, held likewise: one app per sync folder
-	ended            bool                // closed: it takes no lock again
-	memory           *engine.Memory      // retry backoff and announced failures, across passes
-	work             sync.Mutex          // one engine operation at a time
-	mu               sync.Mutex          // guards the fields below
-	key              *api.SigningKey     // signs token's requests; nil for a computer linked before signing
-	pin              api.Pin             // token's TLS pin, kept with it in the keyring
-	pins             *api.Pins           // enforces pin for token's session
-	credentialUnread bool                // saved credential/pin unavailable: recover before reauthentication
+	lock             *os.File             // held for the daemon's life: one core per state directory
+	rootMu           sync.Mutex           // guards rootLocks, leftLocks and ended
+	rootLocks        map[string]*rootHold // by folder, held likewise: one app per sync folder
+	leftLocks        []*rootHold          // of folders no longer at their path (letGo)
+	ended            bool                 // closed: it takes no lock again
+	memory           *engine.Memory       // retry backoff and announced failures, across passes
+	work             sync.Mutex           // one engine operation at a time
+	mu               sync.Mutex           // guards the fields below
+	key              *api.SigningKey      // signs token's requests; nil for a computer linked before signing
+	pin              api.Pin              // token's TLS pin, kept with it in the keyring
+	pins             *api.Pins            // enforces pin for token's session
+	credentialUnread bool                 // saved credential/pin unavailable: recover before reauthentication
 	token,
 	state, // unlinked, idle, syncing, revoked, signed_out or error
 	lastErr string
@@ -146,6 +147,10 @@ func (d *daemon) close() error {
 		f.Close()
 		delete(d.rootLocks, dir)
 	}
+	for _, h := range d.leftLocks {
+		h.Close()
+	}
+	d.leftLocks = nil
 	if d.lock != nil {
 		d.lock.Close()
 	}
@@ -345,6 +350,7 @@ func (d *daemon) pass(ctx context.Context, local bool) {
 	d.passCancel = cancel
 	d.mu.Unlock()
 	defer func() { cancel(); d.mu.Lock(); d.passCancel = nil; d.mu.Unlock() }()
+	d.letGo()
 	// Again each time: the folder may be new, or not the one that was locked.
 	if err := d.holdRoot(d.root); err != nil {
 		d.mu.Lock()
@@ -549,10 +555,8 @@ func (d *daemon) forget() (left bool) {
 			log.Printf("keyring: %v", err)
 			left = true
 			// The next pass tries again (finishCredentialMigrationLocked).
-			if d.db.Get("credential_migration") == "" {
-				if err := d.db.Set("credential_migration", id); err != nil {
-					log.Print("could not note the credential to delete")
-				}
+			if err := d.db.Set(credentialLeft, id); err != nil {
+				log.Print("could not note the credential to delete")
 			}
 		}
 	}

@@ -383,7 +383,7 @@ func (e *Engine) itemErr(w Workspace, rel string, err error) error {
 		e.Memory.clear(key)
 		return nil
 	}
-	if api.Status(err) == 401 || api.OrgNotActive(err) || api.IsEncrypted(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
+	if api.Status(err) == 401 || api.OrgNotActive(err) || api.IsEncrypted(err) || isNotHeld(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
 		return err
 	}
 	if errors.Is(err, errSwapped) {

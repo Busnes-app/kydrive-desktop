@@ -64,8 +64,9 @@ func (d *daemon) credentialID() string {
 	return d.db.Get("server") // only an existing link whose identity is not known yet
 }
 
-// Copy, commit the pointer, then remove the old item. A crash at any boundary
-// leaves at least one credential, and retry never overwrites a different link.
+// Reserve the new item, copy, commit the pointer, then remove the old item. A crash at any boundary
+// leaves at least one credential and none that is not recorded, and retry never overwrites a
+// different link.
 // Caller owns d.work (or the daemon has not started).
 func (d *daemon) migrateCredential() error {
 	d.mu.Lock()
@@ -104,12 +105,20 @@ func (d *daemon) migrateCredentialLocked() error {
 	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		return fmt.Errorf("%w: could not read account credential", errKeyringUnavailable)
 	}
+	there := err == nil && d.db.Get("credential_migration") != target // not one a stopped attempt left
 	// Preserve an earlier source marker before committing another identity migration.
 	if err := d.finishCredentialMigrationLocked(); err != nil {
 		return err
 	}
-	if err := ringSet(target, value); err != nil {
-		return fmt.Errorf("%w: could not migrate account credential", errKeyringUnavailable)
+	// Reserved before it is written: whatever becomes of the write, and however late, the place is
+	// known, and the next attempt or start removes what is there while the pointer is not set to it.
+	if !there {
+		if err := d.db.Set("credential_migration", target); err != nil {
+			return err
+		}
+		if err := ringNew(target, value); err != nil {
+			return fmt.Errorf("%w: could not migrate account credential", errKeyringUnavailable)
+		}
 	}
 	if err := d.db.SetConfig(map[string]string{"credential_migration": old, "account_id": id, "credential_slot": target}); err != nil {
 		return err
@@ -117,19 +126,28 @@ func (d *daemon) migrateCredentialLocked() error {
 	return d.migrateCredentialLocked()
 }
 
+// credentialLeft notes, in config, the item of an unlinked account that could not be deleted
+// (forget), beside whatever credential_migration still names.
+const credentialLeft = "credential_left"
+
 // The marker was committed with the new credential pointer. Keep its old slot
 // reserved until deletion and marker cleanup both succeed. Caller holds d.mu.
 func (d *daemon) finishCredentialMigrationLocked() error {
-	source := d.db.Get("credential_migration")
-	if source == "" {
-		return nil
-	}
-	if source != d.credentialID() {
-		if err := ringDelete(source); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			return fmt.Errorf("%w: could not finish credential migration", errKeyringUnavailable)
+	for _, key := range []string{"credential_migration", credentialLeft} {
+		source := d.db.Get(key)
+		if source == "" {
+			continue
+		}
+		if source != d.credentialID() {
+			if err := ringDelete(source); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+				return fmt.Errorf("%w: could not finish credential migration", errKeyringUnavailable)
+			}
+		}
+		if err := d.db.Set(key, ""); err != nil {
+			return err
 		}
 	}
-	return d.db.Set("credential_migration", "")
+	return nil
 }
 
 func validAccountID(id string) bool {

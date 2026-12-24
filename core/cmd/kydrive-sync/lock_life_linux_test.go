@@ -371,6 +371,10 @@ func TestANewFolderIsLockedBeforeItIsFilled(t *testing.T) {
 			asked = true
 			held(t, root, "at the first request")
 		}
+		if r.URL.Path == "/api/settings" {
+			w.Write([]byte("{}"))
+			return
+		}
 		w.Write([]byte("[]"))
 	}))
 	defer srv.Close()

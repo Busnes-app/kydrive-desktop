@@ -265,6 +265,9 @@ func (e *Engine) removeLater(w Workspace, it Item, err error) error {
 	if err == nil {
 		return e.DB.DropRetry(it.Workspace, it.ID)
 	}
+	if isNotHeld(err) {
+		return err
+	}
 	fresh, aerr := e.DB.AddRetry(w.ID, api.File{ID: it.ID, Workspace: w.ID})
 	if fresh {
 		e.warn("Could not remove %s, which was deleted on the server: %v", it.Path, err)
@@ -282,7 +285,7 @@ func downloadOutage(err error) bool {
 // file system refuses) from stopping the pass: the file waits in retries for the next pull.
 // Server, network and cancellation errors still end the pass.
 func (e *Engine) retryLater(ctx context.Context, w Workspace, f api.File, err error) error {
-	if err == nil || errors.Is(err, errSnapshot) || ctx.Err() != nil || api.IsEncrypted(err) || api.Status(err) != 0 || downloadOutage(err) {
+	if err == nil || errors.Is(err, errSnapshot) || ctx.Err() != nil || api.IsEncrypted(err) || isNotHeld(err) || api.Status(err) != 0 || downloadOutage(err) {
 		return err
 	}
 	fresh, aerr := e.DB.AddRetry(w.ID, f)
@@ -685,6 +688,9 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 		}
 		rename = os.Rename // a case-only rename on a case-insensitive file system finds src at dst
 	}
+	if err := e.hold(); err != nil {
+		return false, err
+	}
 	if serr == nil {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return false, err
@@ -708,6 +714,9 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 // (TestFolderDeletedHereAndMadeAgainByAPull), and many of them still wait for the user
 // (TestManyDeletedFilesInAFolderMadeAgainByAPull).
 func (e *Engine) makeFolder(w Workspace, rel string) error {
+	if err := e.hold(); err != nil {
+		return err
+	}
 	var absent []string
 	for d := rel; d != "."; d = path.Dir(d) {
 		if missing(filepath.Join(e.dir(w), filepath.FromSlash(d))) {
@@ -785,6 +794,9 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 				ok, err = e.relocate(w, old.Path, rel)
 			}
 		}
+		if isNotHeld(err) {
+			return err
+		}
 		if !ok {
 			// Refused locally (occupied, a file open inside, no permission): the folder stays
 			// where it is and waits in retries, like a file. It must not stop the pass.
@@ -801,6 +813,9 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 	p, err := e.abs(w, rel)
 	if err != nil {
 		return e.skip(w, it, err.Error())
+	}
+	if err := e.hold(); err != nil {
+		return err
 	}
 	absent := missing(p)
 	err = os.MkdirAll(p, 0o755)
@@ -1020,6 +1035,9 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	id, ct := inode(tmp.Name(), tfi), ctime(tmp.Name(), tfi)
+	if err := e.hold(); err != nil { // the download was long
+		return err
+	}
 	rename := os.Rename
 	if fi, err := os.Lstat(p); err == nil {
 		old, err := e.DB.Item(f.ID)

@@ -244,6 +244,9 @@ func (e *Engine) Move(id, from, to string) error {
 	if err != nil {
 		return err
 	}
+	if err := e.hold(); err != nil {
+		return err
+	}
 	if err = renameNew(src, dst); errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("there is already something named %s there", path.Base(to))
 	}

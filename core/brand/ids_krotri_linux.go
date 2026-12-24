@@ -1,4 +1,4 @@
-//go:build krotri && !ky
+//go:build linux && krotri && !ky
 
 package brand
 

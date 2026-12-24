@@ -376,6 +376,9 @@ func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 // file takes away the file name in the open folder dir, at rel.
 func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	e, w := r.e, r.w
+	if err := e.hold(); err != nil {
+		return err
+	}
 	if r.waits != nil && (isLink(fi) || fi.Mode().IsRegular() && aliasIn(dir, name)) {
 		return errLink(filepath.Join(dir.Name(), name))
 	}
@@ -459,6 +462,9 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 	}
 	if testBeforeDiscard != nil {
 		testBeforeDiscard()
+	}
+	if r.e.hold() != nil { // the hash was long; file puts it back under its name
+		return false, nil
 	}
 	if err := dir.Remove(name); err != nil {
 		return true, err
@@ -570,6 +576,9 @@ func (r *remover) sweep(top *os.Root) error {
 		if r.kept[b.rel] {
 			continue
 		}
+		if err := r.e.hold(); err != nil {
+			return err
+		}
 		in, err := down(top, path.Dir(strings.TrimPrefix(b.rel, r.been[0].rel+"/")), nil)
 		if err == nil {
 			err = r.drop(in, path.Base(b.rel), b)
@@ -678,6 +687,9 @@ func (e *Engine) untouched(dir *os.Root, name string, it Item) bool {
 // unsynced moves the file name in the open folder dir to Unsynced/<workspace folder>/rel, in the
 // open sync folder root, and lists it with why.
 func (e *Engine) unsynced(root, dir *os.Root, w Workspace, name, rel, why string) error {
+	if err := e.hold(); err != nil {
+		return err
+	}
 	return e.toUnsynced(root, w, rel, why, func(to *os.Root, base string) error { return renameNewTo(dir, name, to, base) })
 }
 
@@ -775,6 +787,9 @@ func (e *Engine) recoverAsides(w Workspace, only bool) error {
 func (e *Engine) recoverIn(root, dir *os.Root, w Workspace, only bool) error {
 	asides, err := e.DB.Asides(w.ID)
 	if err != nil || len(asides) == 0 {
+		return err
+	}
+	if err := e.hold(); err != nil {
 		return err
 	}
 	defer e.unmarkRoot(root)
@@ -882,7 +897,7 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 		return nil
 	case !gone && !known && !e.sameAside(w, ar, fileID(in, path.Base(ar)), !other && here()):
 		return e.elsewhere(w, r) // a copy of the one left aside, which can hold a newer edit
-	case putBack(in, path.Base(ar), path.Base(r)) == nil:
+	case e.hold() == nil && putBack(in, path.Base(ar), path.Base(r)) == nil:
 		e.warn("%s was put back after an interrupted removal", r)
 		err = e.DB.DropIssue(w.ID, path.Join(w.Dir, r), asideGoneWhy(ar))
 	default:

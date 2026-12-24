@@ -1514,6 +1514,9 @@ func unread(at string, err error) error {
 // folder>/recovered-<n>, with its type's extension when its content tells it, and lists it: it may hold
 // the only copy of an edit.
 func (e *Engine) keepLeftover(w Workspace, root, dir *os.Root, name, rel string) error {
+	if err := e.hold(); err != nil {
+		return err
+	}
 	in := path.Join(Unsynced, w.Dir, path.Dir(rel))
 	to, err := e.openUnsynced(root, in)
 	if err != nil {
@@ -1746,6 +1749,9 @@ func (e *Engine) conflict(w Workspace, rel string) error {
 	if err != nil {
 		return err
 	}
+	if err := e.hold(); err != nil {
+		return err
+	}
 	dst, err := moveFree(src, filepath.Join(filepath.Dir(src), name), renameNew)
 	if err != nil {
 		return err
@@ -1848,10 +1854,20 @@ func (e *Engine) checkRoot() error {
 }
 
 // hold fails while another app may use Root (Hold). Each removal, and whatever forgets a
-// workspace, asks it too: they also run without a pass.
+// workspace, asks it too: they also run without a pass. So does every step right before it
+// changes something in Root: a pass is long, and the folder can be replaced in the middle of it.
 func (e *Engine) hold() error {
 	if e.Hold != nil {
-		return e.Hold()
+		if err := e.Hold(); err != nil {
+			return notHeld{err}
+		}
 	}
 	return nil
 }
+
+// notHeld ends a pass; it is not about the one file it came for.
+type notHeld struct{ error }
+
+func (n notHeld) Unwrap() error { return n.error }
+
+func isNotHeld(err error) bool { return errors.As(err, new(notHeld)) }
