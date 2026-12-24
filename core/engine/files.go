@@ -57,11 +57,10 @@ func (e *Engine) bound(id string) (Workspace, error) {
 func (e *Engine) writable(id string) (Workspace, error) {
 	w, err := e.bound(id)
 	if err == nil {
-		switch e.DB.Get(readerKey(id)) {
-		case "":
-		case sealed:
+		var sealed bool
+		if sealed, err = e.DB.sealedNow(id); sealed {
 			err = errors.New("this workspace is encrypted, and this app cannot change encrypted files yet")
-		default:
+		} else if err == nil && e.DB.Get(readerKey(id)) != "" {
 			err = errors.New("you can only read this workspace")
 		}
 	}
@@ -109,7 +108,8 @@ func (e *Engine) List(id, rel string) (Listing, error) {
 	if err != nil {
 		return Listing{}, err
 	}
-	out := Listing{ReadOnly: e.DB.Get(readerKey(id)) != "", Entries: []Entry{}}
+	_, denied := e.writable(id)
+	out := Listing{ReadOnly: denied != nil, Entries: []Entry{}}
 	if rel == "" && missing(e.dir(w)) {
 		return out, nil // chosen, and the first pass has not made it yet
 	}

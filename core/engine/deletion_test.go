@@ -29,16 +29,16 @@ const all = -1
 // mayDeleteYes is the whole list of fact combinations that may delete synced copies, written
 // out independently of mayDelete; every other combination keeps them. The PR carries it.
 var mayDeleteYes = []struct {
-	cause, first, second, probe, identity, counted, headBack, wipe int
+	cause, first, second, probe, identity, counted, headBack, wipe, sealed int
 }{
-	{int(causeUnchoose), all, all, all, all, all, all, all},
-	{int(causeWipe), all, all, all, all, all, all, 1},
-	{int(causeMoved), all, all, all, all, all, 0, all},
-	{int(causeFeed), all, all, all, all, all, 0, all},
-	{int(causeSnapshot), all, all, all, all, all, 0, all},
-	{int(causeReplaced), all, all, all, all, all, 0, all},
-	{int(causeDeleted), all, all, all, all, all, 0, all},
-	{int(causeLost), int(listAbsent), int(listAbsent), int(probeRefused), int(identitySame), 1, 0, all},
+	{int(causeUnchoose), all, all, all, all, all, all, all, 0},
+	{int(causeWipe), all, all, all, all, all, all, 1, all},
+	{int(causeMoved), all, all, all, all, all, 0, all, all},
+	{int(causeFeed), all, all, all, all, all, 0, all, all},
+	{int(causeSnapshot), all, all, all, all, all, 0, all, all},
+	{int(causeReplaced), all, all, all, all, all, 0, all, all},
+	{int(causeDeleted), all, all, all, all, all, 0, all, all},
+	{int(causeLost), int(listAbsent), int(listAbsent), int(probeRefused), int(identitySame), 1, 0, all, all},
 }
 
 func b2i(b bool) int {
@@ -60,13 +60,14 @@ func TestMayDeleteTable(t *testing.T) {
 					for id := range identityCount {
 						for _, counted := range []bool{false, true} {
 							for _, back := range []bool{false, true} {
-								for _, wipe := range []bool{false, true} {
-									f := deleteFacts{Cause: c, First: first, Second: second, Probe: p, Identity: id, Counted: counted, HeadBack: back, Wipe: wipe}
+								for bits := range 4 {
+									wipe, sealed := bits&1 != 0, bits&2 != 0
+									f := deleteFacts{Cause: c, First: first, Second: second, Probe: p, Identity: id, Counted: counted, HeadBack: back, Wipe: wipe, Sealed: sealed}
 									want := false
 									for _, r := range mayDeleteYes {
 										if match(r.cause, int(c)) && match(r.first, int(first)) && match(r.second, int(second)) &&
 											match(r.probe, int(p)) && match(r.identity, int(id)) && match(r.counted, b2i(counted)) &&
-											match(r.headBack, b2i(back)) && match(r.wipe, b2i(wipe)) {
+											match(r.headBack, b2i(back)) && match(r.wipe, b2i(wipe)) && match(r.sealed, b2i(sealed)) {
 											want = true
 										}
 									}
@@ -85,9 +86,9 @@ func TestMayDeleteTable(t *testing.T) {
 			}
 		}
 	}
-	// 8 causes x 4 x 4 x 4 x 3 x 2 x 2 x 2; of them, lost access is yes in exactly two (wipe
-	// either way).
-	if n != 12288 || yes != 1536+768+5*768+2 {
+	// 8 causes x 4 x 4 x 4 x 3 x 2 x 2 x 2 x 2; of them, lost access is yes in exactly four
+	// (wipe and sealed either way).
+	if n != 24576 || yes != 1536+2*(768+5*768+2) {
 		t.Fatalf("%d combinations, %d yes", n, yes)
 	}
 	if mayDelete(deleteFacts{Cause: causeCount}) || mayDelete(deleteFacts{Cause: -1}) {

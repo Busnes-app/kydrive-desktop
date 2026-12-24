@@ -160,7 +160,7 @@ func TestSignedRequests(t *testing.T) {
 	defer func(n int64) { chunkSize = n }(chunkSize)
 	chunkSize = 3
 	data := []byte("hello")
-	if _, err := c.Upload(ctx, "w 1", Upload{Name: "a.txt", Size: 5, Mtime: time.Now()}, bytes.NewReader(data)); err != nil {
+	if _, err := plainOf(c, "w 1").Upload(ctx, Upload{Name: "a.txt", Size: 5, Mtime: time.Now()}, bytes.NewReader(data)); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.RevokeSelf(ctx); err != nil {
@@ -221,7 +221,7 @@ func TestSignedRequestsHybrid(t *testing.T) {
 	}
 	defer func(n int64) { chunkSize = n }(chunkSize)
 	chunkSize = 3
-	if _, err := c.Upload(ctx, "w 1", Upload{Name: "a.txt", Size: 5, Mtime: time.Now()}, bytes.NewReader([]byte("hello"))); err != nil {
+	if _, err := plainOf(c, "w 1").Upload(ctx, Upload{Name: "a.txt", Size: 5, Mtime: time.Now()}, bytes.NewReader([]byte("hello"))); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.RevokeSelf(ctx); err != nil {

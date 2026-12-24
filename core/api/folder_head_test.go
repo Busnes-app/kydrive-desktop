@@ -43,7 +43,7 @@ func TestFolderTrashAlwaysHasItsCondition(t *testing.T) {
 				w.WriteHeader(tc.trash)
 				io.WriteString(w, `{"error":"refused"}`)
 			})
-			err := c.TrashFolder(t.Context(), "folder", 7)
+			err := plainOf(c, "w1").TrashFolder(t.Context(), "folder", 7)
 			if writes != tc.writes || Status(err) != tc.want {
 				t.Fatalf("writes=%d, error=%v", writes, err)
 			}

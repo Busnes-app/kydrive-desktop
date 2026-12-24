@@ -94,7 +94,7 @@ func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
 		return err
 	}
 	for w.Cursor != head {
-		ch, err := e.API.Changes(ctx, w.ID, w.Cursor)
+		ch, err := e.plain[w.ID].Changes(ctx, w.Cursor)
 		if cursorExpired(err) {
 			return e.snapshot(ctx, w)
 		}
@@ -282,7 +282,7 @@ func downloadOutage(err error) bool {
 // file system refuses) from stopping the pass: the file waits in retries for the next pull.
 // Server, network and cancellation errors still end the pass.
 func (e *Engine) retryLater(ctx context.Context, w Workspace, f api.File, err error) error {
-	if err == nil || errors.Is(err, errSnapshot) || ctx.Err() != nil || api.Status(err) != 0 || downloadOutage(err) {
+	if err == nil || errors.Is(err, errSnapshot) || ctx.Err() != nil || api.IsEncrypted(err) || api.Status(err) != 0 || downloadOutage(err) {
 		return err
 	}
 	fresh, aerr := e.DB.AddRetry(w.ID, f)
@@ -342,7 +342,7 @@ func (e *Engine) snapshot(ctx context.Context, w Workspace) error {
 	var files []api.File
 	head, after := int64(-1), ""
 	for {
-		s, err := e.API.Snapshot(ctx, w.ID, after)
+		s, err := e.plain[w.ID].Snapshot(ctx, after)
 		if err != nil {
 			return err
 		}
@@ -954,7 +954,7 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	err = e.API.Download(ctx, f, tmp)
+	err = e.plain[w.ID].Download(ctx, f, tmp)
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -962,8 +962,8 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		err = cerr
 	}
 	ae := (*api.Error)(nil)
-	if errors.As(err, &ae) && ae.Revoked() || api.OrgNotActive(err) {
-		return err // about the account, not this file: the pass ends, and a later one downloads it
+	if errors.As(err, &ae) && ae.Revoked() || api.OrgNotActive(err) || api.IsEncrypted(err) {
+		return err // about the account or the workspace, not this file: the pass ends, and a later one downloads it
 	}
 	// Only KyDrive's own refusal, which it gives for a trashed file too, means gone; the feed says
 	// so next. After any other answer the file stays due.

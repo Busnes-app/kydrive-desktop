@@ -109,7 +109,7 @@ func (e *Error) Error() string {
 // deviceAuth and internal/drive's conflicts).
 var knownTexts = []string{
 	"device_revoked", "Authentication required", "Invalid device credential", "Signed device credential required",
-	workspaceDenied, cursorExpired, "Not found", "Invalid drive input", "This workspace is end-to-end encrypted", "This service stores only end-to-end encrypted files. Use the KyDrive app.",
+	workspaceDenied, cursorExpired, "Not found", "Invalid drive input", workspaceEncrypted, "This service stores only end-to-end encrypted files. Use the KyDrive app.",
 	"The upload took too long; send it again", "Upload or workspace quota exceeded", "Request body too large", "Too many attempts",
 	"revision conflict", "revision conflict: name exists", "revision conflict: name or file exists", "revision conflict: folder changed since head",
 	"revision conflict: upload is completing", "revision conflict: upload already started", "revision conflict: upload incomplete",
@@ -325,39 +325,30 @@ func (c *Client) Workspaces(ctx context.Context) ([]Workspace, error) {
 	return out, c.call(ctx, "GET", "/api/drive/workspaces", nil, &out)
 }
 
-// EncryptedOnly reports that the server stores only end-to-end encrypted files, as the hosted
-// service does: it refuses every upload and download this client can make.
-func (c *Client) EncryptedOnly(ctx context.Context) (bool, error) {
+// encryptedOnly reports that the server stores only end-to-end encrypted files, as the hosted
+// service does: it refuses every upload and download this client can make. A refusal here is an
+// older server or a proxy, and says nothing; no clear answer is an error.
+func (c *Client) encryptedOnly(ctx context.Context) (bool, error) {
 	var out struct {
 		EncryptedOnly bool `json:"e2e_only"`
 	}
 	err := c.call(ctx, "GET", "/api/settings", nil, &out)
-	if Status(err) == 404 {
+	if s := Status(err); s >= 400 && s < 500 && s != http.StatusRequestTimeout && s != http.StatusTooManyRequests {
 		return false, nil
 	}
 	return out.EncryptedOnly, err
 }
 
-// Changes reads the workspace's change feed after seq; a 410 means re-snapshot.
-func (c *Client) Changes(ctx context.Context, workspace string, after int64) (Changes, error) {
-	var out Changes
-	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {"1000"}}
-	return out, c.call(ctx, "GET", "/api/drive/workspaces/"+url.PathEscape(workspace)+"/changes?"+q.Encode(), nil, &out)
-}
-
-// Snapshot reads one page of the workspace's live folders and files after the item ID after.
-func (c *Client) Snapshot(ctx context.Context, workspace, after string) (Snapshot, error) {
-	var out Snapshot
-	q := url.Values{"after": {after}, "limit": {"1000"}}
-	return out, c.call(ctx, "GET", "/api/drive/workspaces/"+url.PathEscape(workspace)+"/snapshot?"+q.Encode(), nil, &out)
-}
-
 // Download writes f's content to w and fails unless it matches f.Size and f.Digest.
-func (c *Client) Download(ctx context.Context, f File, w io.Writer) error {
+func (p *Plain) Download(ctx context.Context, f File, w io.Writer) error {
 	if len(f.Digest) != 64 {
 		return fmt.Errorf("file %s has no digest", f.ID)
 	}
-	res, err := c.do(ctx, "GET", "/api/drive/files/"+url.PathEscape(f.ID)+"/download", nil, nil)
+	var res *http.Response
+	err := p.ask(ctx, false, func() (err error) {
+		res, err = p.k.c.do(ctx, "GET", "/api/drive/files/"+url.PathEscape(f.ID)+"/download", nil, nil)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -385,42 +376,54 @@ type Upload struct {
 var chunkSize int64 = 8 << 20
 
 // Upload sends r through a resumable session. A failed chunk resumes from the server's
-// offset; five failures in a row give up.
-func (c *Client) Upload(ctx context.Context, workspace string, u Upload, r io.ReaderAt) (File, error) {
+// offset; five failures in a row give up. If the workspace turns out to be encrypted meanwhile,
+// nothing more is sent and what the server has of it is dropped.
+func (p *Plain) Upload(ctx context.Context, u Upload, r io.ReaderAt) (File, error) {
 	var s struct {
 		ID       string `json:"id"`
 		Received int64  `json:"received"`
 	}
 	start := map[string]any{"parent": u.Parent, "name": u.Name, "file": u.File, "revision": u.Revision, "size": u.Size, "mtime": u.Mtime.UTC().Format(time.RFC3339)}
-	if err := c.call(ctx, "POST", "/api/drive/workspaces/"+url.PathEscape(workspace)+"/upload-sessions", start, &s); err != nil {
+	if err := p.call(ctx, true, "POST", p.workspace()+"/upload-sessions", start, &s); err != nil {
 		return File{}, err
 	}
 	path := "/api/drive/upload-sessions/" + url.PathEscape(s.ID)
-	for off, fails := int64(0), 0; off < u.Size; {
-		end := min(off+chunkSize, u.Size)
-		h := http.Header{"Content-Range": {fmt.Sprintf("bytes %d-%d/%d", off, end-1, u.Size)}}
-		res, err := c.do(ctx, "PUT", path, io.NewSectionReader(r, off, end-off), h)
-		if err == nil {
-			res.Body.Close()
-			off = end
-			fails = 0
-			continue
+	f, err := func() (File, error) {
+		for off, fails := int64(0), 0; off < u.Size; {
+			end := min(off+chunkSize, u.Size)
+			h := http.Header{"Content-Range": {fmt.Sprintf("bytes %d-%d/%d", off, end-1, u.Size)}}
+			err := p.ask(ctx, true, func() error {
+				res, err := p.k.c.do(ctx, "PUT", path, io.NewSectionReader(r, off, end-off), h)
+				if err == nil {
+					res.Body.Close()
+				}
+				return err
+			})
+			if err == nil {
+				off = end
+				fails = 0
+				continue
+			}
+			if ctx.Err() != nil || IsEncrypted(err) || (Status(err) != 0 && Status(err) != 409 && Status(err) < 500) {
+				return File{}, err
+			}
+			if fails++; fails == 5 {
+				return File{}, err
+			}
+			if err := p.call(ctx, false, "GET", path, nil, &s); err != nil {
+				return File{}, err
+			}
+			if s.Received < 0 || s.Received > u.Size {
+				return File{}, fmt.Errorf("the server answered an impossible upload offset")
+			}
+			off = s.Received
 		}
-		if ctx.Err() != nil || (Status(err) != 0 && Status(err) != 409 && Status(err) < 500) {
-			return File{}, err
-		}
-		if fails++; fails == 5 {
-			return File{}, err
-		}
-		if err := c.call(ctx, "GET", path, nil, &s); err != nil {
-			return File{}, err
-		}
-		if s.Received < 0 || s.Received > u.Size {
-			return File{}, fmt.Errorf("the server answered an impossible upload offset")
-		}
-		off = s.Received
+		return p.complete(ctx, path)
+	}()
+	if IsEncrypted(err) {
+		p.k.c.call(ctx, "DELETE", path, nil, nil) // if this fails, the session expires on the server
 	}
-	return c.complete(ctx, path)
+	return f, err
 }
 
 // completeTries bounds complete, which holds up the pass while it waits; second is for tests.
@@ -441,16 +444,16 @@ var savedNothing = []string{
 // sent again, after the wait it names. After the last such answer it cancels session, which the
 // next upload would not use. After any other failure it leaves session alone: the file may be
 // saved, or still being saved.
-func (c *Client) complete(ctx context.Context, session string) (File, error) {
+func (p *Plain) complete(ctx context.Context, session string) (File, error) {
 	for try := 1; ; try++ {
 		var f File
-		err := c.call(ctx, "POST", session+"/complete", nil, &f)
+		err := p.call(ctx, true, "POST", session+"/complete", nil, &f)
 		var e *Error
 		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.RetryAfter <= 0 || !slices.Contains(savedNothing, e.Code) {
 			return f, err
 		}
 		if try == completeTries {
-			c.call(ctx, "DELETE", session, nil, nil) // if this fails, the session expires on the server
+			p.k.c.call(ctx, "DELETE", session, nil, nil) // if this fails, the session expires on the server
 			return f, err
 		}
 		select {
@@ -461,24 +464,28 @@ func (c *Client) complete(ctx context.Context, session string) (File, error) {
 	}
 }
 
-func (c *Client) AddFolder(ctx context.Context, workspace, parent, name string) (Folder, error) {
+func (p *Plain) AddFolder(ctx context.Context, parent, name string) (Folder, error) {
 	var f Folder
-	return f, c.call(ctx, "POST", "/api/drive/workspaces/"+url.PathEscape(workspace)+"/folders", map[string]string{"parent": parent, "name": name}, &f)
+	return f, p.call(ctx, true, "POST", p.workspace()+"/folders", map[string]string{"parent": parent, "name": name}, &f)
 }
 
-func (c *Client) MoveFile(ctx context.Context, id string, revision int64, workspace, parent, name string) (File, error) {
+// MoveFile moves a file of this workspace within it.
+func (p *Plain) MoveFile(ctx context.Context, id string, revision int64, parent, name string) (File, error) {
+	if p == nil {
+		return File{}, errUnchecked
+	}
 	var f File
-	in := map[string]any{"revision": revision, "workspace": workspace, "parent": parent, "name": name}
-	return f, c.call(ctx, "PUT", "/api/drive/files/"+url.PathEscape(id)+"/location", in, &f)
+	in := map[string]any{"revision": revision, "workspace": p.id, "parent": parent, "name": name}
+	return f, p.call(ctx, true, "PUT", "/api/drive/files/"+url.PathEscape(id)+"/location", in, &f)
 }
 
-func (c *Client) MoveFolder(ctx context.Context, id, parent, name string) (Folder, error) {
+func (p *Plain) MoveFolder(ctx context.Context, id, parent, name string) (Folder, error) {
 	var f Folder
-	return f, c.call(ctx, "PUT", "/api/drive/folders/"+url.PathEscape(id)+"/location", map[string]string{"parent": parent, "name": name}, &f)
+	return f, p.call(ctx, true, "PUT", "/api/drive/folders/"+url.PathEscape(id)+"/location", map[string]string{"parent": parent, "name": name}, &f)
 }
 
-func (c *Client) TrashFile(ctx context.Context, id string, revision int64) error {
-	return c.call(ctx, "PUT", "/api/drive/files/"+url.PathEscape(id)+"/trash", map[string]any{"revision": revision, "trashed": true}, nil)
+func (p *Plain) TrashFile(ctx context.Context, id string, revision int64) error {
+	return p.call(ctx, true, "PUT", "/api/drive/files/"+url.PathEscape(id)+"/trash", map[string]any{"revision": revision, "trashed": true}, nil)
 }
 
 // ErrNoFolderCondition is a server too old to refuse the delete of a folder that changed since head.
@@ -486,13 +493,13 @@ var ErrNoFolderCondition = errors.New("this version of " + brand.Name + " cannot
 
 // TrashFolder moves the folder to the trash if nothing in its workspace changed since head. Nothing is
 // ever sent without that condition.
-func (c *Client) TrashFolder(ctx context.Context, id string, head int64) error {
-	err := c.call(ctx, "PUT", "/api/drive/folders/"+url.PathEscape(id)+"/trash", map[string]any{"trashed": true, "head": head}, nil)
+func (p *Plain) TrashFolder(ctx context.Context, id string, head int64) error {
+	err := p.call(ctx, true, "PUT", "/api/drive/folders/"+url.PathEscape(id)+"/trash", map[string]any{"trashed": true, "head": head}, nil)
 	if Status(err) != http.StatusBadRequest {
 		return err
 	}
 	// Old servers reject unknown JSON fields. Only a missing device-account route tells them.
-	if _, probe := c.DeviceAccount(ctx); Status(probe) != http.StatusNotFound {
+	if _, probe := p.k.c.DeviceAccount(ctx); Status(probe) != http.StatusNotFound {
 		if probe != nil {
 			return probe
 		}
