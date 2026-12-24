@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -145,5 +147,29 @@ func TestAChangeOutlivesAServerError(t *testing.T) {
 	}
 	if issues, _ := v.e.DB.Issues(); len(issues) > 0 {
 		t.Errorf("issues: %v", issues)
+	}
+}
+
+// A pass can be long, and the folder can go to another app in the middle of it.
+func TestTheFolderIsAskedForBeforeEachWorkspace(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, map[string]string{"a.txt": "a"})
+	second := f.NewWorkspace(t, "Second")
+	f.Put(t, second, "b.txt", []byte("b"))
+	if err := v.e.Choose(t.Context(), []string{v.ws, second}); err != nil {
+		t.Fatal(err)
+	}
+	taken, calls := errors.New("taken"), 0
+	v.e.Hold = func() error {
+		if calls++; calls > 2 { // the pass, the first workspace
+			return taken
+		}
+		return nil
+	}
+	if err := v.e.Sync(t.Context()); !errors.Is(err, taken) {
+		t.Errorf("the pass went on: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(v.root, "Second", "b.txt")); err == nil {
+		t.Error("the second workspace was filled in another app's folder")
 	}
 }

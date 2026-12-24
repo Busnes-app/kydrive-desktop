@@ -177,12 +177,14 @@ func TestFolderLockFollowsTheAccount(t *testing.T) {
 		}
 		synced(t, d, "linked again")
 		d.close()
-		if _, err := otherApp(t, d.root); err != nil {
+		other, err := otherApp(t, d.root)
+		if err != nil {
 			t.Errorf("the lock outlived its daemon: %v", err)
 		}
+		other.Close() // free again, and still not for the closed one
 		d.lastSync = 0
 		d.pass(t.Context(), true)
-		if d.lastSync != 0 || d.holdRoot(d.root) == nil {
+		if d.lastSync != 0 || !errors.Is(d.holdRoot(d.root), errEnded) {
 			t.Error("a closed daemon took the folder again")
 		}
 	}
@@ -264,6 +266,41 @@ func TestAFailedAccountLeavesNoLock(t *testing.T) {
 		t.Errorf("a core that did not start holds the state: %v", err)
 	} else {
 		l.Close()
+	}
+}
+
+// One account of several that cannot start ends the start, and the others keep nothing open.
+func TestAStartThatFailsClosesEveryAccount(t *testing.T) {
+	keyring.MockInit()
+	dir := t.TempDir()
+	d, err := newDaemon(dir, filepath.Join(dir, "root"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	for _, id := range []string{strings.Repeat("a", 64), strings.Repeat("b", 64)} {
+		a, err := newDaemon(filepath.Join(dir, "accounts", id), filepath.Join(dir, "x"), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id[0] == 'a' {
+			err = a.db.Set("storage_id", id)
+		}
+		if err = errors.Join(err, a.close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := newAccountManager(t.Context(), d); err == nil {
+		t.Fatal("started with a damaged account")
+	}
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fd := range fds {
+		if p, _ := os.Readlink("/proc/self/fd/" + fd.Name()); strings.HasPrefix(p, filepath.Join(dir, "accounts")) {
+			t.Errorf("still open: %s", p)
+		}
 	}
 }
 

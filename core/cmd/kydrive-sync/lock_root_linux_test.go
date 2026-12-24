@@ -120,6 +120,21 @@ func TestNoSyncWithoutTheFolderLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := core(root).holdRoot(root); !errors.Is(err, errRootUsed) {
+		t.Errorf("after the lock file was removed: %v", err)
+	}
+	// Another app put its own file there and holds it.
+	other, err = os.Create(filepath.Join(root, "new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := syscall.Flock(int(other.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other.Name(), filepath.Join(root, rootLock)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.holdRoot(root); !errors.Is(err, errRootUsed) {
 		t.Errorf("after the lock file was replaced: %v", err)
 	}
 }
