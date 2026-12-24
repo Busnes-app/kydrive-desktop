@@ -82,7 +82,8 @@ func ringDelete(user string) error {
 // ringSet stores value and reads it back: a dismissed prompt answers like a stored item.
 func ringSet(user, value string) error { return ringPut(nil, user, value) }
 
-// ringNew is ringSet for a new item. Nothing points to one stored too late, so it goes again.
+// ringNew is ringSet for a new link. One stored too late goes again: the person may never try
+// again, and a link given up on has no pass that would remove what is noted.
 func ringNew(user, value string) error {
 	del := migrationDelete
 	return ringPut(func() { del(keyringService, user) }, user, value)

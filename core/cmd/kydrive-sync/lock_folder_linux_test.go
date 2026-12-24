@@ -134,6 +134,31 @@ func TestAReplacedFolderIsLockedAndTheOldOneKept(t *testing.T) {
 	}
 }
 
+// A folder that was moved away, or whose disk was pulled, is free with the next pass: another app
+// can use it, and its disk can be ejected.
+func TestAPassGivesUpAFolderThatIsNotThere(t *testing.T) {
+	for name, again := range map[string]bool{"nothing in its place": false, "a new one in its place": true} {
+		home := t.TempDir()
+		root, moved := filepath.Join(home, "A"), filepath.Join(home, "moved")
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		d := lockCore(t, root)
+		if err := errors.Join(d.holdRoot(root), os.Rename(root, moved)); err != nil {
+			t.Fatal(err)
+		}
+		if again {
+			if err := errors.Join(os.Mkdir(root, 0o700), d.holdRoot(root)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d.pass(t.Context(), false)
+		if err := lockCore(t, moved).holdRoot(moved); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // Another user of the computer can take any name. That stops nobody's sync, and the file in the
 // folder still keeps a second app out. An owner that cannot be told counts as this user.
 func TestANameTakenByAnotherUserStopsNothing(t *testing.T) {

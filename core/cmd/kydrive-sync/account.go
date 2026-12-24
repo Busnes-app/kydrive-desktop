@@ -112,11 +112,12 @@ func (d *daemon) migrateCredentialLocked() error {
 	}
 	// Reserved before it is written: whatever becomes of the write, and however late, the place is
 	// known, and the next attempt or start removes what is there while the pointer is not set to it.
+	// So a late write needs no undoing of its own here (ringNew).
 	if !there {
 		if err := d.db.Set("credential_migration", target); err != nil {
 			return err
 		}
-		if err := ringNew(target, value); err != nil {
+		if err := ringSet(target, value); err != nil {
 			return fmt.Errorf("%w: could not migrate account credential", errKeyringUnavailable)
 		}
 	}
