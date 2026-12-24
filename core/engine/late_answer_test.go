@@ -9,10 +9,14 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/kydrive-desktop/core/api"
 )
 
 // early is a proxy that answers one request with 502 while the server has yet to do it.
@@ -223,6 +227,10 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 					if !maps.Equal(here, want) {
 						t.Errorf("here is %v, want %v", here, want)
 					}
+					// Nor is a folder left there that was renamed or deleted here meanwhile.
+					if there, dirs := v.serverFolders(), foldersIn(entries); !slices.Equal(there, dirs) {
+						t.Errorf("the server has the folders %v, here are %v", there, dirs)
+					}
 					if op.id != "" && what != "deleted" {
 						it, err := v.e.DB.Item(ids[op.id])
 						then(v, err)
@@ -252,4 +260,43 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 			}
 		}
 	}
+}
+
+// serverFolders are the paths of all folders of the workspace on the server.
+func (v *env) serverFolders() []string {
+	v.t.Helper()
+	all, after := map[string]api.Folder{}, ""
+	for {
+		s, err := v.e.plain[v.ws].Snapshot(v.t.Context(), after)
+		if err != nil {
+			v.t.Fatal(err)
+		}
+		for _, f := range s.Folders {
+			all[f.ID] = f
+		}
+		if after = s.Next; after == "" {
+			break
+		}
+	}
+	out := []string{}
+	for _, f := range all {
+		p := f.Name
+		for up, ok := all[f.Parent]; ok; up, ok = all[up.Parent] {
+			p = path.Join(up.Name, p)
+		}
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func foldersIn(entries []entry) []string {
+	out := []string{}
+	for _, n := range entries {
+		if n.dir() {
+			out = append(out, n.rel)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
