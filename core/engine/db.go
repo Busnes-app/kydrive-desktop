@@ -346,6 +346,9 @@ func (d *DB) DropWorkspace(id string) error {
 // were last all found (sight).
 func folderKey(workspace string) string { return "folder:" + workspace }
 
+// Synced reports whether a pass has found the files of workspace in their folder.
+func (d *DB) Synced(workspace string) bool { return d.Get(folderKey(workspace)) != "" }
+
 // madeKey holds, in config, the ID of the workspace folder a snapshot made where none was, until
 // it is taken for the synced one: the server's changes in it do not wait (Engine.unanswered).
 func madeKey(workspace string) string { return "made:" + workspace }

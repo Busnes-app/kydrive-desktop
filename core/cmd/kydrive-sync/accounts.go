@@ -13,7 +13,6 @@ import (
 	"github.com/Busnes-app/kydrive-desktop/core/api"
 	"github.com/Busnes-app/kydrive-desktop/core/brand"
 	"github.com/Busnes-app/kydrive-desktop/core/engine"
-	"github.com/zalando/go-keyring"
 )
 
 type AccountArgs struct{ AccountID string }
@@ -36,6 +35,12 @@ type accountManager struct {
 
 func newAccountManager(ctx context.Context, primary *daemon) (*accountManager, error) {
 	m := &accountManager{primary: primary, accounts: make(map[string]*daemon), ctx: ctx}
+	fail := func(err error) (*accountManager, error) {
+		for _, d := range m.accounts {
+			d.close()
+		}
+		return nil, err
+	}
 	entries, err := os.ReadDir(filepath.Join(primary.dir, "accounts"))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -47,11 +52,11 @@ func newAccountManager(ctx context.Context, primary *daemon) (*accountManager, e
 		id := entry.Name()
 		d, err := newDaemon(filepath.Join(primary.dir, "accounts", id), accountRoot(primary.root, id), "")
 		if err != nil {
-			return nil, err
+			return fail(err)
 		}
 		if d.db.Get("storage_id") != id {
-			d.db.Close()
-			return nil, errors.New("account state does not match its identity")
+			d.close()
+			return fail(errors.New("account state does not match its identity"))
 		}
 		d.prepareAccount = func(server string, tok api.Token) error { return m.checkAccount(d, server, tok) }
 		m.accounts[id] = d
@@ -181,10 +186,10 @@ func (m *accountManager) addAccount(in LinkArgs, out *AccountStatus) error {
 			if !committed && d.token != "" {
 				d.revoke(d.db.Get("server"), api.Token{Token: d.token, Key: d.key, Pin: d.pin})
 				if cleanupKey != "" {
-					keyring.Delete(keyringService, cleanupKey)
+					ringDelete(cleanupKey)
 				}
 			}
-			d.db.Close()
+			d.close()
 		}
 	}()
 	d.http, d.open = m.primary.http, m.primary.open

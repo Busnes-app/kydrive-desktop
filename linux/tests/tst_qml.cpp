@@ -14,6 +14,7 @@
 #include <BreezeIcons>
 #endif
 
+#include <QDateTime>
 #include <QDirIterator>
 #include <QFile>
 #include <QIcon>
@@ -341,6 +342,7 @@ private slots:
         const QString socket = dir.filePath(QStringLiteral("s"));
         FakeCore core(socket);
         fillLinked(core);
+        core.activityCreated = QDateTime::currentSecsSinceEpoch() - 60;
         show(core, socket, QStringLiteral("linked"));
     }
 
@@ -420,6 +422,13 @@ private slots:
                                          {QStringLiteral("Server"), QStringLiteral("https://drive.example.com")}, {QStringLiteral("OrgID"), QStringLiteral("example-organisation")}}};
             core.workspaces.append(QJsonObject{{QStringLiteral("ID"), QStringLiteral("w3")}, {QStringLiteral("Name"), QStringLiteral("Quarterly planning and board papers 2026, shared")}, {QStringLiteral("Chosen"), true}});
             core.status[QStringLiteral("Error")] = QStringLiteral("Could not reach drive.example.com");
+            // The other two questions about deletes: a folder that is another one, and one that is missing.
+            QJsonArray held = core.status[QStringLiteral("Workspaces")].toArray();
+            held.append(QJsonObject{{QStringLiteral("ID"), QStringLiteral("w4")}, {QStringLiteral("Name"), QStringLiteral("Replaced")}, {QStringLiteral("HeldDeletes"), 1}, {QStringLiteral("HeldReplaced"), true}});
+            held.append(QJsonObject{{QStringLiteral("ID"), QStringLiteral("w5")}, {QStringLiteral("Name"), QStringLiteral("Missing")}, {QStringLiteral("HeldDeletes"), 3}, {QStringLiteral("HeldMissing"), true}});
+            core.status[QStringLiteral("Workspaces")] = held;
+            core.activityCreated = QDateTime::currentSecsSinceEpoch() - 60;
+            core.activityMessage = QStringLiteral("Lost access to Quarterly planning and board papers 2026; its files here were moved to Unsynced");
         } else {
             core.conflicts = {};
             core.status = {{QStringLiteral("Linked"), false}, {QStringLiteral("State"), state},
@@ -436,7 +445,8 @@ private slots:
         QStringList expected{QStringLiteral("Start at login"), QStringLiteral("Appearance"), QStringLiteral("Quit")};
         if (linked)
             expected << QStringLiteral("Open folder") << QStringLiteral("Open in browser") << QStringLiteral("Pause") << QStringLiteral("Unlink…")
-                     << QStringLiteral("Apply") << QStringLiteral("Add account") << QStringLiteral("Restore them");
+                     << QStringLiteral("Apply") << QStringLiteral("Add account") << QStringLiteral("Restore them")
+                     << QStringLiteral("Clear notices") << QStringLiteral("Use what is here");
         else
             expected << (state == QLatin1String("signed_out") ? QStringLiteral("Sign in again")
                          : KY_KROTRI && state == QLatin1String("unlinked") ? QStringLiteral("Sign in with Krotri Account") : QStringLiteral("Link"));
@@ -877,6 +887,11 @@ private slots:
         QVERIFY(render(engine, client, QStringLiteral("account-alice")));
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
         QTRY_VERIFY(control(window, QStringLiteral("alice docs")));
+        core.activityId = 8;
+        core.activityMessage = QStringLiteral("Lost access to alice docs");
+        client.refresh();
+        QTRY_VERIFY(shows(window, QStringLiteral("Lost access to alice docs")));
+        core.activityMessage = QStringLiteral("bob's own");
         const int cancelled = m_portal.cancelled;
 
         if (open == QLatin1String("unlink")) {

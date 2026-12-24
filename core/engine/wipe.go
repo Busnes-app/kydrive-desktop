@@ -165,6 +165,9 @@ func (e *Engine) waits(w Workspace) (*WipeWaits, error) {
 // Something saved in a folder meanwhile is gone through too, but a program that keeps saving there
 // does not keep the wipe busy: the next one goes on.
 func (e *Engine) wipe(w Workspace) (waits *WipeWaits, err error) {
+	if err := e.hold(); err != nil {
+		return &WipeWaits{}, err
+	}
 	for range 3 {
 		if waits, err = e.wipeOnce(w); !errors.Is(err, errLate) && !errors.Is(err, errSwapped) && !errors.Is(err, fs.ErrNotExist) {
 			break

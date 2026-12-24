@@ -128,7 +128,7 @@ func TestPersistedOriginKeepsAccountOwnership(t *testing.T) {
 					t.Fatal(err)
 				}
 				if added {
-					f.primary.db.Close()
+					f.primary.close()
 				}
 				pin := api.Pin{Leaf: api.SPKIPin(leaf), Floor: 1}
 				signingKey := api.SigningKeyFromP256(key)
@@ -178,9 +178,9 @@ func TestPersistedOriginKeepsAccountOwnership(t *testing.T) {
 				}
 				t.Cleanup(func() {
 					for _, d := range m.accounts {
-						d.db.Close()
+						d.close()
 					}
-					primary.db.Close()
+					primary.close()
 				})
 				f.primary, f.core.m = primary, m
 				d := primary
@@ -221,9 +221,9 @@ func TestPersistedOriginKeepsAccountOwnership(t *testing.T) {
 				// Restart after migration: the old stored spelling must not select another item/root.
 				client, open := primary.http, primary.open
 				for _, loaded := range m.accounts {
-					loaded.db.Close()
+					loaded.close()
 				}
-				primary.db.Close()
+				primary.close()
 				primary, err = newDaemon(f.primary.dir, f.primary.root, "")
 				if err != nil {
 					t.Fatal(err)
@@ -321,7 +321,7 @@ func TestRemoveBeforeOriginMigrationKeepsRetainedIdentity(t *testing.T) {
 	}
 	defer func() {
 		for _, d := range m.accounts {
-			d.db.Close()
+			d.close()
 		}
 	}()
 	f.core.m = m

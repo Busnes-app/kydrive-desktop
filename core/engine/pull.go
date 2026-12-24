@@ -674,6 +674,12 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 	sfi, serr := os.Lstat(src)
 	rename := renameNew
 	if dfi, err := os.Lstat(dst); err == nil {
+		// Moved here first, and the server's answer to that was lost: it is in place already.
+		if it, err := e.DB.ItemAt(w.ID, from); err != nil {
+			return false, err
+		} else if errors.Is(serr, fs.ErrNotExist) && it != nil && it.isAt(dst, dfi) {
+			return true, e.DB.MoveTree(w.ID, from, to)
+		}
 		if serr != nil || !os.SameFile(sfi, dfi) {
 			return false, nil
 		}
@@ -1064,6 +1070,16 @@ func placeNew(tmp, p string) error {
 		return err
 	}
 	return dir.Chtimes(filepath.Base(p), fi.ModTime(), fi.ModTime())
+}
+
+// isAt reports that the file or folder at p, as fi, is the one recorded for it, moved there. A
+// move changes the ctime of a file, so only its ID counts; what changed in it, the next scan sees.
+func (it Item) isAt(p string, fi fs.FileInfo) bool {
+	id := inode(p, fi)
+	if it.LocalInode == 0 || fi.IsDir() != (it.Kind == "folder") {
+		return false
+	}
+	return it.LocalInode == id && (!fi.IsDir() || !otherFolder(it, id, birth(p, fi)))
 }
 
 // syncDir makes a new name in dir survive a power cut. The record of a download or a new folder

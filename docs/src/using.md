@@ -2,7 +2,7 @@
 
 ## Add or switch accounts
 
-Use **Add account**, enter the KyDrive address (on Linux, choose **Sign in with Krotri Account** or **Use a self-hosted server** first), and approve the link in your browser. Accounts on the same server stay separate, including accounts for different organizations. Select an account in **Accounts** before choosing its workspaces, pausing it, opening its folder or unlinking it. Every linked account continues syncing while another is selected.
+Use **Add account**, enter the KyDrive address (in Krotri Drive for Linux, choose **Sign in with Krotri Account** or **Use a self-hosted server** first), and approve the link in your browser. Accounts on the same server stay separate, including accounts for different organizations. Select an account in **Accounts** before choosing its workspaces, pausing it, opening its folder or unlinking it. Every linked account continues syncing while another is selected.
 
 Your original installation keeps `~/KyDrive` and its existing workspace choices. Added accounts use separate folders under `~/KyDrive Accounts`, named by an opaque account identifier. Use **Open folder** for the selected account. Its `Unsynced` folder keeps edits that never uploaded.
 

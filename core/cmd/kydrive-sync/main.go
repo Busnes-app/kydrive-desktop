@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 // version is this release; docs/RELEASING.md lists it with the shells' version fields.
@@ -30,22 +33,25 @@ func main() {
 	case len(os.Args) > 1 && os.Args[1] == "ctl":
 		os.Exit(ctl(sock, os.Args[2:]))
 	case len(os.Args) > 1:
-		fmt.Fprintln(os.Stderr, "usage: kydrive-sync [ctl METHOD [JSON-PARAMS]]")
+		fmt.Fprintln(os.Stderr, "usage: "+brand.Core+" [ctl METHOD [JSON-PARAMS]]")
 		os.Exit(2)
 	}
-	if runtime.GOOS == "windows" {
-		// Earlier releases kept state in roaming %APPDATA%.
-		if cfg, err := os.UserConfigDir(); err == nil {
-			if err := moveState(filepath.Join(cfg, "kydrive"), dir); err != nil {
-				log.Fatal("could not initialize KyDrive; check state permissions and whether another core is running")
+	d, err := lockedDaemon(dir, root, sock, func() error {
+		if runtime.GOOS == "windows" {
+			// Earlier releases kept state in roaming %APPDATA%.
+			if cfg, err := os.UserConfigDir(); err == nil {
+				return moveState(filepath.Join(cfg, "kydrive"), dir)
 			}
 		}
-	}
-	d, err := newDaemon(dir, root, sock)
+		return nil
+	})
 	if err != nil {
 		log.Fatal("could not initialize KyDrive; check state permissions and whether another core is running")
 	}
 	ln, err := d.listen()
+	if errors.Is(err, errRootUsed) || errors.Is(err, errRootLock) {
+		log.Fatal(err)
+	}
 	if err != nil {
 		log.Fatal("could not initialize KyDrive; check state permissions and whether another core is running")
 	}
@@ -80,12 +86,12 @@ func paths() (dir, root, sock string, err error) {
 	if err != nil {
 		return
 	}
-	dir = filepath.Join(cfg, "kydrive")
+	dir = filepath.Join(cfg, brand.State)
 	sockDir := dir
 	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" && runtime.GOOS == "linux" {
-		sockDir = filepath.Join(rt, "kydrive")
+		sockDir = filepath.Join(rt, brand.State)
 	}
-	return dir, filepath.Join(home, "KyDrive"), filepath.Join(sockDir, "sync.sock"), nil
+	return dir, filepath.Join(home, brand.Folder), filepath.Join(sockDir, "sync.sock"), nil
 }
 
 // moveState moves state.db and its WAL files from old to dir, once. It never overwrites state
@@ -112,7 +118,7 @@ func moveState(old, dir string) error {
 
 func ctl(sock string, args []string) int {
 	if len(args) == 0 || len(args) > 2 {
-		fmt.Fprintln(os.Stderr, "usage: kydrive-sync ctl METHOD [JSON-PARAMS]\nmethods: Accounts AddAccount RemoveAccount Status Link SignIn CancelLink Unlink Workspaces Choose Pause Conflicts Activity ConfirmDeletes Files FilePath MoveFile DeleteFile AddFile Quit")
+		fmt.Fprintln(os.Stderr, "usage: "+brand.Core+" ctl METHOD [JSON-PARAMS]\nmethods: Accounts AddAccount RemoveAccount Status Link SignIn CancelLink Unlink Workspaces Choose Pause Conflicts Activity ConfirmDeletes Files FilePath MoveFile DeleteFile AddFile Quit")
 		return 2
 	}
 	params := "{}"

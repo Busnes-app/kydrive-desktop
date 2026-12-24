@@ -27,11 +27,11 @@ if(NOT KF6BreezeIcons_FOUND)
 endif()
 include(GNUInstallDirs)
 
-# The brand build: krotri (the hosted Krotri Drive) or ky (KyDrive, self-hosted). Names, legal
-# links and the operator line come from ky-ui's generated input. IDs, binaries and data folders
-# are the same in both.
-set(KY_BRAND krotri CACHE STRING "Brand build: krotri or ky")
-set_property(CACHE KY_BRAND PROPERTY STRINGS krotri ky)
+# Two apps from one source: ky is KyDrive (self-hosted, the default), krotri is Krotri Drive (the
+# hosted service). Names, legal links and the operator line come from ky-ui's generated input; the
+# app ID, program names, state folder and sync folder from packaging/apps.json, so both can be installed together.
+set(KY_BRAND ky CACHE STRING "App to build: ky or krotri")
+set_property(CACHE KY_BRAND PROPERTY STRINGS ky krotri)
 if(KY_BRAND STREQUAL "krotri")
   set(brand_json ${CMAKE_CURRENT_SOURCE_DIR}/../assets/brand-build.json)
   set(KY_KROTRI 1)
@@ -51,14 +51,22 @@ if(no_legal)
   set(KY_EULA "")
   set(KY_PRIVACY "")
 endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packaging/apps.json)
+file(READ packaging/apps.json apps)
+string(JSON KY_APP_ID GET "${apps}" ${KY_BRAND} id)
+string(JSON KY_STATE GET "${apps}" ${KY_BRAND} state)
+string(JSON KY_FOLDER GET "${apps}" ${KY_BRAND} folder)
+string(JSON KY_PROGRAM GET "${apps}" ${KY_BRAND} app)
+string(JSON KY_CORE GET "${apps}" ${KY_BRAND} core)
+# KDBusService takes the D-Bus name from the domain, reversed, and the application name.
+string(REPLACE "." ";" id_parts ${KY_APP_ID})
+list(POP_BACK id_parts KY_APP_NAME)
+list(REVERSE id_parts)
+list(JOIN id_parts "." KY_APP_DOMAIN)
 configure_file(src/Brand.h.in Brand.h @ONLY)
-# The committed packaging files carry the Krotri name (scripts/brand.py); the Ky build swaps it.
-foreach(packaged com.kysecurity.drive.desktop com.kysecurity.drive.metainfo.xml kydrive-sync.service.in)
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packaging/${packaged})
-  file(READ packaging/${packaged} text)
-  string(REPLACE "Krotri Drive" "${KY_NAME}" text "${text}")
-  file(CONFIGURE OUTPUT packaging/${packaged} CONTENT "${text}" @ONLY)
-endforeach()
+configure_file(packaging/app.desktop.in packaging/${KY_APP_ID}.desktop @ONLY)
+configure_file(packaging/app.metainfo.xml.in packaging/${KY_APP_ID}.metainfo.xml @ONLY)
+configure_file(packaging/sync.service.in packaging/${KY_STATE}-sync.service @ONLY)
 
 # These have no QML or KF6 dependency, so the tests link them alone.
 add_library(coreclient STATIC src/CoreClient.cpp src/Appearance.cpp src/Autostart.cpp src/FileBrowser.cpp src/Notifier.cpp src/Portal.cpp)
@@ -67,18 +75,19 @@ target_link_libraries(coreclient PUBLIC Qt6::Core Qt6::DBus Qt6::Gui Qt6::Networ
 target_compile_definitions(coreclient PRIVATE KYDRIVE_VERSION="${PROJECT_VERSION}")
 
 add_executable(kydrive-desktop src/main.cpp qml/qml.qrc qml/icon-${KY_BRAND}.qrc)
+set_target_properties(kydrive-desktop PROPERTIES OUTPUT_NAME ${KY_PROGRAM})
 target_link_libraries(kydrive-desktop PRIVATE coreclient Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2
   KF6::Kirigami KF6::I18n KF6::I18nQml KF6::StatusNotifierItem KF6::DBusAddons)
-target_compile_definitions(kydrive-desktop PRIVATE KYDRIVE_SYNC_PATH="${CMAKE_INSTALL_FULL_BINDIR}/kydrive-sync")
+target_compile_definitions(kydrive-desktop PRIVATE KYDRIVE_SYNC_PATH="${CMAKE_INSTALL_FULL_BINDIR}/${KY_CORE}")
 
 install(TARGETS kydrive-desktop RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/packaging/com.kysecurity.drive.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/packaging/com.kysecurity.drive.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
-install(FILES packaging/icons/${KY_BRAND}/hicolor/256x256/apps/com.kysecurity.drive.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/packaging/${KY_APP_ID}.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/packaging/${KY_APP_ID}.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+install(FILES packaging/icons/${KY_BRAND}/hicolor/256x256/apps/com.kysecurity.drive.png RENAME ${KY_APP_ID}.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps)
 # The bundled Space Grotesk (in qml.qrc) ships with its licence.
-install(FILES fonts/Space_Grotesk/OFL.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/com.kysecurity.drive
+install(FILES fonts/Space_Grotesk/OFL.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/${KY_APP_ID}
   RENAME SpaceGrotesk-OFL.txt)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/packaging/kydrive-sync.service.in RENAME kydrive-sync.service DESTINATION ${CMAKE_INSTALL_PREFIX}/lib/systemd/user)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/packaging/${KY_STATE}-sync.service DESTINATION ${CMAKE_INSTALL_PREFIX}/lib/systemd/user)
 
 if(KF6BreezeIcons_FOUND)
   target_link_libraries(kydrive-desktop PRIVATE KF6::BreezeIcons)

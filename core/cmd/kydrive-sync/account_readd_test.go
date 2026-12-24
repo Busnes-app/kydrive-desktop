@@ -96,7 +96,7 @@ func TestReAddMigratedAccountKeepsStorageAndFiles(t *testing.T) {
 				t.Fatal("removal retained the migrated credential")
 			}
 			if restart {
-				if err := d.db.Close(); err != nil {
+				if err := d.close(); err != nil {
 					t.Fatal(err)
 				}
 				f.core.m.accounts = map[string]*daemon{}
@@ -107,7 +107,7 @@ func TestReAddMigratedAccountKeepsStorageAndFiles(t *testing.T) {
 				f.core.m = m
 				t.Cleanup(func() {
 					for _, restored := range m.accounts {
-						restored.db.Close()
+						restored.close()
 					}
 				})
 				d = m.accounts[original.ID]

@@ -44,7 +44,7 @@ func tlsDaemon(t *testing.T, roots *x509.CertPool) *daemon {
 	}
 	tr := d.http.Transport.(*http.Transport)
 	tr.TLSClientConfig = &tls.Config{RootCAs: roots}
-	t.Cleanup(func() { tr.CloseIdleConnections(); d.db.Close() })
+	t.Cleanup(func() { tr.CloseIdleConnections(); d.close() })
 	return d
 }
 

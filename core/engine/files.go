@@ -294,6 +294,8 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 	if err != nil {
 		return err
 	}
-	_, err = moveFree(tmp.Name(), filepath.Join(dir, name), placeNew)
+	if _, err = moveFree(tmp.Name(), filepath.Join(dir, name), placeNew); err == nil {
+		syncDir(dir) // "added" must survive a power cut
+	}
 	return err
 }

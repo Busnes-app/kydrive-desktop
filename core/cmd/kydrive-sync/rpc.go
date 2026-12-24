@@ -312,7 +312,11 @@ func (d *daemon) activate(server, name string, tok api.Token) error {
 			_ = d.finishCredentialMigrationLocked()
 		}
 	}()
-	if err := storeCredential(credential, tok.Token, tok.Key, tok.Pin); err != nil {
+	value, err := credentialValue(tok.Token, tok.Key, tok.Pin)
+	if err == nil {
+		err = ringNew(credential, value)
+	}
+	if err != nil {
 		return errors.New("could not store the credential in the OS keyring: " + err.Error())
 	}
 	if err := d.db.SetConfig(map[string]string{"server": server, "device": name, "devices_url": tok.DevicesURL, "user": tok.User, "user_id": tok.UserID, "issuer": tok.Issuer, "sub": tok.Sub, "org_id": tok.OrgID, "account_id": id, "credential_slot": credential, "credential_migration": old, "identity_checked": ""}); err != nil {
@@ -549,14 +553,15 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 			return err
 		}
 	}
+	var untold, wiped, kept error
 	if e := d.engine(); e.API.Token != "" {
 		ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 		if err := e.API.RevokeSelf(ctx); err != nil {
 			log.Printf("unlink: the server did not revoke this "+brand.Device+": %v", err)
+			untold = errors.New("unlinked, but the server could not be told and still lists this " + brand.Device + "; remove it there in the browser, under your linked devices")
 		}
 		cancel()
 	}
-	var wiped error
 	if in.RemoveFiles {
 		// Recorded first, like a wipe the server asks for: a file that cannot go yet (open
 		// elsewhere) is removed by a later pass, and Link waits for it.
@@ -574,9 +579,12 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 	if id := accountID(d.db.Get("server"), d.account()); id != "" {
 		identity = id
 	}
-	d.forget() // delete through the original pointer before retaining the canonical identity
+	// Delete through the original pointer before retaining the canonical identity.
+	if d.forget() {
+		kept = errors.New("unlinked, but the OS keyring did not delete the saved sign-in yet; " + brand.Name + " keeps trying")
+	}
 	d.state, d.lastErr = "unlinked", ""
-	return errors.Join(wiped, d.db.SetConfig(map[string]string{"server": "", "devices_url": "", "user": "", "account_id": identity}))
+	return errors.Join(untold, wiped, kept, d.db.SetConfig(map[string]string{"server": "", "devices_url": "", "user": "", "account_id": identity}))
 }
 
 type Choice struct {

@@ -114,7 +114,7 @@ func TestMigrationKeyringUnavailableKeepsRPCAndRecovers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("temporary keyring failure prevented startup: %v", err)
 			}
-			defer d.db.Close()
+			defer d.close()
 			if d.state != "signed_out" || d.token != "" {
 				t.Fatal("locked account did not stay signed out")
 			}
@@ -124,7 +124,7 @@ func TestMigrationKeyringUnavailableKeepsRPCAndRecovers(t *testing.T) {
 			}
 			defer func() {
 				for _, other := range m.accounts {
-					other.db.Close()
+					other.close()
 				}
 			}()
 			d.manager = m
@@ -204,7 +204,7 @@ func TestMigrationSecurityErrorsStillRefuseStartup(t *testing.T) {
 			}
 			d, err := newDaemon(dir, filepath.Join(dir, "root"), "")
 			if err == nil {
-				d.db.Close()
+				d.close()
 				t.Fatal("security error was treated as temporary keyring unavailability")
 			}
 			if got, _ := keyring.Get(keyringService, "https://drive.example"); got != "kyd_original" {
@@ -240,7 +240,7 @@ func TestMigrationRetryDoesNotRecoverConflictingCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.db.Close()
+	defer d.close()
 	migrationGet = get
 	target := "account:" + accountID(server, a)
 	keyring.Set(keyringService, target, "kyd_other")

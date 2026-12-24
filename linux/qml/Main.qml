@@ -356,6 +356,49 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            // What a desktop notification only hints at.
+            ColumnLayout {
+                visible: Core.notices.length > 0
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing * 2
+                SectionTitle { theme: root.ky; text: i18n("Notices") }
+                Card {
+                    theme: root.ky
+                    Repeater {
+                        model: Core.notices
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Layout.bottomMargin: Kirigami.Units.gridUnit * 0.75
+                            spacing: 2
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font.pixelSize: theme.typeBody
+                                color: theme.inkStrong
+                                textFormat: Text.PlainText
+                                text: modelData.Message
+                            }
+                            Controls.Label {
+                                visible: modelData.Created > 0
+                                Layout.fillWidth: true
+                                font.pixelSize: theme.typeMeta
+                                color: theme.ink
+                                textFormat: Text.PlainText
+                                text: new Date(modelData.Created * 1000).toLocaleString(Qt.locale(), Locale.ShortFormat)
+                            }
+                        }
+                    }
+                    ButtonRow {
+                        KyButton {
+                            theme: root.ky
+                            text: i18n("Clear notices")
+                            onClicked: Core.clearNotices()
+                        }
+                    }
+                }
+            }
+
             // Signed out: the browser signs in to the same account; the workspaces stay.
             Card {
                 theme: root.ky
