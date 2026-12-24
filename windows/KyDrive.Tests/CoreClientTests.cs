@@ -144,6 +144,17 @@ public class CoreClientTests
     }
 
     [Fact]
+    public async Task EncryptedWorkspaceAndUnplacedFilesSaySo()
+    {
+        using var core = new FakeCore();
+        core.Status = JsonNode.Parse("""{"Linked":true,"State":"idle","Workspaces":[{"ID":"w1","Name":"Docs","Dir":"Docs","HeldDeletes":0,"Encrypted":true,"Unuploaded":2}]}""")!;
+        var w = Assert.Single((await new CoreClient(core.Path).Status()).Workspaces!);
+        Assert.Equal("Docs is encrypted, and this app cannot sync encrypted files yet. Its files stay on this computer; nothing is sent or received. 2 files added or edited here have not uploaded.", w.StaysText());
+        Assert.Equal("1 new file of Docs is not here: this disk cannot store new files safely. Move the sync folder to another disk to get it.", (w with { Encrypted = false, Unplaced = 1 }).StaysText());
+        Assert.Equal("", (w with { Encrypted = false }).StaysText());
+    }
+
+    [Fact]
     public async Task RequestsKeepTheirAccount()
     {
         using var core = new FakeCore();

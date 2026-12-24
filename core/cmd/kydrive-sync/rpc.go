@@ -52,7 +52,9 @@ type WorkspaceStatus struct {
 	HeldReplaced  bool   // they are missing from, or changed in, folders that were replaced
 	HeldMissing   bool   // the workspace folder itself is missing, as when its disk is not connected
 	AccessCheck   bool   // access is being checked: nothing syncs, every file is kept
-	Unuploaded    int    // while AccessCheck: files added or edited here that have not uploaded
+	Encrypted     bool   // it, or its whole server, is encrypted: nothing syncs, every file is kept
+	Unplaced      int    // new files of the server's that this disk cannot take
+	Unuploaded    int    // while AccessCheck or Encrypted: files added or edited here that have not uploaded
 }
 
 func (c *Core) Status(_ struct{}, out *Status) error {
@@ -68,7 +70,13 @@ func (c *Core) Status(_ struct{}, out *Status) error {
 	for _, w := range ws {
 		checking, unuploaded := d.db.AccessCheck(w.ID)
 		s := WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded}
-		if w.Deletes > 0 {
+		var perr error
+		s.Unplaced, perr = d.db.Unplaced(w.ID)
+		sealed, unsent, serr := d.db.Encrypted(w.ID)
+		if err = errors.Join(err, perr, serr); sealed {
+			// Nothing it was asked about can be sent.
+			s.Encrypted, s.HeldDeletes, s.Unuploaded = true, 0, max(unsent, unuploaded)
+		} else if w.Deletes > 0 {
 			s.HeldQuestion, s.HeldReplaced, s.HeldMissing = w.Asked.ID, w.Asked.Folders != "", w.Asked.Root == engine.AskedGone
 		}
 		out.Workspaces = append(out.Workspaces, s)
@@ -93,7 +101,7 @@ func (in LinkArgs) origin() (string, error) {
 
 // hostedDomain is Krotri's: people sign in there with a Krotri Account, never through the form
 // for self-hosted servers, so nobody learns to type that password for an address they entered.
-const hostedDomain = "krotri.app"
+const hostedDomain = api.HostedDomain
 
 // selfHostedOrigin is serverOrigin for a typed address, without hostedDomain and all names
 // under it, however they are spelled. A shell sends an international name in its ASCII form;
@@ -105,7 +113,7 @@ func selfHostedOrigin(raw string) (string, error) {
 	}
 	if u, err := url.Parse(raw); err == nil {
 		host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
-		if host == hostedDomain || strings.HasSuffix(host, "."+hostedDomain) {
+		if api.Hosted(host) {
 			return "", errors.New("this address signs in with Krotri Account; use Krotri Account instead")
 		}
 		if strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
@@ -552,6 +560,11 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 		} else if err != nil {
 			return err
 		}
+		if name, err := d.engine().EncryptedName(); err != nil {
+			return err
+		} else if name != "" {
+			return fmt.Errorf("not unlinked: %s is encrypted, so the server may have no copy of its files that this app put here. Unlink and keep the files, and delete them yourself", name)
+		}
 	}
 	var untold, wiped, kept error
 	if e := d.engine(); e.API.Token != "" {
@@ -584,7 +597,7 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 		kept = errors.New("unlinked, but the OS keyring did not delete the saved sign-in yet; " + brand.Name + " keeps trying")
 	}
 	d.state, d.lastErr = "unlinked", ""
-	return errors.Join(untold, wiped, kept, d.db.SetConfig(map[string]string{"server": "", "devices_url": "", "user": "", "account_id": identity}))
+	return errors.Join(untold, wiped, kept, d.db.Unseal(), d.db.SetConfig(map[string]string{"server": "", "devices_url": "", "user": "", "account_id": identity}))
 }
 
 type Choice struct {
@@ -595,20 +608,16 @@ type Choice struct {
 
 func (c *Core) Workspaces(_ struct{}, out *[]Choice) error {
 	d := c.d
-	server := d.engine().API
-	list, err := server.Workspaces(c.ctx)
-	if err != nil {
-		return err
-	}
-	sealed, err := server.EncryptedOnly(c.ctx)
+	check, err := d.engine().API.Check(c.ctx, d.db)
 	if err != nil {
 		return err
 	}
 	ws, err := d.db.Workspaces()
 	*out = []Choice{}
-	for _, s := range list {
+	for _, s := range check.List {
+		_, refused := check.Plain(s.ID)
 		chosen := slices.ContainsFunc(ws, func(w engine.Workspace) bool { return w.ID == s.ID })
-		*out = append(*out, Choice{ID: s.ID, Name: s.Name, Kind: s.Kind, Role: s.Role, Chosen: chosen, Encrypted: sealed || s.Vault != ""})
+		*out = append(*out, Choice{ID: s.ID, Name: s.Name, Kind: s.Kind, Role: s.Role, Chosen: chosen, Encrypted: refused != nil})
 	}
 	return err
 }
@@ -678,8 +687,9 @@ func (c *Core) Files(in FileArgs, out *engine.Listing) error {
 	return err
 }
 
-// FilePath answers where a synced file is, for the shell to open or share.
-func (c *Core) FilePath(in FileArgs, out *string) error {
+// FilePath answers where a synced file is, for the shell to open or share, and whether another app
+// may be given it to edit.
+func (c *Core) FilePath(in FileArgs, out *engine.Local) error {
 	p, err := c.d.engine().File(in.Workspace, in.Path)
 	*out = p
 	return err

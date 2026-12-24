@@ -1167,6 +1167,7 @@ func TestConfirmedFolderWithAnItemNotAssessed(t *testing.T) {
 							t.Helper()
 							if restart {
 								v.reopen()
+								v.check()
 							}
 							w, err := v.e.workspace(v.ws)
 							if err == nil {
@@ -1947,7 +1948,7 @@ func TestServerMovesAFolderOutOfAReplacedFolder(t *testing.T) {
 	for _, snapshot := range []bool{false, true} {
 		v := setup(t, with(fewFiles, "a/sub/4.txt", "4"))
 		v.swapped("a", map[string]string{"1.txt": "1", "2.txt": "2"})
-		if _, err := v.e.API.MoveFolder(context.Background(), v.r.ID(t, v.ws, "a/sub"), "", "sub"); err != nil {
+		if _, err := v.e.plain[v.ws].MoveFolder(context.Background(), v.r.ID(t, v.ws, "a/sub"), "", "sub"); err != nil {
 			t.Fatal(err)
 		}
 		if snapshot {

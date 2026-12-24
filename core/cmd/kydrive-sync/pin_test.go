@@ -71,6 +71,8 @@ func newPinFixture(t *testing.T) *pinFixture {
 			json.NewEncoder(w).Encode(map[string]string{"token": "kyd_PINNED", "user_id": "u1", "user": "alice", "identity_key": idKey})
 		case "/api/drive/device":
 			json.NewEncoder(w).Encode(map[string]string{"user_id": "u1", "user": "alice", "identity_key": idKey})
+		case "/api/settings":
+			io.WriteString(w, "{}")
 		default:
 			io.WriteString(w, "[]")
 		}

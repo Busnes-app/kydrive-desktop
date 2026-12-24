@@ -58,7 +58,7 @@ func TestErrors(t *testing.T) {
 			w.WriteHeader(tc.status)
 			io.WriteString(w, tc.body)
 		})
-		_, err := c.Changes(context.Background(), "w1", 3)
+		_, err := plainOf(c, "w1").Changes(context.Background(), 3)
 		var e *Error
 		if !errors.As(err, &e) || e.Status != tc.status || e.Revoked() != tc.revoked || e.Wipe != tc.wipe {
 			t.Errorf("%d %s: got %#v", tc.status, tc.body, err)
@@ -74,7 +74,7 @@ func TestChangesDecodes(t *testing.T) {
 		}
 		io.WriteString(w, `{"changes":[{"kind":"file","id":"f1","removed":false,"file":{"id":"f1","name":"a","revision":2,"digest":"ab","mtime":"2026-10-18T10:00:00Z"}},{"kind":"folder","id":"d1","removed":true}],"next":9,"more":true}`)
 	})
-	ch, err := c.Changes(context.Background(), "w1", 3)
+	ch, err := plainOf(c, "w1").Changes(context.Background(), 3)
 	if err != nil || ch.Next != 9 || !ch.More || len(ch.Changes) != 2 || ch.Changes[0].File.Revision != 2 || !ch.Changes[1].Removed {
 		t.Fatalf("got %+v, %v", ch, err)
 	}
@@ -85,13 +85,13 @@ func TestDownloadChecksDigest(t *testing.T) {
 	sum := sha256.Sum256(body)
 	c := client(t, func(w http.ResponseWriter, r *http.Request) { w.Write(body) })
 	var buf bytes.Buffer
-	if err := c.Download(context.Background(), File{ID: "f1", Size: 5, Digest: hex.EncodeToString(sum[:])}, &buf); err != nil || buf.String() != "hello" {
+	if err := plainOf(c, "w1").Download(context.Background(), File{ID: "f1", Size: 5, Digest: hex.EncodeToString(sum[:])}, &buf); err != nil || buf.String() != "hello" {
 		t.Fatalf("good digest: %q, %v", buf.String(), err)
 	}
-	if err := c.Download(context.Background(), File{ID: "f1", Size: 5, Digest: strings.Repeat("0", 64)}, io.Discard); err == nil {
+	if err := plainOf(c, "w1").Download(context.Background(), File{ID: "f1", Size: 5, Digest: strings.Repeat("0", 64)}, io.Discard); err == nil {
 		t.Fatal("a wrong digest was accepted")
 	}
-	if err := c.Download(context.Background(), File{ID: "f1", Size: 5}, io.Discard); err == nil {
+	if err := plainOf(c, "w1").Download(context.Background(), File{ID: "f1", Size: 5}, io.Discard); err == nil {
 		t.Fatal("a missing digest was accepted")
 	}
 }
@@ -141,7 +141,7 @@ func TestUploadSurvivesDroppedConnection(t *testing.T) {
 	})
 	data := []byte("0123456789")
 	mtime := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
-	f, err := c.Upload(context.Background(), "w1", Upload{File: "f1", Revision: 3, Size: 10, Mtime: mtime}, bytes.NewReader(data))
+	f, err := plainOf(c, "w1").Upload(context.Background(), Upload{File: "f1", Revision: 3, Size: 10, Mtime: mtime}, bytes.NewReader(data))
 	if err != nil || f.Revision != 4 || string(got) != string(data) || !dropped {
 		t.Fatalf("got %+v %q dropped=%v: %v", f, got, dropped, err)
 	}
@@ -202,7 +202,7 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 					io.WriteString(w, `{"id":"f1","revision":1,"size":5}`)
 				}
 			})
-			f, err := cl.Upload(t.Context(), "w1", Upload{Name: "a", Size: 5}, strings.NewReader("hello"))
+			f, err := plainOf(cl, "w1").Upload(t.Context(), Upload{Name: "a", Size: 5}, strings.NewReader("hello"))
 			if Status(err) != c.status || (err == nil) != (f.ID == "f1") {
 				t.Errorf("%+v, %v, want status %d", f, err, c.status)
 			}
@@ -223,7 +223,7 @@ func TestCompletionIsRetriedWhileTheServerIsBusy(t *testing.T) {
 			http.Error(w, text, 503)
 			time.AfterFunc(50*time.Millisecond, cancel)
 		})
-		if _, err := cl.complete(ctx, "/x"); err == nil {
+		if _, err := plainOf(cl, "w1").complete(ctx, "/x"); err == nil {
 			t.Error("completed")
 		}
 	})
@@ -338,7 +338,7 @@ func TestUploadRefusesAnImpossibleOffset(t *testing.T) {
 				io.WriteString(w, `{"id":"s"}`)
 			}
 		})
-		if _, err := c.Upload(context.Background(), "w1", Upload{Name: "a", Size: 10}, strings.NewReader("0123456789")); err == nil || !strings.Contains(err.Error(), "offset") {
+		if _, err := plainOf(c, "w1").Upload(context.Background(), Upload{Name: "a", Size: 10}, strings.NewReader("0123456789")); err == nil || !strings.Contains(err.Error(), "offset") {
 			t.Errorf("received %d: %v", received, err)
 		}
 	}

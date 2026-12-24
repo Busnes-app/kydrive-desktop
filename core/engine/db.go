@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -331,11 +332,14 @@ func (d *DB) DropWorkspace(id string) error {
 	}
 	// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
-	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?)`, folderKey(id), madeKey(id), readerKey(id))
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?,?)`, folderKey(id), madeKey(id), readerKey(id), keptKey(id))
 	if err := errors.Join(err, d.DropLeft(id, ""), d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
 	if _, err := d.SetWaiting(id, nil); err != nil {
+		return err
+	}
+	if err := d.SetUnplaced(id, nil); err != nil {
 		return err
 	}
 	_, err = d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
@@ -462,21 +466,58 @@ func (d *DB) PutItem(i Item) error {
 	return err
 }
 
-// readerKey says, in config, why this app may not change a workspace, as last listed: this
-// account only reads it ("1"), or it is encrypted and takes no plain file (sealed).
+// readerKey says, in config, whether this account only reads workspace, as last listed: "1", or
+// "0" if it may change it. Before any list has said so it is missing, and not known.
 func readerKey(workspace string) string { return "reader:" + workspace }
 
-const sealed = "encrypted"
-
-func (d *DB) setReader(workspace, why string) error {
-	if why == d.Get(readerKey(workspace)) {
+func (d *DB) setReader(workspace string, on bool) error {
+	v := "0"
+	if on {
+		v = "1"
+	}
+	if d.Get(readerKey(workspace)) == v {
 		return nil
 	}
-	if why != "" {
-		return d.Set(readerKey(workspace), why)
-	}
-	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, readerKey(workspace))
+	return d.Set(readerKey(workspace), v)
+}
+
+// sealedPrefix marks, in config, what is encrypted (api.Marks). A mark outlives the binding of
+// its workspace: only the end of the link takes it back (Unseal).
+const sealedPrefix = "sealed:"
+
+func (d *DB) Sealed(id string) (on bool, err error) {
+	err = d.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM config WHERE key=?)`, sealedPrefix+id).Scan(&on)
+	return on, err
+}
+
+func (d *DB) Seal(id string) error { return d.Set(sealedPrefix+id, "1") }
+
+// Unseal forgets every mark, at the end of a link.
+func (d *DB) Unseal() error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE substr(key,1,?)=?`, len(sealedPrefix), sealedPrefix)
 	return err
+}
+
+// sealedNow reports that workspace, or the whole server, is marked.
+func (d *DB) sealedNow(workspace string) (bool, error) {
+	if on, err := d.Sealed(api.WholeServer); on || err != nil {
+		return on, err
+	}
+	return d.Sealed(workspace)
+}
+
+// keptKey holds, in config, how many files added or edited here stay here because workspace is
+// encrypted; it is there once the user was told (Engine.sealed).
+func keptKey(workspace string) string { return "kept:" + workspace }
+
+// Encrypted reports whether nothing of workspace syncs because it is encrypted, and how many
+// files added or edited here stay here (as of its last full pass).
+func (d *DB) Encrypted(workspace string) (on bool, unsent int, err error) {
+	on, err = d.sealedNow(workspace)
+	if on {
+		unsent, _ = strconv.Atoi(d.Get(keptKey(workspace)))
+	}
+	return on, unsent, err
 }
 
 // headBackKey marks, in config, a head-back snapshot that has not finished.
@@ -594,6 +635,26 @@ func (d *DB) AddIssue(workspace, path, kind, detail string) error {
 // DropIssue takes an issue that is settled off the list.
 func (d *DB) DropIssue(workspace, path, detail string) error {
 	_, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND path=? AND detail=?`, workspace, path, detail)
+	return err
+}
+
+// unplacedKind lists a new file of the server's that this disk cannot take (Engine.unplaced).
+const unplacedKind = "unplaced"
+
+// Unplaced counts those of workspace.
+func (d *DB) Unplaced(workspace string) (n int, err error) {
+	err = d.db.QueryRow(`SELECT count(*) FROM issues WHERE workspace=? AND kind=?`, workspace, unplacedKind).Scan(&n)
+	return n, err
+}
+
+// SetUnplaced takes the listed ones that are not in still, by path, off the list.
+func (d *DB) SetUnplaced(workspace string, still map[string]bool) error {
+	issues, err := d.Issues()
+	for _, i := range issues {
+		if i.Workspace == workspace && i.Kind == unplacedKind && !still[i.Path] {
+			err = errors.Join(err, d.DropIssue(workspace, i.Path, i.Detail))
+		}
+	}
 	return err
 }
 

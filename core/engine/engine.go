@@ -60,6 +60,9 @@ type Engine struct {
 	// Clock is monotonic time, for the lost-access count; nil counts from the process start.
 	Clock func() time.Duration
 
+	// plain holds, by ID, the workspaces this pass has checked for encryption (sync): every
+	// request about files goes through one of them.
+	plain map[string]*api.Plain
 	// Unsettled is set by a pass that skipped a file still being written.
 	Unsettled bool
 	// leftFolder is set by an evict of a whole workspace that left a folder not known to be the synced one.
@@ -116,13 +119,23 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 		return err
 	}
 	e.Context = ctx
-	list, err := e.API.Workspaces(ctx)
+	check, err := e.API.Check(ctx, e.DB)
 	if err != nil {
 		return e.fail(err)
 	}
+	list := check.List
 	current, err := e.DB.Workspaces()
 	if err != nil {
 		return err
+	}
+	// Refused before anything changes. One that syncs already may stay chosen: sealed keeps it.
+	for _, s := range list {
+		if !slices.Contains(ids, s.ID) || slices.ContainsFunc(current, func(w Workspace) bool { return w.ID == s.ID }) {
+			continue
+		}
+		if _, err := check.Plain(s.ID); err != nil {
+			return fmt.Errorf("%s was not chosen: %w", s.Name, err)
+		}
 	}
 	// A leaving workspace chosen again keeps its folder and binding.
 	leaving, err := e.DB.Leaving()
@@ -187,6 +200,9 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 		}
 		taken = append(taken, dir)
 		if err := e.DB.PutWorkspace(Workspace{ID: s.ID, Name: s.Name, Dir: dir, Cursor: -1}); err != nil {
+			return err
+		}
+		if err := e.DB.setReader(s.ID, s.Role == "reader"); err != nil {
 			return err
 		}
 	}
@@ -308,10 +324,12 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		return err
 	}
 	e.Context = ctx
-	list, err := e.API.Workspaces(ctx)
+	check, err := e.API.Check(ctx, e.DB)
 	if err != nil {
 		return err
 	}
+	list := check.List
+	e.plain = map[string]*api.Plain{}
 	// Upgrade a previously linked computer using its existing device credential. Keep
 	// the old refusal when an older server has no account route; other errors fail closed.
 	if e.DB.Get("identity_checked") == "" {
@@ -370,13 +388,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		}
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
 		if i >= 0 {
-			why := ""
-			if list[i].Vault != "" {
-				why = sealed
-			} else if list[i].Role == "reader" {
-				why = "1"
-			}
-			if err := e.DB.setReader(w.ID, why); err != nil {
+			if err := e.DB.setReader(w.ID, list[i].Role == "reader"); err != nil {
 				return err
 			}
 		}
@@ -394,6 +406,14 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 				continue
 			}
 		}
+		if e.plain[w.ID], err = check.Plain(w.ID); api.IsEncrypted(err) {
+			if err := e.sealed(w, local); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+			}
+			continue
+		} else if err != nil {
+			return err
+		}
 		// The workspace folder moved elsewhere with a link (a Windows junction) left in its place:
 		// nothing syncs through it, or what the scan cannot see would be trashed.
 		if fi, err := os.Lstat(e.dir(w)); err == nil && fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
@@ -407,7 +427,9 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			if !local {
 				continue
 			}
-			if err := e.deletes(ctx, w, nil, true, &waits{}); err != nil {
+			if err := e.deletes(ctx, w, nil, true, &waits{}); api.IsEncrypted(err) {
+				continue // found just now: the next pass says so, as below
+			} else if err != nil {
 				return err
 			}
 			if w, err = e.workspace(w.ID); err != nil {
@@ -437,6 +459,12 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		}
 		w.reader = list[i].Role == "reader"
 		err := e.pull(ctx, w, list[i].Head)
+		if api.IsEncrypted(err) { // since this pass began
+			if err := e.sealed(w, local); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+			}
+			continue
+		}
 		if refused(err) {
 			if err := e.suspect(w, again, true); err != nil {
 				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
@@ -444,6 +472,9 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			continue
 		}
 		if err != nil {
+			return err
+		}
+		if err := e.placed(w); err != nil {
 			return err
 		}
 		if !local {
@@ -459,7 +490,11 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		if w, err := e.workspace(w.ID); err != nil {
 			return err
 		} else if w.ID != "" {
-			if err := e.push(ctx, w); err != nil {
+			err := e.push(ctx, w)
+			if api.IsEncrypted(err) {
+				err = e.sealed(w, local)
+			}
+			if err != nil {
 				if ctx.Err() != nil || api.Status(err) != 0 || errors.As(err, new(*url.Error)) {
 					return err
 				}
@@ -470,6 +505,47 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 	}
 	e.settled()
 	return failed
+}
+
+const sealedWhy = "stays on this " + brand.Device + ": its workspace is encrypted, and this app cannot send files there yet. To use the file elsewhere, copy it out of this folder"
+
+// sealed is the pass of a workspace that was chosen and is encrypted now, or whose server is: no
+// request about its files is made and nothing on the disk changes. What was added or edited here
+// is counted and listed until this app can sync it, or it is copied elsewhere and removed.
+func (e *Engine) sealed(w Workspace, local bool) error {
+	first := e.DB.Get(keptKey(w.ID)) == ""
+	if !local && !first {
+		return nil
+	}
+	waiting, err := e.held(w)
+	if err != nil {
+		return err
+	}
+	n := 0
+	if err := e.edits(w, func(rel string) error { n++; waiting[rel] = sealedWhy; return nil }); err != nil {
+		return err
+	}
+	if _, err := e.DB.SetWaiting(w.ID, waiting); err != nil {
+		return err
+	}
+	if err := e.DB.Set(keptKey(w.ID), strconv.Itoa(n)); err != nil {
+		return err
+	}
+	if first {
+		e.warn("%s is encrypted now, and this app cannot sync encrypted files yet. Its files stay on this %s, and nothing is sent or received. Added or edited here and not sent: %d", w.Name, brand.Device, n)
+	}
+	return nil
+}
+
+// EncryptedName names a workspace here that is encrypted now, "" if none is.
+func (e *Engine) EncryptedName() (string, error) {
+	ws, err := e.DB.Bindings()
+	for _, w := range ws {
+		if on, serr := e.DB.sealedNow(w.ID); on || serr != nil {
+			return w.Name, serr
+		}
+	}
+	return "", err
 }
 
 // edits calls each with every file added or edited here since the last sync.
@@ -996,12 +1072,12 @@ func (e *Engine) checkAccess(ctx context.Context, w Workspace, listed bool, agai
 // never itself an answer.
 func (e *Engine) probe(ctx context.Context, w Workspace) (probeAnswer, error) {
 	if w.Cursor >= 0 {
-		_, err := e.API.Changes(ctx, w.ID, w.Cursor)
+		err := e.API.Probe(ctx, w.ID, w.Cursor)
 		if !cursorExpired(err) {
 			return answerOf(err), err
 		}
 	}
-	_, err := e.API.Snapshot(ctx, w.ID, "")
+	err := e.API.Probe(ctx, w.ID, -1)
 	return answerOf(err), err
 }
 
@@ -1129,6 +1205,9 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		}
 	}
 	r := &remover{e: e, w: w, root: root, facts: f, why: neverWhy, whole: rel == ""}
+	if f.Cause == causeUnchoose && f.Sealed {
+		r.why = sealedKeptWhy
+	}
 	if r.asides, err = e.DB.Asides(w.ID); err != nil {
 		return err
 	}
@@ -1231,7 +1310,9 @@ func (e *Engine) evictFile(w Workspace, rel string, f deleteFacts, why string) e
 const (
 	neverWhy    = "never uploaded; kept here"
 	headBackWhy = "not on the server since it went back to an earlier state; kept here"
-	differsWhy  = "differs from the server's copy since it went back to an earlier state; kept here"
+	// The server takes no plain file there, and can have had to drop those it had.
+	sealedKeptWhy = "its workspace is encrypted, so the server may have no copy; kept here"
+	differsWhy    = "differs from the server's copy since it went back to an earlier state; kept here"
 )
 
 // errNoSafeMove: the file system has no rename that refuses an existing destination (renameNew).
@@ -1482,7 +1563,11 @@ func (e *Engine) unbind(w Workspace) error {
 // leaving with its cause, and each pass tries again. Such a retry has no facts but the cause,
 // so after lost access it deletes no synced copy: what is left goes to Unsynced/.
 func (e *Engine) leave(w Workspace, cause deleteCause) error {
-	err := e.evict(w, "", deleteFacts{Cause: cause})
+	sealed, err := e.DB.sealedNow(w.ID)
+	if err != nil {
+		return err
+	}
+	err = e.evict(w, "", deleteFacts{Cause: cause, Sealed: sealed})
 	if c := e.canceled(); err != nil && c != nil {
 		return c
 	}

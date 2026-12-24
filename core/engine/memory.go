@@ -104,6 +104,16 @@ func (m *Memory) once(key string) bool {
 	return first
 }
 
+// has reports whether key was announced and not cleared since.
+func (m *Memory) has(key string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.warned[key]
+}
+
 func (m *Memory) clear(key string) {
 	if m != nil {
 		m.mu.Lock()

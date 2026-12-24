@@ -57,12 +57,16 @@ func (e *Engine) bound(id string) (Workspace, error) {
 func (e *Engine) writable(id string) (Workspace, error) {
 	w, err := e.bound(id)
 	if err == nil {
-		switch e.DB.Get(readerKey(id)) {
-		case "":
-		case sealed:
+		var sealed bool
+		if sealed, err = e.DB.sealedNow(id); sealed {
 			err = errors.New("this workspace is encrypted, and this app cannot change encrypted files yet")
-		default:
-			err = errors.New("you can only read this workspace")
+		} else if err == nil {
+			switch _, lost := e.DB.lostMark(id); {
+			case e.DB.Get(readerKey(id)) == "1":
+				err = errors.New("you can only read this workspace")
+			case lost || e.DB.Get(readerKey(id)) != "0": // also when the record cannot be read
+				err = errors.New("whether you can change this workspace is not known right now; try again once it has synced")
+			}
 		}
 	}
 	return w, err
@@ -109,7 +113,8 @@ func (e *Engine) List(id, rel string) (Listing, error) {
 	if err != nil {
 		return Listing{}, err
 	}
-	out := Listing{ReadOnly: e.DB.Get(readerKey(id)) != "", Entries: []Entry{}}
+	_, denied := e.writable(id)
+	out := Listing{ReadOnly: denied != nil, Entries: []Entry{}}
 	if rel == "" && missing(e.dir(w)) {
 		return out, nil // chosen, and the first pass has not made it yet
 	}
@@ -185,17 +190,28 @@ func (e *Engine) List(id, rel string) (Listing, error) {
 	return out, nil
 }
 
-// File is the path of one local file, for a shell to open or share.
-func (e *Engine) File(id, rel string) (string, error) {
+// Local is one local file, for a shell to open or share.
+type Local struct {
+	Path     string
+	Writable bool // as last known, at the moment of the answer: another app may be given it to edit
+}
+
+// File finds the file at rel. A shell may show a folder for hours, so what the file may be opened
+// for is said here, not in List.
+func (e *Engine) File(id, rel string) (Local, error) {
 	w, err := e.bound(id)
 	if err != nil {
-		return "", err
+		return Local{}, err
 	}
 	p, fi, err := e.inside(w, rel)
 	if err == nil && fi.IsDir() {
 		err = errors.New("that is a folder")
 	}
-	return p, err
+	if err != nil {
+		return Local{}, err
+	}
+	_, denied := e.writable(id)
+	return Local{Path: p, Writable: denied == nil}, nil
 }
 
 // Move renames the item at from to to within its workspace; nothing there is replaced.
@@ -251,6 +267,9 @@ func (e *Engine) Delete(ctx context.Context, id, rel string) error {
 	return e.evict(w, rel, deleteFacts{Cause: causeDeleted})
 }
 
+// testBeforeAdd, set only by tests, runs once the copy is whole, before it gets its name.
+var testBeforeAdd func()
+
 // Add copies the file at source into the folder rel of a workspace under its own name, or a
 // numbered one if that is taken. The copy appears complete or not at all.
 func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
@@ -294,7 +313,23 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = moveFree(tmp.Name(), filepath.Join(dir, name), placeNew); err == nil {
+	if testBeforeAdd != nil {
+		testBeforeAdd()
+	}
+	// No lock against a running pass, which would wait for a long copy: the scan does not see the
+	// copy until it has its name, and that is one step that replaces nothing, as when a file
+	// manager moves one here. But what allowed it may have changed during the copy.
+	if _, err := e.writable(id); err != nil {
+		return err
+	}
+	if now, err := e.folder(w, rel); err != nil || now != dir {
+		return cmpErr(err, errors.New("its folder was moved meanwhile"))
+	}
+	_, err = moveFree(tmp.Name(), filepath.Join(dir, name), placeNew)
+	if errors.Is(err, errNoSafeMove) {
+		return errors.New(name + " was not added: this disk has no way to give a new file its name in one step. Copy it into the folder with your file manager")
+	}
+	if err == nil {
 		syncDir(dir) // "added" must survive a power cut
 	}
 	return err

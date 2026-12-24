@@ -34,6 +34,19 @@ final class PlainTextTests: XCTestCase {
         assertPlain { HeldDeletesBanner(workspace: WorkspaceStatus(id: "w", name: $0, heldDeletes: 30), model: model) }
         assertPlain { HeldDeletesBanner(workspace: WorkspaceStatus(id: "w", name: $0, heldDeletes: 30, heldReplaced: true), model: model) }
         assertPlain { AccessCheckBanner(workspace: WorkspaceStatus(id: "w", name: $0, accessCheck: true, unuploaded: 2)) }
+        assertPlain { StaysBanner(workspace: WorkspaceStatus(id: "w", name: $0, encrypted: true)) }
+    }
+
+    // An encrypted workspace, and new files the disk cannot take; an older core says neither.
+    func testStaysBannerText() throws {
+        let json = #"{"ID":"w","Name":"Docs","Dir":"Docs","HeldDeletes":0,"HeldQuestion":"","HeldReplaced":false,"HeldMissing":false,"AccessCheck":false,"Unuploaded":2}"#
+        var w = try JSONDecoder().decode(WorkspaceStatus.self, from: Data(json.utf8))
+        XCTAssertEqual(StaysBanner.text(w), "")
+        w.encrypted = true
+        XCTAssertEqual(StaysBanner.text(w), "Docs is encrypted, and this app cannot sync encrypted files yet. Its files stay on this computer; nothing is sent or received. 2 files added or edited here have not uploaded.")
+        w.encrypted = false
+        w.unplaced = 1
+        XCTAssertEqual(StaysBanner.text(w), "1 new file of Docs is not here: this disk cannot store new files safely. Move the sync folder to another disk to get it.")
     }
 
     // Files that wait because a folder was replaced are not said to be deleted.

@@ -383,7 +383,7 @@ func (e *Engine) itemErr(w Workspace, rel string, err error) error {
 		e.Memory.clear(key)
 		return nil
 	}
-	if api.Status(err) == 401 || api.OrgNotActive(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
+	if api.Status(err) == 401 || api.OrgNotActive(err) || api.IsEncrypted(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
 		return err
 	}
 	if errors.Is(err, errSwapped) {
@@ -437,7 +437,7 @@ func (e *Engine) addFolder(ctx context.Context, w Workspace, n entry) error {
 	if !ok || err != nil {
 		return err
 	}
-	f, err := e.API.AddFolder(ctx, w.ID, pid, path.Base(n.rel))
+	f, err := e.plain[w.ID].AddFolder(ctx, pid, path.Base(n.rel))
 	if api.Status(err) == 409 {
 		return nil // the server has one; the next pull adopts this folder
 	}
@@ -492,7 +492,7 @@ func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, i
 		return errSwapped // not what the user was asked about: the next pass compares it anew
 	}
 	u.Size, u.Mtime = fi.Size(), fi.ModTime()
-	sf, err := e.API.Upload(ctx, w.ID, u, f)
+	sf, err := e.plain[w.ID].Upload(ctx, u, f)
 	f.Close()
 	if api.Status(err) == 409 {
 		if it != nil {
@@ -546,10 +546,10 @@ func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
 	}
 	name := path.Base(n.rel)
 	if m.Kind == "folder" {
-		_, err = e.API.MoveFolder(ctx, m.ID, pid, name)
+		_, err = e.plain[w.ID].MoveFolder(ctx, m.ID, pid, name)
 	} else {
 		var f api.File
-		f, err = e.API.MoveFile(ctx, m.ID, m.Revision, w.ID, pid, name)
+		f, err = e.plain[w.ID].MoveFile(ctx, m.ID, m.Revision, pid, name)
 		m.Revision = f.Revision
 	}
 	if err != nil {
@@ -782,9 +782,9 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			return nil
 		}
 		if it.Kind == "folder" {
-			err = e.API.TrashFolder(ctx, it.ID, w.Cursor)
+			err = e.plain[w.ID].TrashFolder(ctx, it.ID, w.Cursor)
 		} else {
-			err = e.API.TrashFile(ctx, it.ID, it.Revision)
+			err = e.plain[w.ID].TrashFile(ctx, it.ID, it.Revision)
 		}
 		switch s := api.Status(err); {
 		case errors.Is(err, api.ErrNoFolderCondition):
@@ -872,7 +872,7 @@ func (e *Engine) changedUnder(ctx context.Context, w Workspace, items, top []Ite
 	}
 	busy := map[string]bool{}
 	for after := w.Cursor; len(under) > 0; {
-		ch, err := e.API.Changes(ctx, w.ID, after)
+		ch, err := e.plain[w.ID].Changes(ctx, after)
 		if cursorExpired(err) {
 			for _, t := range under {
 				if err := e.canceled(); err != nil {

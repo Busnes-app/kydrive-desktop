@@ -448,7 +448,7 @@ func (c *AccountsCore) Files(in struct {
 func (c *AccountsCore) FilePath(in struct {
 	AccountID string
 	FileArgs
-}, out *string) error {
+}, out *engine.Local) error {
 	core, err := c.m.resolve(in.AccountID)
 	if err != nil {
 		return err

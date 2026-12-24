@@ -50,8 +50,10 @@ public struct WorkspaceStatus: Decodable, Equatable, Identifiable {
     var heldReplaced = false // missing from, or changed in, folders that were replaced
     var heldMissing = false // the workspace folder itself is missing
     var accessCheck = false, unuploaded = 0 // paused while access is checked; edits not uploaded
+    var encrypted: Bool? // nothing of it syncs, every file stays
+    var unplaced: Int? // new files this disk cannot take
     enum CodingKeys: String, CodingKey {
-        case id = "ID", name = "Name", dir = "Dir", heldDeletes = "HeldDeletes", heldQuestion = "HeldQuestion", heldReplaced = "HeldReplaced", heldMissing = "HeldMissing", accessCheck = "AccessCheck", unuploaded = "Unuploaded"
+        case id = "ID", name = "Name", dir = "Dir", heldDeletes = "HeldDeletes", heldQuestion = "HeldQuestion", heldReplaced = "HeldReplaced", heldMissing = "HeldMissing", accessCheck = "AccessCheck", unuploaded = "Unuploaded", encrypted = "Encrypted", unplaced = "Unplaced"
     }
 }
 

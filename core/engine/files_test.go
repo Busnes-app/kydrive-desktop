@@ -309,6 +309,77 @@ func TestAddLeavesThePassItsContext(t *testing.T) {
 	}
 }
 
+// Another app gets a file to edit only while this account may change its workspace, as known at
+// that moment and not when the folder was listed; not known is no.
+func TestFileSaysWhetherItMayBeEdited(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, map[string]string{"a.txt": "a"})
+	want := func(when string, may bool) {
+		t.Helper()
+		got, err := v.e.File(v.ws, "a.txt")
+		if err != nil || got.Path != v.path("a.txt") || got.Writable != may {
+			t.Errorf("%s: %+v, %v", when, got, err)
+		}
+	}
+	want("editor", true)
+	f.mu.Lock()
+	f.reader = true
+	f.mu.Unlock()
+	v.sync()
+	want("reader", false)
+	f.mu.Lock()
+	f.reader = false
+	f.mu.Unlock()
+	v.sync()
+	want("editor again", true)
+	v.e.DB.putMark(v.ws, lostMark{})
+	want("access is being checked", false)
+	v.sync()
+	v.sync()
+	want("checked", true)
+	if _, err := v.e.DB.db.Exec(`DELETE FROM config WHERE key=?`, readerKey(v.ws)); err != nil {
+		t.Fatal(err)
+	}
+	want("no list has said so yet", false)
+	v.sync()
+	want("said again", true)
+	v.e.DB.Seal(v.ws)
+	want("encrypted", false)
+}
+
+// A long copy runs beside passes. What happened to the workspace meanwhile decides whether the
+// finished file gets its name; if not, nothing of it is left.
+func TestAddAsksAgainBeforeTheFileAppears(t *testing.T) {
+	for name, meanwhile := range map[string]func(v *env){
+		"encrypted": func(v *env) { v.e.DB.Seal(v.ws) },
+		"read only": func(v *env) { v.e.DB.setReader(v.ws, true) },
+		"unchosen": func(v *env) {
+			if err := v.e.Choose(context.Background(), nil); err != nil {
+				v.t.Error(err)
+			}
+		},
+		"folder moved": func(v *env) { os.Rename(v.path("In"), v.path("Elsewhere")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setupOn(t, newFake(t), map[string]string{"In/a.txt": "a"})
+			src := filepath.Join(t.TempDir(), "new.txt")
+			if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { testBeforeAdd = nil }()
+			testBeforeAdd = func() { testBeforeAdd = nil; meanwhile(v) }
+			if err := v.e.Add(context.Background(), v.ws, "In", src); err == nil {
+				t.Error("added")
+			}
+			for _, rel := range tree(t, v.root) {
+				if strings.Contains(rel, "new") {
+					t.Errorf("%s is there", rel)
+				}
+			}
+		})
+	}
+}
+
 // Files added or moved to one name at the same moment never replace each other.
 func TestOneNameAtOnceReplacesNothing(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})

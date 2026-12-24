@@ -162,6 +162,8 @@ func TestDaemonRejectsUndersizedTLSKeys(t *testing.T) {
 					w.WriteHeader(204)
 				case "/api/drive/upload-sessions/s/complete":
 					io.WriteString(w, `{"id":"f"}`)
+				case "/api/settings":
+					io.WriteString(w, "{}")
 				default:
 					io.WriteString(w, "[]")
 				}
@@ -181,10 +183,18 @@ func TestDaemonRejectsUndersizedTLSKeys(t *testing.T) {
 				{"redemption", func() error { _, err := c.Redeem(context.Background(), "synthetic", "synthetic", key); return err }},
 				{"download", func() error {
 					hash := sha256.Sum256([]byte("data"))
-					return c.Download(context.Background(), api.File{ID: "f", Size: 4, Digest: hex.EncodeToString(hash[:])}, io.Discard)
+					p, err := plain(c)
+					if err != nil {
+						return err
+					}
+					return p.Download(context.Background(), api.File{ID: "f", Size: 4, Digest: hex.EncodeToString(hash[:])}, io.Discard)
 				}},
 				{"upload", func() error {
-					_, err := c.Upload(context.Background(), "w", api.Upload{Name: "file", Size: 4}, bytes.NewReader([]byte("data")))
+					p, err := plain(c)
+					if err != nil {
+						return err
+					}
+					_, err = p.Upload(context.Background(), api.Upload{Name: "file", Size: 4}, bytes.NewReader([]byte("data")))
 					return err
 				}},
 				{"browser link exchange", func() error {
@@ -303,4 +313,17 @@ func TestTLSFailureKeepsCredentialsBindingsAndLocalEdits(t *testing.T) {
 	if err != nil || string(content) != "unuploaded edit" {
 		t.Fatal("TLS failure lost the local edit")
 	}
+}
+
+type noMarks struct{}
+
+func (noMarks) Sealed(string) (bool, error) { return false, nil }
+func (noMarks) Seal(string) error           { return nil }
+
+func plain(c *api.Client) (*api.Plain, error) {
+	k, err := c.Check(context.Background(), noMarks{})
+	if err != nil {
+		return nil, err
+	}
+	return k.Plain("w")
 }
