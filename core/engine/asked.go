@@ -127,12 +127,6 @@ func (d *DB) allRequests(workspace string) (map[string][]request, error) {
 	return out, rows.Err()
 }
 
-func (d *DB) dropRequests(workspace string) error {
-	prefix := requestKey(workspace, "")
-	_, err := d.db.Exec(`DELETE FROM config WHERE substr(key,1,length(?))=?`, prefix, prefix)
-	return err
-}
-
 // openRequests are the items with requests that are not at their recorded path here (at), by ID,
 // and by the path a move was asked for. A pull has just been: what it did not show for lateFor
 // is forgotten, as is what was asked for an item that is gone.
