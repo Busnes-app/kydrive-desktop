@@ -26,6 +26,8 @@ New folders and the trash are not in this app; make a folder in `~/KyDrive` or t
 
 Encrypted workspaces are listed but cannot be chosen: this app cannot read or sync them yet. The hosted Krotri service stores only encrypted files, so this is true of every workspace there; a self-hosted server can have both kinds. Use Krotri Drive in your browser for them.
 
+If a workspace you already sync becomes encrypted, it stops syncing. Its files stay on this device, and the app says how many edits stay here. Stop syncing it to move the files to `Unsynced`.
+
 ## On a Linux phone
 
 Everything is on the app's page: scroll down to **App** for the folder, browser, pause, unlink, Start at login, Appearance and Quit. Closing the app keeps syncing; open it again to come back to the page. **Quit** closes the app itself.
