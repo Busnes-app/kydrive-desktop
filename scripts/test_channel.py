@@ -141,6 +141,11 @@ class Channel(unittest.TestCase):
             for what, change, why in [
                 ("the other window", put(window, theirs[f"files/bin/{b['app']}"]), f"{a['app']} uses its own ID"),
                 ("the other core", put(core, theirs[f"files/bin/{b['core']}"]), "the core is"),
+                # What counts is the program that is started, not a file beside it that says the right thing.
+                ("a window that says so only beside it", lambda held: held.update({"files/lib/right": held[window], window: b"\x7fELF"}), f"{a['app']} uses its own ID"),
+                ("a core that says so only beside it", lambda held: held.update({"files/lib/right": held[core], core: b"\x7fELF"}), "the core is"),
+                ("a link for the window", lambda held: held.update({"files/lib/right": held[window], window: "../lib/right"}), f"{a['app']} uses its own ID"),
+                ("a link for the core", lambda held: held.update({"files/lib/right": held[core], core: "../lib/right"}), "the core is"),
                 ("a core for plain http", edit(core, "httpsonly", ""), "the core was built with"),
                 ("a core that does not say", edit(core, "build\t-tags=", "x"), "the core was built with"),
                 ("another program", put("files/bin/helper", b""), "its programs"),
@@ -160,7 +165,8 @@ class Channel(unittest.TestCase):
                 ("a link for a launcher", put(entry, "../../../files/x"), "links where only files belong"),
                 ("a link to a folder", put("export/share/more", "../../files"), "links where only files belong"),
                 ("a link for the metadata", put("metadata", "files/x"), "links where only files belong"),
-                ("X11 beside Wayland", edit("metadata", "sockets=fallback-x11;", "sockets=x11;"), "[Context] sockets"),
+                ("X11 beside Wayland", edit("metadata", "sockets=fallback-x11;", "sockets=x11;"), "[Context] sockets: ['wayland', 'x11'], not"),
+                ("X11 alone", edit("metadata", "sockets=fallback-x11;wayland;", "sockets=x11;"), "[Context] sockets: ['x11'], not"),
                 ("X11 twice over, without the fallback", edit("metadata", "sockets=fallback-x11;wayland;", "sockets=x11;wayland;pulseaudio;"), "[Context] sockets"),
                 ("another command", edit("metadata", f"command={a['app']}", "command=sh"), "[Application] command"),
                 ("another runtime", edit("metadata", "Platform/x86_64/6.11", "Platform/x86_64/6.9"), "[Application] runtime"),
