@@ -417,7 +417,7 @@ func TestAsideOnADiskPulled(t *testing.T) {
 			}
 			for range 2 {
 				err := v.e.Sync(context.Background())
-				if err == nil || !strings.Contains(err.Error(), "disk connected") || !strings.Contains(err.Error(), "Docs/a/b.txt") {
+				if err == nil || !strings.Contains(err.Error(), "disk connected") || !strings.Contains(err.Error(), filepath.Join("Docs", "a", "b.txt")) {
 					t.Fatalf("pass without the disk: %v", err)
 				}
 				if as, err := v.e.DB.Asides(v.ws); err != nil || as[ar] != "a/b.txt" {
