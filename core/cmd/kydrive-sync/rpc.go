@@ -598,6 +598,8 @@ type Choice struct {
 	Encrypted            bool // its files are readable only in the browser; not supported here
 }
 
+// Workspaces lists what can be chosen, and every chosen one, also while the server does not list it
+// (its access is being checked): Choose removes whatever a shell does not send back.
 func (c *Core) Workspaces(_ struct{}, out *[]Choice) error {
 	d := c.d
 	check, err := d.engine().API.Check(c.ctx, d.db)
@@ -610,6 +612,12 @@ func (c *Core) Workspaces(_ struct{}, out *[]Choice) error {
 		_, refused := check.Plain(s.ID)
 		chosen := slices.ContainsFunc(ws, func(w engine.Workspace) bool { return w.ID == s.ID })
 		*out = append(*out, Choice{ID: s.ID, Name: s.Name, Kind: s.Kind, Role: s.Role, Chosen: chosen, Encrypted: refused != nil})
+	}
+	for _, w := range ws {
+		if !slices.ContainsFunc(*out, func(c Choice) bool { return c.ID == w.ID }) {
+			_, refused := check.Plain(w.ID)
+			*out = append(*out, Choice{ID: w.ID, Name: w.Name, Chosen: true, Encrypted: refused != nil})
+		}
 	}
 	return err
 }
