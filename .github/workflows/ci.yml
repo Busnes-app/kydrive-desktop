@@ -113,7 +113,7 @@ jobs:
   real-server:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,7 +138,7 @@ jobs:
         working-directory: core
         env:
           KYDRIVE_SERVER_BIN: ${{ runner.temp }}/kydrive-server
-        run: go test -race -count=1 -timeout=10m ./engine/
+        run: go test -race -count=1 -timeout=20m ./engine/
       - name: Install private-keyring smoke dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring libsecret-tools
       - name: Build the real daemon

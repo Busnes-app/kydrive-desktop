@@ -351,40 +351,36 @@ func TestOneNameAtOnceReplacesNothing(t *testing.T) {
 }
 
 func TestRenameNewReplacesNothing(t *testing.T) {
-	for name, rename := range newRenames {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			at := func(n string) string { return filepath.Join(dir, n) }
-			for n, data := range map[string]string{"a": "a", "b": "b", "D/x": "x", "E/y": "y"} {
-				os.MkdirAll(filepath.Dir(at(n)), 0o700)
-				if err := os.WriteFile(at(n), []byte(data), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := os.Mkdir(at("empty"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			for _, x := range [][2]string{{"a", "b"}, {"a", "D"}, {"a", "empty"}, {"D", "a"}, {"D", "E"}, {"D", "empty"}} {
-				if err := rename(at(x[0]), at(x[1])); !errors.Is(err, fs.ErrExist) {
-					t.Errorf("%s to %s: %v", x[0], x[1], err)
-				}
-			}
-			if err := rename(at("gone"), at("new")); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("a missing file: %v", err)
-			}
-			for _, x := range [][2]string{{"a", "a2"}, {"D", "D2"}} {
-				if err := rename(at(x[0]), at(x[1])); err != nil {
-					t.Error(err)
-				}
-			}
-			for n, want := range map[string]string{"a2": "a", "b": "b", "D2/x": "x", "E/y": "y"} {
-				if got, err := os.ReadFile(at(n)); err != nil || string(got) != want {
-					t.Errorf("%s: %q, %v", n, got, err)
-				}
-			}
-			if left, _ := os.ReadDir(dir); len(left) != 5 {
-				t.Errorf("%d entries, want 5", len(left))
-			}
-		})
+	dir := t.TempDir()
+	at := func(n string) string { return filepath.Join(dir, n) }
+	for n, data := range map[string]string{"a": "a", "b": "b", "D/x": "x", "E/y": "y"} {
+		os.MkdirAll(filepath.Dir(at(n)), 0o700)
+		if err := os.WriteFile(at(n), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(at("empty"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range [][2]string{{"a", "b"}, {"a", "D"}, {"a", "empty"}, {"D", "a"}, {"D", "E"}, {"D", "empty"}} {
+		if err := renameNew(at(x[0]), at(x[1])); !errors.Is(err, fs.ErrExist) {
+			t.Errorf("%s to %s: %v", x[0], x[1], err)
+		}
+	}
+	if err := renameNew(at("gone"), at("new")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing file: %v", err)
+	}
+	for _, x := range [][2]string{{"a", "a2"}, {"D", "D2"}} {
+		if err := renameNew(at(x[0]), at(x[1])); err != nil {
+			t.Error(err)
+		}
+	}
+	for n, want := range map[string]string{"a2": "a", "b": "b", "D2/x": "x", "E/y": "y"} {
+		if got, err := os.ReadFile(at(n)); err != nil || string(got) != want {
+			t.Errorf("%s: %q, %v", n, got, err)
+		}
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 5 {
+		t.Errorf("%d entries, want 5", len(left))
 	}
 }

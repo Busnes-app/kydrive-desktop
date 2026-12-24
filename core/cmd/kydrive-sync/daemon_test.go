@@ -392,7 +392,8 @@ func TestLinkWaitsForAPendingWipe(t *testing.T) {
 	os.Chmod(ro, 0o555)
 	defer os.Chmod(ro, 0o755)
 	d.db.PutWorkspace(engine.Workspace{ID: "old", Name: "Old", Dir: "Old", Cursor: 5})
-	d.db.Set("wipe", "1")
+	synced(t, d, "old", "Old")
+	d.db.Set("wipe", "confirmed")
 	var out struct{}
 	if err := ctl("Link", map[string]string{"Server": srv.URL}, &out); err == nil || !strings.Contains(err.Error(), "not all removed") {
 		t.Fatalf("linked over an unfinished wipe: %v", err)

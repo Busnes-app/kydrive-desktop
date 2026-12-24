@@ -69,7 +69,8 @@ public:
     Q_INVOKABLE void unlink(bool removeFiles);
     Q_INVOKABLE void choose(const QStringList& ids);
     Q_INVOKABLE void pause(bool paused);
-    Q_INVOKABLE void confirmDeletes(const QString& workspace, bool allow);
+    Q_INVOKABLE void confirmDeletes(const QString& workspace, const QString& question, bool allow);
+    Q_INVOKABLE void keepFiles();
     Q_INVOKABLE void openFolder();
     Q_INVOKABLE void openInBrowser();
 

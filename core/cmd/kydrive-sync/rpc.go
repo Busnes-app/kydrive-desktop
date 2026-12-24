@@ -41,14 +41,18 @@ type Status struct {
 	Error                  string
 	Paused                 bool
 	LastSync               int64
+	FilesWait              bool // a file removal waits for a folder that is not there; KeepFiles ends it
 	Workspaces             []WorkspaceStatus
 }
 
 type WorkspaceStatus struct {
 	ID, Name, Dir string
-	HeldDeletes   int  // local deletes waiting for ConfirmDeletes
-	AccessCheck   bool // access is being checked: nothing syncs, every file is kept
-	Unuploaded    int  // while AccessCheck: files added or edited here that have not uploaded
+	HeldDeletes   int    // local deletes waiting for ConfirmDeletes
+	HeldQuestion  string // names exactly those; ConfirmDeletes sends it back
+	HeldReplaced  bool   // they are missing from, or changed in, folders that were replaced
+	HeldMissing   bool   // the workspace folder itself is missing, as when its disk is not connected
+	AccessCheck   bool   // access is being checked: nothing syncs, every file is kept
+	Unuploaded    int    // while AccessCheck: files added or edited here that have not uploaded
 }
 
 func (c *Core) Status(_ struct{}, out *Status) error {
@@ -56,11 +60,18 @@ func (c *Core) Status(_ struct{}, out *Status) error {
 	d.mu.Lock()
 	*out = Status{AccountID: d.db.Get("account_id"), User: d.db.Get("user"), OrgID: d.db.Get("org_id"), Version: version, Linked: d.token != "", Server: d.db.Get("server"), DevicesURL: d.db.Get("devices_url"), Root: d.root,
 		State: d.state, Error: d.lastErr, Paused: d.db.Get("paused") != "", LastSync: d.lastSync}
+	if d.filesWait != "" {
+		out.Error, out.FilesWait = d.filesWait, true
+	}
 	d.mu.Unlock()
 	ws, err := d.db.Workspaces()
 	for _, w := range ws {
 		checking, unuploaded := d.db.AccessCheck(w.ID)
-		out.Workspaces = append(out.Workspaces, WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded})
+		s := WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded}
+		if w.Deletes > 0 {
+			s.HeldQuestion, s.HeldReplaced, s.HeldMissing = w.Asked.ID, w.Asked.Folders != "", w.Asked.Root == engine.AskedGone
+		}
+		out.Workspaces = append(out.Workspaces, s)
 	}
 	return err
 }
@@ -231,6 +242,10 @@ func (c *Core) Link(in LinkArgs, _ *struct{}) error {
 	if err := d.finishWipe(); err != nil {
 		return err
 	}
+	// Told before the browser opens: this link would be refused after the approval.
+	if err := d.finishRelease(); err != nil {
+		return err
+	}
 	host, _ := os.Hostname()
 	name := deviceName(cmp.Or(strings.TrimSpace(in.Name), host))
 	tok, err := link.Link(ctx, link.Request{Server: server, Name: name, Platform: platform(), Open: d.open, HTTP: d.http})
@@ -249,14 +264,10 @@ func (c *Core) Link(in LinkArgs, _ *struct{}) error {
 			return err
 		}
 	}
-	previous, err := d.db.Workspaces()
-	if err != nil {
-		return err
-	}
-	for _, w := range previous {
-		if err := d.db.DropWorkspace(w.ID); err != nil {
-			return err
-		}
+	// Kept files must be back under their names first (a crash's asides), or this link fails.
+	if err := d.engine().Release(); err != nil {
+		d.revoke(server, tok)
+		return releaseUnfinished(err)
 	}
 	return d.activate(server, name, tok)
 }
@@ -309,6 +320,7 @@ func (d *daemon) activate(server, name string, tok api.Token) error {
 	}
 	committed = true
 	d.token, d.key, d.pin, d.state, d.lastErr, d.backoff, d.credentialUnread = tok.Token, tok.Key, tok.Pin, "idle", "", 0, false
+	d.orgStopped = false
 	d.pins = nil
 	// The committed session is authoritative; cleanup failures retain the retry marker.
 	_ = d.finishCredentialMigrationLocked()
@@ -476,8 +488,41 @@ func (d *daemon) finishWipe() error {
 	return nil
 }
 
+// KeepFiles ends the wait of a file removal for a folder that is not coming back. Its files stay.
+func (c *Core) KeepFiles(_ struct{}, _ *struct{}) error {
+	unlock := c.d.lockWork()
+	defer unlock()
+	err := c.d.engine().KeepFiles()
+	if err == nil || c.d.db.Get("wipe") == "" { // else it still waits, and needs its way out
+		c.d.setFilesWait(nil)
+	}
+	c.d.trigger(true)
+	return err
+}
+
 func wipeUnfinished(err error) error {
+	if away := (*engine.WipeWaits)(nil); errors.As(err, &away) {
+		do := "Connect the disk, or choose to keep the files"
+		if len(away.Folders) == 0 {
+			do = "Choose to keep the files to go on"
+		}
+		return errors.New("files from this " + brand.Device + "'s previous link are not all removed yet. " + away.Error() + ". " + do)
+	}
 	return errors.New("files from this " + brand.Device + "'s previous link are not all removed yet; close any app using them and try again: " + err.Error())
+}
+
+// finishRelease completes an unlink that keeps files, before a new link.
+func (d *daemon) finishRelease() error {
+	unlock := d.lockWork()
+	defer unlock()
+	if err := d.engine().ResumeRelease(); err != nil {
+		return releaseUnfinished(err)
+	}
+	return nil
+}
+
+func releaseUnfinished(err error) error {
+	return errors.New("files from this " + brand.Device + "'s previous link are not all back under their names yet; do this, then link again: " + err.Error())
 }
 
 // Unlink revokes this device on the server (best effort) and forgets the credential. Local
@@ -493,6 +538,17 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 	if err := d.engine().ResumeWipe(); err != nil {
 		return wipeUnfinished(err)
 	}
+	// The person is here to choose, so this removal does not begin by waiting for a disk.
+	if in.RemoveFiles {
+		away := (*engine.WipeWaits)(nil)
+		if err := d.engine().WipeCan(); errors.As(err, &away) && len(away.Folders) == 0 {
+			return fmt.Errorf("not unlinked: %s can't recognise %s for certain, so it would not remove the files in it. Unlink and keep the files, and delete them yourself", brand.Name, strings.Join(away.Unsure, " and "))
+		} else if away != nil {
+			return fmt.Errorf("not unlinked: %s is missing or is not the folder %s synced, as when a disk is disconnected. Connect the disk, or unlink and keep the files. If you deleted or moved the folder, let %s sync first", strings.Join(away.Folders, " and "), brand.Name, brand.Name)
+		} else if err != nil {
+			return err
+		}
+	}
 	if e := d.engine(); e.API.Token != "" {
 		ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 		if err := e.API.RevokeSelf(ctx); err != nil {
@@ -504,17 +560,13 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 	if in.RemoveFiles {
 		// Recorded first, like a wipe the server asks for: a file that cannot go yet (open
 		// elsewhere) is removed by a later pass, and Link waits for it.
-		if err := d.engine().StartWipe(); err != nil {
+		if err := d.engine().StartWipe(); errors.As(err, new(*engine.WipeWaits)) {
+			wiped = errors.New("unlinked. " + err.Error())
+		} else if err != nil {
 			wiped = errors.New("unlinked, but files from this " + brand.Device + " are not all removed yet; " + brand.Name + " removes them once no app is using them, and linking waits until then: " + err.Error())
 		}
-	} else {
-		ws, err := d.db.Workspaces()
-		for _, w := range ws {
-			err = errors.Join(err, d.db.DropWorkspace(w.ID))
-		}
-		if err != nil {
-			return err
-		}
+	} else if err := d.engine().StartRelease(); err != nil {
+		wiped = errors.New("unlinked, but some files are not back under their names yet, and linking waits until then: " + err.Error())
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -593,14 +645,16 @@ func (c *Core) Activity(in struct{ After int64 }, out *[]engine.Activity) error 
 	return err
 }
 
-// ConfirmDeletes answers the large-delete guard for a workspace.
+// ConfirmDeletes answers the large-delete guard for a workspace. Allow needs the Question the
+// user was shown (WorkspaceStatus.HeldQuestion).
 func (c *Core) ConfirmDeletes(in struct {
 	Workspace string
+	Question  string
 	Allow     bool
 }, _ *struct{}) error {
 	d := c.d
 	unlock := d.lockWork()
-	err := d.engine().ConfirmDeletes(in.Workspace, in.Allow)
+	err := d.engine().ConfirmDeletes(in.Workspace, in.Question, in.Allow)
 	unlock()
 	d.trigger(true)
 	return err

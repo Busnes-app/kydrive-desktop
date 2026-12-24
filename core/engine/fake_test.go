@@ -35,6 +35,8 @@ type fake struct {
 	corrupt  bool   // serve bytes that do not match the digest
 	reader   bool   // every workspace is listed with the reader role
 	vault    string // every workspace is listed as bound to this vault
+	// answer, if set, may answer a request in the server's place; it reports whether it did.
+	answer func(w http.ResponseWriter, r *http.Request) bool
 }
 
 type fitem struct {
@@ -78,6 +80,7 @@ func newFake(t *testing.T) *fake {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		switch {
+		case f.answer != nil && f.answer(w, r):
 		case f.revoked:
 			reply(w, 401, map[string]any{"error": "device_revoked", "wipe": f.wipe})
 		case r.Header.Get("Authorization") != "Bearer kyd_test":

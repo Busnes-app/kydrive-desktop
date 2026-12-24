@@ -38,7 +38,11 @@ public struct MenuContent: View {
                     Text("Link this computer").font(KyType.title)
                 }
             }
-            if let error = model.shownError { ErrorBanner(text: error, fill: true) }
+            if let waits = model.filesWait {
+                Banner(danger: false, verbatim: waits, fill: true) {
+                    Button("Keep the files") { Task { await model.keepFiles() } }.buttonStyle(KyButtonStyle())
+                }
+            } else if let error = model.shownError { ErrorBanner(text: error, fill: true) }
             if model.signedOut { signInForm }
             if addingAccount { linkForm } else if model.status.linked { linked } else if !model.signedOut { linkForm }
             Toggle("Start at login", isOn: Binding(get: { model.startAtLogin }, set: { model.setStartAtLogin($0) }))
@@ -377,12 +381,20 @@ struct HeldDeletesBanner: View {
     let model: AppModel
     var fill = false
     var body: some View {
-        Banner(danger: false, verbatim: "\(workspace.heldDeletes) items were deleted from \(workspace.name) on this computer.", fill: fill) {
-            Button("Delete from " + Brand.name + " too") { Task { await model.confirmDeletes(workspace: workspace.id, allow: true) } }
+        Banner(danger: false, verbatim: HeldDeletesBanner.text(workspace), fill: fill) {
+            Button(workspace.heldReplaced ? "Use what is here" : "Delete from " + Brand.name + " too") { Task { await model.confirmDeletes(workspace: workspace.id, question: workspace.heldQuestion, allow: true) } }
                 .buttonStyle(KyButtonStyle(kind: .danger))
-            Button("Restore them") { Task { await model.confirmDeletes(workspace: workspace.id, allow: false) } }
+            Button(workspace.heldReplaced ? "Restore from " + Brand.name : "Restore them") { Task { await model.confirmDeletes(workspace: workspace.id, question: workspace.heldQuestion, allow: false) } }
                 .buttonStyle(KyButtonStyle())
         }
+    }
+
+    static func text(_ w: WorkspaceStatus) -> String {
+        w.heldMissing
+            ? "The folder of " + w.name + " is missing on this computer, with " + String(w.heldDeletes) + " items. If it is on a disk that is not connected, connect it."
+            : w.heldReplaced
+            ? String(w.heldDeletes) + " items of " + w.name + " are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it."
+            : String(w.heldDeletes) + " items were deleted from " + w.name + " on this computer."
     }
 }
 

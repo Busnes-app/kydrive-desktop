@@ -8,7 +8,7 @@ require (
 	github.com/Busnes-app/ky-primitives v0.14.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/zalando/go-keyring v0.2.9
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.64.0
 )
 

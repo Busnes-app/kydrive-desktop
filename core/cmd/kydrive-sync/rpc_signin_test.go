@@ -165,6 +165,7 @@ func TestUnlinkRemovingFilesResumes(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(ro, "kept.txt"), []byte("x"), 0o600)
 	d.db.PutWorkspace(engine.Workspace{ID: "w1", Name: "Docs", Dir: "Docs", Cursor: 5})
+	synced(t, d, "w1", "Docs")
 	os.Chmod(ro, 0o555)
 	defer os.Chmod(ro, 0o755)
 	if err := ctl("Unlink", map[string]bool{"RemoveFiles": true}, &out); err == nil || !strings.Contains(err.Error(), "not all removed") {

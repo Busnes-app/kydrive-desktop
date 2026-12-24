@@ -6,6 +6,7 @@ package engine
 import (
 	"cmp"
 	"context"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,12 +14,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +35,9 @@ import (
 var (
 	ErrRevoked   = errors.New("this " + brand.Device + "'s link was revoked")
 	ErrSignedOut = errors.New(brand.Name + " no longer accepts this " + brand.Device + "'s credentials")
+	// ErrOrgNotActive ends nothing: every file and the link stay, and syncing goes on by itself.
+	ErrOrgNotActive    = errors.New(brand.Name + " is not active for your organization. Your files stay on this " + brand.Device + ", and syncing goes on by itself when it is active again")
+	ErrWipeUnconfirmed = errors.New("the server said that this " + brand.Device + "'s synced files are to be removed, but did not confirm it. Syncing has stopped, every file stays, and " + brand.Name + " asks again")
 )
 
 // Unsynced is the folder under the root that keeps edits the server never received.
@@ -47,12 +54,15 @@ type Engine struct {
 	Now      func() time.Time
 	Context  context.Context // cancellation for local work, including a resumed wipe
 	Memory   *Memory         // kept by the daemon across passes; nil in tests that need none
+	Unread   bool            // the saved credential could not be read (yet), so API has none
 
 	// Clock is monotonic time, for the lost-access count; nil counts from the process start.
 	Clock func() time.Duration
 
 	// Unsettled is set by a pass that skipped a file still being written.
 	Unsettled bool
+	// leftFolder is set by an evict of a whole workspace that left a folder not known to be the synced one.
+	leftFolder bool
 }
 
 // errOutside refuses a path that would leave the workspace folder.
@@ -113,22 +123,36 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 	if err != nil {
 		return err
 	}
+	// A leaving workspace chosen again keeps its folder and binding.
+	leaving, err := e.DB.Leaving()
+	if err != nil {
+		return err
+	}
+	for _, w := range leaving {
+		if slices.Contains(ids, w.ID) {
+			if err := e.DB.ClearLeaving(w.ID); err != nil {
+				return err
+			}
+			current = append(current, w)
+		}
+	}
 	taken := []string{Unsynced}
 	for _, w := range current {
 		if !slices.Contains(ids, w.ID) {
-			if err := e.evict(w, "", deleteFacts{Cause: causeUnchoose}); err != nil {
+			if err := e.leave(w, causeUnchoose); err != nil {
 				if e.canceled() != nil {
 					return e.canceled()
 				}
-				// What could not go stays on disk, no longer synced, rather than everything
-				// already removed coming back with a snapshot.
-				e.warn("Some files of %s could not be removed and were left in %s: %v", w.Name, w.Dir, err)
+				e.warn("%s is not removed from this %s yet; %s tries again: %v", w.Name, brand.Device, brand.Name, err)
 			}
-			if err := e.DB.DropWorkspace(w.ID); err != nil {
-				return err
-			}
-			continue
 		}
+	}
+	// Leaving ones too: a folder name is taken while its binding stays, even gone from disk.
+	kept, err := e.DB.Bindings()
+	if err != nil {
+		return err
+	}
+	for _, w := range kept {
 		taken = append(taken, w.Dir)
 	}
 	// Retained files may belong to a previous account; a new workspace gets a fresh folder.
@@ -184,8 +208,11 @@ func folderName(name string) string {
 	return name
 }
 
-// ConfirmDeletes answers the large-delete guard. Refusing re-downloads what was deleted.
-func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
+// ConfirmDeletes answers the large-delete guard. Refusing re-downloads what was deleted; of what
+// changed in a replaced folder both versions are kept (sight.refuse).
+// Allowing is an answer to question (Asked.ID), so it covers what the user was shown and
+// nothing that went missing since: to an older question it is refused.
+func (e *Engine) ConfirmDeletes(workspace, question string, allow bool) error {
 	ws, err := e.DB.Workspaces()
 	if err != nil {
 		return err
@@ -195,12 +222,21 @@ func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
 			return err
 		}
 		if w.ID == workspace {
-			if allow {
-				w.AllowDeletes = true
-			} else {
+			if !allow {
 				w.Deletes, w.Cursor = 0, -1
+				end := e.DB.EndAsked
+				if w.Asked.Folders != "" {
+					end = e.DB.Refuse
+				}
+				return errors.Join(end(w.ID), e.DB.PutWorkspace(w))
 			}
-			return e.DB.PutWorkspace(w)
+			if w.Deletes == 0 {
+				return nil // nothing waits any more
+			}
+			if ok, err := e.DB.Allow(w.ID, question); ok || err != nil {
+				return err
+			}
+			return fmt.Errorf("the files missing from %s are not the ones you were asked about any more. Nothing was sent to %s; look at the new question", w.Name, brand.Name)
 		}
 	}
 	return fmt.Errorf("workspace %s is not synced", workspace)
@@ -208,6 +244,57 @@ func (e *Engine) ConfirmDeletes(workspace string, allow bool) error {
 
 // Sync runs one full pass over every chosen workspace: pull, then a scan and push.
 func (e *Engine) Sync(ctx context.Context) error { return e.fail(e.sync(ctx, true)) }
+
+// madePrefix names a folder until it is moved into its place. One that a crash left is empty.
+const madePrefix = ".kydrive-new-"
+
+// makeWorkspaceFolder makes the folder at p, where nothing may be, and returns its ID
+// (folderID). The ID is read from the open folder under a name of its own, which is then moved
+// into place without replacing anything, so it is never that of another folder that took the
+// place meanwhile. It is "" where that cannot be told: a disk with no safe move, or no folder IDs.
+func (e *Engine) makeWorkspaceFolder(p string) (string, error) {
+	if err := os.MkdirAll(e.Root, 0o755); err != nil {
+		return "", err
+	}
+	left, err := os.ReadDir(e.Root)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range left {
+		if d.IsDir() && strings.HasPrefix(d.Name(), madePrefix) {
+			os.Remove(filepath.Join(e.Root, d.Name())) // only if empty
+		}
+	}
+	made := filepath.Join(e.Root, madePrefix+crand.Text())
+	if err := os.Mkdir(made, 0o755); err != nil {
+		return "", err
+	}
+	id, err := IDAt(made)
+	if err == nil {
+		err = renameNew(made, p)
+	}
+	if err != nil {
+		os.Remove(made)
+	}
+	if errors.Is(err, errNoSafeMove) {
+		return "", os.Mkdir(p, 0o755)
+	}
+	return id, err
+}
+
+// IDAt is the ID (folderID) of the folder at p. It is closed again: Windows moves no open one.
+func IDAt(p string) (string, error) {
+	r, err := os.OpenRoot(p)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	id, born, err := opened(r)
+	return folderID(id, born), err
+}
+
+// testMade, set only by tests, runs once the workspace folder is made for confirmed deletes.
+var testMade func()
 
 // Poll pulls server changes only.
 func (e *Engine) Poll(ctx context.Context) error { return e.fail(e.sync(ctx, false)) }
@@ -253,9 +340,26 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 	// A second list, read at most once a pass and only when a decision needs it.
 	again := sync.OnceValues(func() ([]api.Workspace, error) { return e.API.Workspaces(ctx) })
 	var failed error
+	leaving, err := e.DB.Leaving()
+	if err != nil {
+		return err
+	}
+	for _, w := range leaving {
+		if err := e.leave(w, e.DB.leavingCause(w.ID)); err != nil {
+			if c := e.canceled(); c != nil {
+				return c
+			}
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+		}
+	}
 	for _, w := range ws {
 		if err := e.canceled(); err != nil {
 			return err
+		}
+		// What a crash left moved aside is back before anything reads the folder.
+		if err := e.recoverAsides(w, false); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+			continue
 		}
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
 		if i >= 0 {
@@ -289,7 +393,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			failed = errors.Join(failed, fmt.Errorf("%s: %s is a link; %s does not sync through links. Move the folder back to sync it", w.Name, e.dir(w), brand.Name))
 			continue
 		}
-		if w.Cursor >= 0 && !w.AllowDeletes && list[i].Role != "reader" && missing(e.dir(w)) {
+		if w.Cursor >= 0 && !(w.Asked.Allowed && w.Asked.Root == AskedGone) && list[i].Role != "reader" && missing(e.dir(w)) {
 			// A pull would recreate the folder and the push then trash what is missing from it,
 			// so the guard is armed first. Confirmed deletes still pull first: the server may
 			// have new files in the folders about to be trashed.
@@ -306,6 +410,25 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 				continue // held for ConfirmDeletes
 			}
 		}
+		if w.Asked.Allowed && w.Asked.Root == AskedGone && local {
+			// The pull needs a folder. Only this one, made here, is covered by the answer about
+			// the folder that was missing; one that someone else put there is asked about.
+			id, err := e.makeWorkspaceFolder(e.dir(w))
+			if err != nil && !errors.Is(err, fs.ErrExist) {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+				continue
+			}
+			if testMade != nil {
+				testMade()
+			}
+			if id != "" {
+				if err := e.DB.AskedIn(w.ID, id); err != nil {
+					return err
+				}
+				w.Asked.Root = id // or the pull puts off what changed there (unanswered), and the push trashes it unseen
+			}
+		}
+		w.reader = list[i].Role == "reader"
 		err := e.pull(ctx, w, list[i].Head)
 		if refused(err) {
 			if err := e.suspect(w, again, true); err != nil {
@@ -338,6 +461,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			}
 		}
 	}
+	e.settled()
 	return failed
 }
 
@@ -377,6 +501,27 @@ func (e *Engine) edits(w Workspace, each func(rel string) error) error {
 	return e.canceled()
 }
 
+// recordFolders records which folder holds a reader's synced files, as a push does.
+func (e *Engine) recordFolders(w Workspace, held map[string]string) error {
+	root, err := IDAt(e.dir(w))
+	if err != nil {
+		return nil // gone, or cannot be read: a later pass records it
+	}
+	entries, err := e.scan(w)
+	if err != nil {
+		return err
+	}
+	items, err := e.DB.Items(w.ID)
+	if err != nil {
+		return err
+	}
+	see := e.sight(w, root, items, entries)
+	if err := errors.Join(see.settle(entries, held), see.record()); err != nil && !errors.Is(err, errAway) {
+		return err
+	}
+	return nil
+}
+
 // readerEdits lists files added or edited in a reader workspace, once each: they never upload.
 func (e *Engine) readerEdits(w Workspace) error {
 	err := e.edits(w, func(rel string) error {
@@ -385,7 +530,14 @@ func (e *Engine) readerEdits(w Workspace) error {
 	if err != nil {
 		return err
 	}
-	if _, err := e.DB.SetWaiting(w.ID, nil, ""); err != nil { // a reader has nothing to send
+	held, err := e.held(w)
+	if err != nil {
+		return err
+	}
+	if _, err := e.DB.SetWaiting(w.ID, held); err != nil { // nothing else: a reader has nothing to send
+		return err
+	}
+	if err := e.recordFolders(w, held); err != nil {
 		return err
 	}
 	// A synced copy deleted here comes back with a restore snapshot: kept as a pending
@@ -446,6 +598,9 @@ func (e *Engine) fail(err error) error {
 	if errors.Is(err, api.ErrPinChanged) {
 		return errors.Join(ErrSignedOut, err)
 	}
+	if api.OrgNotActive(err) {
+		return ErrOrgNotActive
+	}
 	var ae *api.Error
 	if !errors.As(err, &ae) || ae.Status != 401 {
 		return err
@@ -454,10 +609,10 @@ func (e *Engine) fail(err error) error {
 		return ErrSignedOut
 	}
 	if ae.Wipe {
-		if err := e.DB.Set(wipeKey, "1"); err != nil {
-			return errors.Join(ErrRevoked, err)
+		if err := e.confirmWipe(); err != nil {
+			return err
 		}
-		if werr := e.ResumeWipe(); werr != nil {
+		if werr := e.StartWipe(); werr != nil {
 			return errors.Join(ErrRevoked, werr)
 		}
 	} else {
@@ -466,52 +621,201 @@ func (e *Engine) fail(err error) error {
 	return ErrRevoked
 }
 
-// Wipe evicts every workspace: unuploaded edits move to Unsynced/, the rest is deleted.
-func (e *Engine) Wipe() error {
-	if err := e.checkRoot(); err != nil {
+// confirmWipe asks again, by two routes on new connections, before files are removed: only the
+// server's own answer on both, revoked with a wipe, confirms it. Anything else (no answer, a
+// proxy's page, another verdict) keeps every file, and the next pass asks again.
+func (e *Engine) confirmWipe() error {
+	ctx := e.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, ask := range []func(*api.Client) error{
+		func(c *api.Client) error { _, err := c.DeviceAccount(ctx); return err },
+		func(c *api.Client) error { _, err := c.Workspaces(ctx); return err },
+	} {
+		var ae *api.Error
+		if err := ask(e.API.Fresh()); !errors.As(err, &ae) || !ae.Revoked() || !ae.Wipe {
+			if c := e.canceled(); c != nil {
+				return c
+			}
+			return ErrWipeUnconfirmed
+		}
+	}
+	return nil
+}
+
+// hasCopies reports whether a synced copy of w is still recorded; forget waits for its asides.
+func (e *Engine) hasCopies(w Workspace) (bool, error) {
+	items, err := e.DB.Items(w.ID)
+	return slices.ContainsFunc(items, func(it Item) bool { return it.Kind == "file" && it.State == "synced" }), err
+}
+
+func (w *WipeWaits) add(more *WipeWaits) {
+	w.Folders, w.Unsure = append(w.Folders, more.Folders...), append(w.Unsure, more.Unsure...)
+}
+
+func (w *WipeWaits) orNil() error {
+	if len(w.Folders)+len(w.Unsure) == 0 {
+		return nil
+	}
+	return w
+}
+
+// WipeCan reports, before anything is removed, the folders a wipe would leave (WipeWaits).
+func (e *Engine) WipeCan() error {
+	ws, err := e.DB.Bindings()
+	if err != nil {
 		return err
 	}
-	ws, err := e.DB.Workspaces()
+	away := &WipeWaits{}
+	for _, w := range ws {
+		waits, err := e.waits(w)
+		if err != nil {
+			return err
+		}
+		away.add(waits)
+	}
+	return away.orNil()
+}
+
+// Wipe removes the synced files of every workspace, leaving ones too, and moves unuploaded edits
+// to Unsynced/. A folder that is not the synced one, or that cannot be recognised, is left as it
+// is and waited for (WipeWaits), however little is recorded in it; its workspace stays bound.
+func (e *Engine) Wipe() error {
+	ws, err := e.DB.Bindings()
 	if err != nil {
 		return err
 	}
 	var failed error
+	away := &WipeWaits{}
 	for _, w := range ws {
 		if err := e.canceled(); err != nil {
 			return err
 		}
-		if err := e.evict(w, "", deleteFacts{Cause: causeWipe, Wipe: e.DB.Get(wipeKey) != ""}); err != nil {
-			failed = errors.Join(failed, err) // the other workspaces still go
-			continue
+		waits, err := e.wipe(w)
+		if err == nil && waits.orNil() == nil {
+			err = e.unbind(w)
 		}
-		if err := e.DB.DropWorkspace(w.ID); err != nil {
-			return err
-		}
+		failed = errors.Join(failed, err) // the other workspaces still go
+		away.add(waits)
 	}
-	return failed
+	return errors.Join(failed, away.orNil())
 }
 
-// StartWipe records a wipe and runs it, so what cannot go yet is removed by a later ResumeWipe.
+// StartWipe records a wipe, which the server has confirmed or the person chosen, and runs it, so
+// what cannot go yet is removed by a later ResumeWipe.
 func (e *Engine) StartWipe() error {
-	if err := e.DB.Set(wipeKey, "1"); err != nil {
+	// It takes over from an unfinished release, which would forget bindings it still needs.
+	if err := e.DB.SetConfig(map[string]string{wipeKey: wipeConfirmed, releaseKey: ""}); err != nil {
 		return err
 	}
 	return e.ResumeWipe()
 }
 
-// wipeKey marks a wipe the server asked for that has not finished; it survives a restart.
-const wipeKey = "wipe"
+// wipeKey marks a wipe that has not finished; it survives a restart. Its value is wipeConfirmed;
+// a release up to 0.7.3 wrote "1", after a single answer of the server (dropOldWipe).
+// waitKey is since when it has waited for a folder (WipeWaits), in Unix seconds.
+const (
+	wipeKey       = "wipe"
+	wipeConfirmed = "confirmed"
+	waitKey       = "wipe_waits"
+)
+
+// waitAtMost is how long a wipe waits for a folder; after that its files stay (KeepFiles).
+const waitAtMost = 365 * 24 * time.Hour
 
 // ResumeWipe finishes a pending wipe. It needs no credentials, so it runs after a revoke.
 func (e *Engine) ResumeWipe() error {
-	if e.DB.Get(wipeKey) == "" {
+	switch e.DB.Get(wipeKey) {
+	case "":
 		return nil
+	case wipeConfirmed:
+	default:
+		return e.dropOldWipe()
 	}
 	if err := e.Wipe(); err != nil {
-		return err
+		var away *WipeWaits
+		if !errors.As(err, &away) {
+			return err
+		}
+		since, _ := strconv.ParseInt(e.DB.Get(waitKey), 10, 64)
+		if since == 0 {
+			e.warn("%v", away)
+			return errors.Join(err, e.DB.Set(waitKey, strconv.FormatInt(time.Now().Unix(), 10)))
+		}
+		if time.Since(time.Unix(since, 0)) < waitAtMost {
+			return err
+		}
+		return e.KeepFiles()
 	}
 	e.warn("This "+brand.Device+"'s synced files were removed; unuploaded edits are in %s", Unsynced)
-	return e.DB.Set(wipeKey, "")
+	return e.DB.SetConfig(map[string]string{wipeKey: "", waitKey: ""})
+}
+
+// dropOldWipe ends a wipe that an older release recorded: nothing confirmed it, so what is left of
+// the files stays. With a credential, or one that cannot be read now, that is all: the server
+// decides at the next request, and a wipe it still wants is confirmed then (confirmWipe). Without
+// one the server can't be asked, so the bindings go too, as in an unlink that keeps files.
+func (e *Engine) dropOldWipe() error {
+	if e.API.Token != "" || e.Unread {
+		return e.DB.SetConfig(map[string]string{wipeKey: "", waitKey: ""})
+	}
+	if err := e.DB.SetConfig(map[string]string{wipeKey: "", waitKey: "", releaseKey: "1"}); err != nil {
+		return err
+	}
+	e.warn("An earlier version of %s had begun to remove this %s's synced files. That was never confirmed, so the files that are left stay where they are", brand.Name, brand.Device)
+	return e.ResumeRelease()
+}
+
+// KeepFiles ends a wipe's wait for folders that are not coming back: their files stay where they
+// are, no longer synced, and what this computer knew of them is forgotten. A copy left aside there
+// keeps its record until it has its name back, as in an unlink that keeps files (Release).
+func (e *Engine) KeepFiles() error {
+	if e.DB.Get(wipeKey) != wipeConfirmed {
+		return nil
+	}
+	ws, err := e.DB.Bindings()
+	if err != nil {
+		return err
+	}
+	left, release := 0, ""
+	var failed error
+	for _, w := range ws {
+		waits, err := e.waits(w)
+		if err == nil && waits.orNil() != nil && e.synced(w) == nil {
+			// Only a folder in it waits: the rest goes first.
+			if waits, err = e.wipe(w); err == nil && waits.orNil() == nil {
+				err = e.unbind(w)
+			}
+		}
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		} else if waits.orNil() == nil {
+			left++ // back meanwhile, or a file in it cannot go yet: the wipe goes on
+			continue
+		}
+		if asides, err := e.DB.Asides(w.ID); err != nil {
+			return err
+		} else if len(asides) > 0 {
+			release = "1"
+			continue
+		}
+		if err := e.forget(w); err != nil {
+			return err
+		}
+		e.warn("The files in %s were not removed and stay where they are; %s has forgotten them", strings.Join(append(waits.Folders, waits.Unsure...), " and "), brand.Name)
+	}
+	if failed != nil {
+		return failed // the wait, and so its year, goes on
+	}
+	if left > 0 {
+		return e.DB.Set(waitKey, "")
+	}
+	if err := e.DB.SetConfig(map[string]string{wipeKey: "", waitKey: "", releaseKey: release}); err != nil {
+		return err
+	}
+	return e.ResumeRelease()
 }
 
 // LostAfter is how long a workspace must stay lost, counted as below, before its synced copies
@@ -765,141 +1069,498 @@ func (e *Engine) lose(w Workspace, f deleteFacts) error {
 	if !mayDelete(f) {
 		return errors.New("lost access is not confirmed; its files are kept")
 	}
+	e.leftFolder = false
 	if err := e.evict(w, "", f); err != nil {
 		return err
 	}
 	e.Memory.uncount(w.ID)
-	e.warn("Lost access to %s. Its synced files were removed; unuploaded edits are in %s", w.Name, path.Join(Unsynced, w.Dir))
-	return e.DB.DropWorkspace(w.ID)
+	if e.leftFolder { // which one was said
+		e.warn("Lost access to %s. It no longer syncs", w.Name)
+	} else {
+		e.warn("Lost access to %s. Its synced files were removed; unuploaded edits are in %s", w.Name, path.Join(Unsynced, w.Dir))
+	}
+	if err := e.forget(w); err != nil {
+		return errors.Join(err, e.DB.SetLeaving(w.ID, causeLost))
+	}
+	return nil
 }
 
 // evict removes rel and everything below it from disk, moving each file that is not a
 // synced, unchanged copy to Unsynced/<workspace folder>/rel. Synced copies are deleted only
 // when mayDelete(f) says so; otherwise they move to Unsynced/ too.
 func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
-	top, err := e.abs(w, rel)
-	if err != nil {
+	if _, err := e.abs(w, rel); err != nil {
 		e.warn("Kept %s on disk: %v", rel, err)
 		return e.DB.DropTree(w.ID, rel)
 	}
+	open := e.openFolder
 	if rel == "" {
+		open = e.openLeaving
+		// An aside that moved with its folder is not waited for. What cannot be read is left to forget.
+		if moved, err := e.asidesAway(w); err != nil {
+			return err
+		} else if len(moved) > 0 {
+			if err := e.keepLeftovers(w, e.found(w, moved)); err != nil && !errors.Is(err, errUnread) {
+				return err
+			}
+		}
+	}
+	root, dir, err := open(w)
+	defer func() { closeAll(root, dir) }()
+	// Without its folder nothing is there to remove; a link in its place goes itself.
+	linked := errors.Is(err, errLinked) || errors.Is(err, errNoFolder)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && (rel != "" || root == nil || !linked) {
+		return err
+	}
+	if !linked {
+		// The whole workspace is forgotten next. Else a scan still finds what is left aside elsewhere.
+		if err := e.recoverIn(root, dir, w, rel == ""); err != nil {
+			return err
+		}
+	}
+	r := &remover{e: e, w: w, root: root, facts: f, why: neverWhy, whole: rel == ""}
+	if r.asides, err = e.DB.Asides(w.ID); err != nil {
+		return err
+	}
+	if rel == "" {
+		if !isGone(root) {
+			items, err := e.DB.Items(w.ID)
+			if err != nil {
+				return err
+			}
+			r.folders = recorded(items)
+		}
 		// Until it ends, a fresh snapshot restores what this evict removed, even after a crash.
 		w.Cursor = -1
 		if err := e.DB.PutWorkspace(w); err != nil {
 			return err
 		}
 	}
-	if err := e.clear(w, top, f); err != nil {
+	defer e.unmarkRoot(root)
+	if err := e.canceled(); err != nil {
 		return err
 	}
-	return e.DB.DropTree(w.ID, rel)
+	in, name := root, w.Dir // rel is name in the open folder in
+	if rel != "" && dir != nil {
+		check := func(sub *os.Root, at string) error {
+			_, err := e.stranger(w, sub, at)
+			return err
+		}
+		if err := check(dir, ""); err != nil {
+			return err
+		}
+		in, err = down(dir, path.Dir(rel), check)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		defer func() { closeAll(in) }()
+		name = path.Base(rel)
+	}
+	if in != nil && (rel == "" || dir != nil) {
+		if err := r.entry(in, name, rel); err != nil {
+			return err
+		}
+		if r.whole && dir != nil && len(r.been) == 0 {
+			if _, err := in.Lstat(name); err != nil {
+				return went(e.dir(w), err) // it was there just now
+			}
+		}
+		if err := r.away(); err != nil {
+			return err
+		}
+	}
+	if err := e.heldBelow(w, rel); err != nil {
+		return err // the folder stays recorded, or the push would add it to the server again
+	}
+	if len(r.been) > 0 {
+		top, err := enter(in, name)
+		if err == nil {
+			if err = r.sweep(top); err == nil && r.whole {
+				err = r.late(top)
+			}
+			top.Close()
+			if err != nil {
+				return err
+			}
+		} else if r.whole {
+			return went(e.dir(w), err)
+		}
+		if err := e.canceled(); err != nil {
+			return err
+		}
+		if !r.kept[rel] {
+			closeAll(dir) // Windows removes no open one
+			dir = nil
+			if err := r.drop(in, name, r.been[0]); err != nil && r.whole {
+				return went(e.dir(w), err)
+			}
+		}
+	}
+	if err := e.canceled(); err != nil {
+		return err
+	}
+	return r.forget(rel)
 }
 
-// clear is evict's work on disk: every file below top goes as evictFile decides, then the
-// folders left empty.
-func (e *Engine) clear(w Workspace, top string, f deleteFacts) error {
-	var dirs []string
-	var failed error
-	err := filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
-		if err := e.canceled(); err != nil {
-			return err
-		}
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			// An unreadable folder does not keep the evict from its siblings.
-			failed = errors.Join(failed, err)
-			return nil
-		}
-		if d.IsDir() {
-			dirs = append(dirs, p)
-			return nil
-		}
-		// One file that cannot go (open elsewhere, no permission) does not keep the rest.
-		failed = errors.Join(failed, e.evictFile(w, p, d, f, "never uploaded; kept here"))
-		return nil
-	})
-	if err = errors.Join(err, failed); err != nil {
+// evictFile takes the one file at rel away as evict does, with why for Unsynced/.
+func (e *Engine) evictFile(w Workspace, rel string, f deleteFacts, why string) error {
+	root, dir, err := e.openFolder(w)
+	defer func() { closeAll(root, dir) }()
+	if err != nil {
 		return err
 	}
-	for _, d := range slices.Backward(dirs) {
-		if err := e.canceled(); err != nil {
-			return err
-		}
-		os.Remove(d)
+	in, err := down(dir, path.Dir(rel), nil)
+	if err != nil {
+		return err
 	}
-	return e.canceled()
+	defer in.Close()
+	defer e.unmarkRoot(root)
+	return (&remover{e: e, w: w, root: root, facts: f, why: why}).entry(in, path.Base(rel), rel)
 }
 
 const (
+	neverWhy    = "never uploaded; kept here"
 	headBackWhy = "not on the server since it went back to an earlier state; kept here"
 	differsWhy  = "differs from the server's copy since it went back to an earlier state; kept here"
 )
 
-// evictFile is evict for the one file at p. A copy the server has not shown since it went back
-// is kept, whatever the evict's own facts say of the head.
-func (e *Engine) evictFile(w Workspace, p string, d fs.DirEntry, f deleteFacts, why string) error {
-	r, _ := filepath.Rel(e.dir(w), p)
-	r = filepath.ToSlash(r)
-	fi, err := os.Lstat(p)
+// errNoSafeMove: the file system has no rename that refuses an existing destination (renameNew).
+var errNoSafeMove = errors.New("no safe move on this file system")
+
+// held says, by real path, what the person can do about each recorded aside that is still there
+// after recoverAsides: on a disk without a safe move it keeps its hidden name and every byte.
+// Its real path is not a local delete, and nothing else in the workspace waits for it. A file
+// at the real path meanwhile (the server's newer version, a new save) is an ordinary one.
+func (e *Engine) held(w Workspace) (map[string]string, error) {
+	asides, err := e.DB.Asides(w.ID)
+	if err != nil {
+		return nil, err
+	}
+	hidden := map[string][]string{} // by real path: every aside of it, as names in its folder
+	for _, ar := range slices.Sorted(maps.Keys(asides)) {
+		p, err := e.asidePath(w, ar)
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		hidden[asides[ar]] = append(hidden[asides[ar]], path.Base(ar))
+	}
+	out := map[string]string{}
+	for r, names := range hidden {
+		// An aside is always beside its real path.
+		dir, name, all := filepath.Join(e.dir(w), filepath.FromSlash(path.Dir(r))), path.Base(r), strings.Join(names, " and ")
+		switch free := missing(filepath.Join(dir, name)); {
+		case free && len(names) == 1:
+			out[r] = fmt.Sprintf("waiting: in the folder %s, the file %s is now called %s, because this disk cannot rename it back safely. That name is hidden: show hidden files, then rename it to %s. Nothing is sent for it until then", dir, name, all, name)
+		case free:
+			out[r] = fmt.Sprintf("waiting: the folder %s holds %d copies of %s, now called %s, because this disk cannot rename them back safely. Those names are hidden: show hidden files and compare them, then rename the one you want to %s and give each other one another name to keep it, or delete it. Nothing is sent for it until then", dir, len(names), name, all, name)
+		case len(names) == 1:
+			out[r] = fmt.Sprintf("waiting: the folder %s holds a second copy of %s, called %s, because this disk cannot move it safely. That name is hidden: show hidden files and compare it with %s, then give it another name to keep both, or delete it", dir, name, all, name)
+		default:
+			out[r] = fmt.Sprintf("waiting: the folder %s holds %d more copies of %s, called %s, because this disk cannot move them safely. Those names are hidden: show hidden files and compare them with %s, then give each another name to keep it, or delete it", dir, len(names), name, all, name)
+		}
+	}
+	return out, nil
+}
+
+// heldBelow is an error while a held aside is in a folder below rel: moved or removed with its
+// folder, the aside would lose its record.
+func (e *Engine) heldBelow(w Workspace, rel string) error {
+	held, err := e.held(w)
+	for _, r := range slices.Sorted(maps.Keys(held)) {
+		if strings.HasPrefix(r, rel+"/") {
+			return fmt.Errorf("%s is %s", r, held[r])
+		}
+	}
+	return err
+}
+
+// testBeforePutBack, set only by tests, runs between the check that a real path is free and
+// the put back (a file saved there meanwhile).
+var testBeforePutBack func()
+
+// sniffExt names the extension of the content type of the file name in the open folder dir, or "" when
+// it cannot be told.
+func sniffExt(dir *os.Root, name string) string {
+	f, err := dir.Open(name)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b := make([]byte, 512)
+	n, _ := io.ReadFull(f, b)
+	t, _, _ := strings.Cut(http.DetectContentType(b[:n]), ";")
+	return map[string]string{
+		"application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
+		"image/webp": ".webp", "image/bmp": ".bmp", "application/zip": ".zip",
+		"application/x-gzip": ".gz", "video/mp4": ".mp4", "audio/mpeg": ".mp3",
+		"audio/wave": ".wav", "text/html": ".html", "text/xml": ".xml", "text/plain": ".txt",
+	}[t]
+}
+
+// forget is the only way a binding goes: once no recorded aside is left to recover. Until
+// then binding and records stay, since without its record a copy would keep an ignored name
+// for good, and the error says what the person can do, including giving the copy up.
+func (e *Engine) forget(w Workspace) error {
+	// First what has no record at its place: one moved with its folder still has it at the old one.
+	moved, err := e.asidesAway(w)
 	if err != nil {
 		return err
 	}
-	if e.DB.Get(wipeKey) != "" && (fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || finderAlias(p)) {
-		return fmt.Errorf("%s is a link; restore the folder or remove the link before the wipe can finish", p)
-	}
-	if strings.HasPrefix(d.Name(), ".kydrive-") && strings.HasSuffix(d.Name(), ".tmp") || osJunk(d.Name()) {
-		return os.Remove(p)
-	}
-	// Each file's record goes with it, so a partial evict leaves no record of a file that is
-	// gone, which the next push would read as a local delete. After the user's own delete that
-	// is what the next push must read, so the record stays.
-	forget := func() error {
-		if f.Cause == causeDeleted {
-			return nil
-		}
-		return e.DB.DropTree(w.ID, r)
-	}
-	it, err := e.DB.ItemAt(w.ID, r)
-	if err != nil {
+	if err := e.keepLeftovers(w, e.found(w, moved)); err != nil {
 		return err
 	}
-	if it != nil && it.HeadBack && !f.HeadBack {
-		if f.HeadBack = true; !mayDelete(f) {
-			why = headBackWhy
-		}
+	if err := e.recoverAsides(w, true); err != nil {
+		return err
 	}
-	if mayDelete(f) && it != nil && it.State == "synced" && fi.Mode().IsRegular() {
-		// Moved aside first, the copy deleted is the one checked: an editor's save landing at
-		// p after the check is never deleted.
-		// Not a .tmp name: one left by a crash is kept like any unsynced file, never discarded.
-		aside := filepath.Join(filepath.Dir(p), fmt.Sprintf(".kydrive-aside-%d", time.Now().UnixNano()))
-		if err := os.Rename(p, aside); err != nil {
+	if err := e.unbind(w); err != nil {
+		return err
+	}
+	e.settled()
+	return nil
+}
+
+// testBeforeLeftovers, set only by tests, runs once the workspace folder is open (another takes its
+// place).
+var testBeforeLeftovers func()
+
+// keepLeftovers moves every file named like an aside but without a record at its place (left by a core
+// that kept none, or moved with its folder) to Unsynced/ (keepLeftover), and then calls moved, if not
+// nil, with its fileID. The folder of w is walked as opened, and so is each one in it, unless it is
+// another one than was synced there: what is in that is not ours.
+// Folders that cannot be read are passed over and are an errUnread at the end: one may hold such a file.
+func (e *Engine) keepLeftovers(w Workspace, moved func(id string) error) error {
+	root, dir, err := e.openFolder(w)
+	defer func() { closeAll(root, dir) }()
+	if errors.Is(err, errLinked) || errors.Is(err, errNoFolder) || errors.Is(err, fs.ErrNotExist) {
+		return nil // recoverAsides says what to do about it
+	} else if err != nil {
+		return unread(e.dir(w), err)
+	}
+	if want := e.folderOf(w); certain(want) {
+		if ok, err := is(dir, want); err != nil || !ok {
 			return err
 		}
-		p = aside
-		// Finish this one staged-file operation even if canceled; the next walk entry stops.
-		// Hashed too: an edit written in place that kept the size and mtime is kept.
-		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() && sameContent(p, it.Digest) {
-			if err := os.Remove(p); err != nil {
-				return err
-			}
-			return forget()
+	}
+	if testBeforeLeftovers != nil {
+		testBeforeLeftovers()
+	}
+	var missed error
+	miss := func(at string, err error) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			missed = errors.Join(missed, unread(at, err))
 		}
 	}
-	dst := filepath.Join(e.Root, Unsynced, w.Dir, filepath.FromSlash(r))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+	var walk func(dir *os.Root, rel string) error
+	walk = func(dir *os.Root, rel string) error {
+		names, err := namesIn(dir)
+		miss(dir.Name(), err)
+		for _, name := range names {
+			if err := e.canceled(); err != nil {
+				return err
+			}
+			at := path.Join(rel, name)
+			fi, err := dir.Lstat(name)
+			switch {
+			case err != nil:
+				miss(filepath.Join(dir.Name(), name), err)
+			case isLink(fi):
+			case fi.IsDir():
+				if sub, err := enter(dir, name); err != nil {
+					miss(filepath.Join(dir.Name(), name), err)
+				} else if other, err := e.otherAt(w, sub, at); err != nil || other {
+					sub.Close()
+					miss(filepath.Join(dir.Name(), name), err)
+				} else {
+					err = walk(sub, at)
+					if sub.Close(); err != nil {
+						return err
+					}
+				}
+			case fi.Mode().IsRegular() && strings.HasPrefix(name, asidePrefix) && e.DB.Get(asideKey(w.ID, at)) == "":
+				id := fileID(dir, name)
+				if err := e.keepLeftover(w, root, dir, name, at); err != nil {
+					return fmt.Errorf("an edit in %s that an interrupted removal left under a hidden name could not be moved to %s: %w", w.Dir, Unsynced, err)
+				}
+				if moved != nil {
+					if err := moved(id); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(dir, ""); err != nil {
 		return err
 	}
-	if dst, err = moveFree(p, dst); err != nil {
+	return missed
+}
+
+// otherAt reports that the open folder sub at rel is another one than the pass recorded there.
+func (e *Engine) otherAt(w Workspace, sub *os.Root, rel string) (bool, error) {
+	it, err := e.DB.ItemAt(w.ID, rel)
+	if err != nil || !syncedFolder(it) {
+		return false, err
+	}
+	id, born, err := opened(sub)
+	return err == nil && otherFolder(*it, id, born), err
+}
+
+// errUnread is a folder or file keepLeftovers could not look at.
+var errUnread = errors.New("could not be looked at, and may hold an edit an interrupted removal left under a hidden name")
+
+func unread(at string, err error) error {
+	return fmt.Errorf("%s %w: %w. Make it readable, or move it out of the folder", at, errUnread, err)
+}
+
+// keepLeftover moves the file name in the open folder dir, at rel, to Unsynced/<workspace folder>/<its
+// folder>/recovered-<n>, with its type's extension when its content tells it, and lists it: it may hold
+// the only copy of an edit.
+func (e *Engine) keepLeftover(w Workspace, root, dir *os.Root, name, rel string) error {
+	in := path.Join(Unsynced, w.Dir, path.Dir(rel))
+	to, err := e.openUnsynced(root, in)
+	if err != nil {
 		return err
 	}
-	if err := forget(); err != nil {
+	defer to.Close()
+	ext := sniffExt(dir, name)
+	for n := 1; ; n++ {
+		base := fmt.Sprintf("recovered-%d%s", n, ext)
+		if err := renameNewTo(dir, name, to, base); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		e.warn("%s, left by an interrupted removal, was kept as %s", rel, path.Join(in, base))
+		return e.DB.AddIssue(w.ID, path.Join(in, base), "unsynced", "left by an interrupted removal; its name is unknown; kept here")
+	}
+}
+
+// unbind drops the binding of w, unless an aside is still recorded.
+func (e *Engine) unbind(w Workspace) error {
+	waiting, err := e.DB.Asides(w.ID)
+	if err != nil {
 		return err
 	}
-	rd, _ := filepath.Rel(e.Root, dst)
-	return e.DB.AddIssue(w.ID, filepath.ToSlash(rd), "unsynced", why)
+	held, err := e.held(w)
+	if err != nil {
+		return err
+	}
+	for _, ar := range slices.Sorted(maps.Keys(waiting)) {
+		file, aside := path.Join(w.Dir, waiting[ar]), path.Join(w.Dir, ar)
+		if held[waiting[ar]] != "" {
+			return fmt.Errorf("%s is %s", file, held[waiting[ar]])
+		}
+		if _, err := e.asidePath(w, ar); err != nil {
+			return fmt.Errorf("%s was interrupted while being removed, and a link or file now stands in place of a folder above it: put the folder back there. If it is not coming back, delete that link or file and create a folder named %s in %s", file, rootGone, e.Root)
+		}
+		return fmt.Errorf("%s was interrupted while being removed, and something else now has the name %s: move that away, or delete it", file, aside)
+	}
+	return e.DB.DropWorkspace(w.ID)
+}
+
+// leave evicts a workspace that is going because of cause, and forgets it. What an unchoose
+// could not remove stays on disk, no longer synced, rather than everything already removed
+// coming back with a snapshot; but while its folder or one in it is away (errNotThere), something was saved
+// meanwhile (errLate), its folder went away meanwhile (errWent) or an aside is unrecovered the binding stays, marked
+// leaving with its cause, and each pass tries again. Such a retry has no facts but the cause,
+// so after lost access it deletes no synced copy: what is left goes to Unsynced/.
+func (e *Engine) leave(w Workspace, cause deleteCause) error {
+	err := e.evict(w, "", deleteFacts{Cause: cause})
+	if c := e.canceled(); err != nil && c != nil {
+		return c
+	}
+	if err != nil && cause != causeUnchoose {
+		return err // still marked: nothing of it stays behind
+	}
+	if err != nil { // its disk may have gone meanwhile too
+		root, dir, away := e.openLeaving(w)
+		if closeAll(root, dir); !errors.Is(away, errNotThere) {
+			away = nil
+		}
+		if away == nil && (errors.Is(err, errLate) || errors.Is(err, errWent) || errors.Is(err, errNotThere)) {
+			away = err
+		}
+		if away != nil {
+			return errors.Join(away, e.DB.SetLeaving(w.ID, cause))
+		}
+	}
+	if ferr := e.forget(w); ferr != nil {
+		return errors.Join(ferr, e.DB.SetLeaving(w.ID, cause))
+	}
+	if err != nil {
+		e.warn("Some files of %s could not be removed and were left in %s: %v", w.Name, w.Dir, err)
+	}
+	return nil
+}
+
+// Release forgets every binding and keeps the files where they are (an unlink that keeps
+// them, a new link). One with an unrecovered aside stays, not marked leaving: a leaving
+// workspace is evicted.
+func (e *Engine) Release() error {
+	ws, err := e.DB.Bindings()
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, w := range ws {
+		failed = errors.Join(failed, e.forget(w))
+	}
+	if failed != nil {
+		return failed
+	}
+	return e.DB.Set(releaseKey, "")
+}
+
+// releaseKey marks an unlink that keeps files and has not forgotten every binding yet; it
+// survives a restart.
+const releaseKey = "release"
+
+// StartRelease records a release and runs it, so what waits is finished by a later
+// ResumeRelease, without another link.
+func (e *Engine) StartRelease() error {
+	if err := e.DB.Set(releaseKey, "1"); err != nil {
+		return err
+	}
+	return e.ResumeRelease()
+}
+
+// ResumeRelease finishes a pending release. It needs no credentials.
+func (e *Engine) ResumeRelease() error {
+	if e.DB.Get(releaseKey) == "" {
+		return nil
+	}
+	return e.Release()
+}
+
+// testAfterAside, set only by tests, runs right after a copy is moved aside (a crash there).
+var testAfterAside func()
+
+// asidePrefix names a synced copy an evict moved aside to check it before deleting it.
+const asidePrefix = ".kydrive-aside-"
+
+// asideKey records, in config, the path an aside at rel was moved from, before the move.
+func asideKey(workspace, rel string) string { return "aside:" + workspace + ":" + rel }
+
+// asidePath resolves an aside's path, or fails while a link or a file stands in place of a
+// folder above it, the sync root and the workspace folder included.
+func (e *Engine) asidePath(w Workspace, ar string) (string, error) {
+	p, err := e.abs(w, ar)
+	if err != nil {
+		return "", err
+	}
+	root := filepath.Clean(e.Root)
+	for d := filepath.Dir(p); ; d = filepath.Dir(d) {
+		if fi, err := os.Lstat(d); err == nil && !fi.IsDir() {
+			return "", errLinked
+		}
+		if d == root || d == filepath.Dir(d) {
+			return p, nil
+		}
+	}
 }
 
 // changed reports whether the local file differs from what the last sync left.
@@ -950,16 +1611,16 @@ func freePath(p string) (string, error) {
 	}
 }
 
-// moveFree renames src to dst, or to the first name freePath finds free, and returns that name.
+// moveFree moves src to dst with move, which replaces nothing, or to the first name freePath finds free, and returns that name.
 // Whatever takes the name meanwhile is not replaced: the next one is tried.
-func moveFree(src, dst string) (string, error) {
+func moveFree(src, dst string, move func(src, dst string) error) (string, error) {
 	var err error
 	for range 100 {
 		p, ferr := freePath(dst)
 		if ferr != nil {
 			return "", ferr
 		}
-		if err = renameNew(src, p); err == nil {
+		if err = move(src, p); err == nil {
 			return p, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
@@ -987,7 +1648,7 @@ func (e *Engine) conflict(w Workspace, rel string) error {
 	if err != nil {
 		return err
 	}
-	dst, err := moveFree(src, filepath.Join(filepath.Dir(src), name))
+	dst, err := moveFree(src, filepath.Join(filepath.Dir(src), name), renameNew)
 	if err != nil {
 		return err
 	}
@@ -1023,8 +1684,12 @@ func (e *Engine) sameContent(p, digest string) bool {
 		return false
 	}
 	defer f.Close()
+	return e.sameBytes(f, digest)
+}
+
+func (e *Engine) sameBytes(r io.Reader, digest string) bool {
 	h := sha256.New()
-	if _, err := io.Copy(h, cancelReader{e.canceled, f}); err != nil {
+	if _, err := io.Copy(h, cancelReader{e.canceled, r}); err != nil {
 		return false
 	}
 	return hex.EncodeToString(h.Sum(nil)) == digest
@@ -1041,7 +1706,7 @@ func osJunk(name string) bool {
 
 func ignored(name string) bool {
 	l := strings.ToLower(name)
-	return l == ".ds_store" || l == "thumbs.db" || l == "desktop.ini" ||
+	return l == ".ds_store" || l == "thumbs.db" || l == "desktop.ini" || strings.HasPrefix(name, asidePrefix) ||
 		strings.HasPrefix(name, "~$") || strings.HasPrefix(name, ".~lock.") || strings.HasSuffix(l, ".tmp")
 }
 

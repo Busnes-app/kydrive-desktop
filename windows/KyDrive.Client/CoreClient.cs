@@ -7,16 +7,26 @@ namespace KyDrive;
 
 // Wire shapes of core/cmd/kydrive-sync/rpc.go and core/engine/db.go.
 public sealed record Status(bool Linked, string? Server, string? DevicesURL, string? Root, string? State, string? Error,
-    bool Paused, long LastSync, WorkspaceStatus[]? Workspaces, string? Version = null, string? AccountID = null);
+    bool Paused, long LastSync, WorkspaceStatus[]? Workspaces, string? Version = null, string? AccountID = null,
+    bool FilesWait = false); // a file removal waits for a folder that is not there; Error says which
 
 public sealed record DriveAccount(string ID, string Server, string User, string OrgID)
 {
     public string Label => User + " — " + Server + (string.IsNullOrEmpty(OrgID) ? "" : " — " + OrgID);
 }
 
+// HeldQuestion names the held deletes; ConfirmDeletes sends it back.
 // AccessCheck: paused while access is checked, every file kept; Unuploaded: edits waiting.
-public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0)
+public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0, string? HeldQuestion = null, bool HeldReplaced = false, bool HeldMissing = false)
 {
+    // HeldReplaced: they are missing from, or changed in, folders that were replaced.
+    // HeldMissing: the workspace folder itself is missing.
+    public string HeldText() => HeldMissing
+        ? $"The folder of {Name} is missing on this computer, with {HeldDeletes} items. If it is on a disk that is not connected, connect it."
+        : HeldReplaced
+        ? $"{HeldDeletes} items of {Name} are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it."
+        : $"{HeldDeletes} items were deleted from {Name} on this computer.";
+
     // What a paused workspace shows, so it is never taken for a synced one.
     public string AccessCheckText() =>
         $"Access to {Name} is being checked; syncing is paused and its files are kept." + Unuploaded switch
@@ -109,7 +119,10 @@ public sealed class CoreClient(string socketPath, string accountID = "")
     public Task Unlink(bool removeFiles, CancellationToken ct = default) => Call<object>("RemoveAccount", new { RemoveFiles = removeFiles }, ct);
     public Task Choose(IEnumerable<string> ids, CancellationToken ct = default) => Call<object>("Choose", new { IDs = ids.ToArray() }, ct);
     public Task Pause(bool paused, CancellationToken ct = default) => Call<object>("Pause", new { Paused = paused }, ct);
-    public Task ConfirmDeletes(string workspace, bool allow, CancellationToken ct = default) => Call<object>("ConfirmDeletes", new { Workspace = workspace, Allow = allow }, ct);
+    // Ends the wait of a file removal for a folder that is not there (FilesWait): its files stay.
+    public Task KeepFiles(CancellationToken ct = default) => Call<object>("KeepFiles", null, ct);
+    // question is the one that was shown (HeldQuestion): the core refuses to delete for an older one.
+    public Task ConfirmDeletes(string workspace, string? question, bool allow, CancellationToken ct = default) => Call<object>("ConfirmDeletes", new { Workspace = workspace, Question = question ?? "", Allow = allow }, ct);
 
     // The process answering on the socket (SIO_AF_UNIX_GETPEERPID), or null where Windows
     // cannot tell.

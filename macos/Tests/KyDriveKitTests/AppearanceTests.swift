@@ -60,12 +60,12 @@ func deltaE(_ x: RGB, _ y: RGB) -> Double {
 final class AppearanceTests: XCTestCase {
     func testMigration() {
         let cases: [(String, String, ThemeMode)] = [
-            ("busnes-light", "heather-pair", .light), ("busnes-dark", "heather-pair", .dark),
-            ("Busnes Light", "heather-pair", .light), ("Busnes Dark", "heather-pair", .dark),
-            ("dark-matter", "matter-pair", .dark), ("Paper Clean", "nord-pair", .light),
-            ("nord-pair", "nord-pair", .system), ("system", "heather-pair", .system), ("", "heather-pair", .system),
-        ] + ["tropics", "tropic-night", "coffee", "cyber-punk", "neon-purple", "space", "sky", "sun", "cyber", "oled", "Ocean", "White Cliffs", "Patina Ky", "ocean-pair", "ky-pair", "busnes-pair"]
-            .map { ($0, "heather-pair", .system) }
+            ("busnes-light", "busnes-pair", .light), ("busnes-dark", "busnes-pair", .dark),
+            ("Busnes Light", "busnes-pair", .light), ("Busnes Dark", "busnes-pair", .dark),
+            ("dark-matter", "matter-pair", .dark), ("White Cliffs", "ocean-pair", .light),
+            ("nord-pair", "nord-pair", .system), ("system", "busnes-pair", .system), ("", "busnes-pair", .system),
+        ] + ["tropics", "tropic-night", "coffee", "cyber-punk", "neon-purple", "space", "sky", "sun", "cyber", "oled"]
+            .map { ($0, "busnes-pair", .system) }
         for (saved, pair, mode) in cases {
             XCTAssertEqual(migrateTheme(saved), ThemeChoice(pair: pair, mode: mode), saved)
         }
@@ -82,34 +82,29 @@ final class AppearanceTests: XCTestCase {
     func testStoreMigratesOnce() {
         let d = defaults()
         d.set("busnes-dark", forKey: AppearanceStore.legacyKey)
-        XCTAssertEqual(AppearanceStore.load(d), ThemeChoice(pair: "heather-pair", mode: .dark))
+        XCTAssertEqual(AppearanceStore.load(d), ThemeChoice(pair: "busnes-pair", mode: .dark))
         XCTAssertNil(d.object(forKey: AppearanceStore.legacyKey))
         d.set("coffee", forKey: AppearanceStore.legacyKey)
-        d.set("keystone-pair", forKey: AppearanceStore.pairKey)
-        XCTAssertEqual(AppearanceStore.load(d), ThemeChoice(pair: "keystone-pair", mode: .dark))
+        d.set("ocean-pair", forKey: AppearanceStore.pairKey)
+        XCTAssertEqual(AppearanceStore.load(d), ThemeChoice(pair: "ocean-pair", mode: .dark))
     }
 
     func testStoreResetsRemovedAndUnknown() {
         let d = defaults()
         d.set("neon-purple", forKey: AppearanceStore.legacyKey)
-        XCTAssertEqual(AppearanceStore.load(d), ThemeChoice(pair: "heather-pair", mode: .system))
+        XCTAssertEqual(AppearanceStore.load(d), ThemeChoice(pair: "busnes-pair", mode: .system))
         let e = defaults()
         e.set("coffee-pair", forKey: AppearanceStore.pairKey)
         e.set("sepia", forKey: AppearanceStore.modeKey)
-        XCTAssertEqual(AppearanceStore.load(e), ThemeChoice(pair: "heather-pair", mode: .system))
-        // Heather took the place of Busnes: a saved Busnes keeps its light or dark choice.
-        let f = defaults()
-        f.set("busnes-pair", forKey: AppearanceStore.pairKey)
-        f.set("dark", forKey: AppearanceStore.modeKey)
-        XCTAssertEqual(AppearanceStore.load(f), ThemeChoice(pair: "heather-pair", mode: .dark))
-        XCTAssertEqual(AppearanceStore.load(defaults()), ThemeChoice(pair: "heather-pair", mode: .system))
+        XCTAssertEqual(AppearanceStore.load(e), ThemeChoice(pair: "busnes-pair", mode: .system))
+        XCTAssertEqual(AppearanceStore.load(defaults()), ThemeChoice(pair: "busnes-pair", mode: .system))
     }
 
     func testHalfFollowsSystemUnlessForced() {
-        let heather = ThemeChoice(pair: "heather-pair", mode: .system)
-        XCTAssertEqual(themeHalf(heather, systemDark: false).id, "heather-light")
-        XCTAssertEqual(themeHalf(heather, systemDark: true).id, "heather-dark")
-        XCTAssertEqual(themeHalf(ThemeChoice(pair: "heather-pair", mode: .light), systemDark: true).id, "heather-light")
+        let busnes = ThemeChoice(pair: "busnes-pair", mode: .system)
+        XCTAssertEqual(themeHalf(busnes, systemDark: false).id, "busnes-light")
+        XCTAssertEqual(themeHalf(busnes, systemDark: true).id, "busnes-dark")
+        XCTAssertEqual(themeHalf(ThemeChoice(pair: "busnes-pair", mode: .light), systemDark: true).id, "busnes-light")
         XCTAssertEqual(themeHalf(ThemeChoice(pair: "forest-pair", mode: .dark), systemDark: false).success, RGB(0x6ee0d0))
     }
 
@@ -177,7 +172,7 @@ final class AppearanceTests: XCTestCase {
         unlinkedFake.answer("Core.Status", unlinkedStatus)
         let unlinked = AppModel(core: CoreClient(socketPath: unlinkedFake.path))
         await unlinked.refresh()
-        for (pair, mode, name) in [("heather-pair", ThemeMode.light, "heather-light"), ("heather-pair", .dark, "heather-dark"), ("forest-pair", .light, "forest-light")] {
+        for (pair, mode, name) in [("busnes-pair", ThemeMode.light, "busnes-light"), ("busnes-pair", .dark, "busnes-dark"), ("forest-pair", .light, "forest-light")] {
             let d = defaults()
             d.set(pair, forKey: AppearanceStore.pairKey)
             d.set(mode.rawValue, forKey: AppearanceStore.modeKey)

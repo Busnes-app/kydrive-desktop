@@ -233,6 +233,11 @@ func (m *accountManager) addAccount(in LinkArgs, out *AccountStatus) error {
 		if retained.db.Get("server") != "" {
 			return errors.New("account is already linked")
 		}
+		// Its unlink may still hold a binding, which this link would otherwise sync again.
+		// An unfinished file removal was refused above, in prepareAccount; none can start while the add lock is held.
+		if err := retained.engine().Release(); err != nil {
+			return releaseUnfinished(err)
+		}
 		if err := retained.activate(d.db.Get("server"), d.db.Get("device"), api.Token{Token: d.token, Key: d.key, Pin: d.pin, User: d.db.Get("user"), UserID: d.db.Get("user_id"), Issuer: d.db.Get("issuer"), Sub: d.db.Get("sub"), OrgID: d.db.Get("org_id"), DevicesURL: d.db.Get("devices_url")}); err != nil {
 			return err
 		}
@@ -372,6 +377,7 @@ func (c *AccountsCore) Pause(in struct {
 func (c *AccountsCore) ConfirmDeletes(in struct {
 	AccountID string
 	Workspace string
+	Question  string
 	Allow     bool
 }, out *struct{}) error {
 	core, err := c.m.resolve(in.AccountID)
@@ -380,8 +386,17 @@ func (c *AccountsCore) ConfirmDeletes(in struct {
 	}
 	return core.ConfirmDeletes(struct {
 		Workspace string
+		Question  string
 		Allow     bool
-	}{in.Workspace, in.Allow}, out)
+	}{in.Workspace, in.Question, in.Allow}, out)
+}
+
+func (c *AccountsCore) KeepFiles(in struct{ AccountID string }, out *struct{}) error {
+	core, err := c.m.resolve(in.AccountID)
+	if err != nil {
+		return err
+	}
+	return core.KeepFiles(struct{}{}, out)
 }
 
 func (c *AccountsCore) Unlink(in struct {

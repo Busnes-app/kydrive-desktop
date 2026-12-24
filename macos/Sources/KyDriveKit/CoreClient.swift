@@ -35,20 +35,23 @@ public struct Status: Decodable, Equatable {
     var server = "", devicesURL = "", root = "", state = "", error = ""
     var paused = false
     var lastSync: Int64 = 0
+    var filesWait: Bool? = nil // a file removal waits for a folder that is not there; absent from an older core
     var workspaces: [WorkspaceStatus]? = nil // null when none are chosen
 
     enum CodingKeys: String, CodingKey {
         case accountID = "AccountID", version = "Version", linked = "Linked", server = "Server", devicesURL = "DevicesURL", root = "Root", state = "State",
-             error = "Error", paused = "Paused", lastSync = "LastSync", workspaces = "Workspaces"
+             error = "Error", paused = "Paused", lastSync = "LastSync", filesWait = "FilesWait", workspaces = "Workspaces"
     }
 }
 
 public struct WorkspaceStatus: Decodable, Equatable, Identifiable {
     public var id = "", name = "", dir = ""
-    var heldDeletes = 0
+    var heldDeletes = 0, heldQuestion = "" // sent back with the answer
+    var heldReplaced = false // missing from, or changed in, folders that were replaced
+    var heldMissing = false // the workspace folder itself is missing
     var accessCheck = false, unuploaded = 0 // paused while access is checked; edits not uploaded
     enum CodingKeys: String, CodingKey {
-        case id = "ID", name = "Name", dir = "Dir", heldDeletes = "HeldDeletes", accessCheck = "AccessCheck", unuploaded = "Unuploaded"
+        case id = "ID", name = "Name", dir = "Dir", heldDeletes = "HeldDeletes", heldQuestion = "HeldQuestion", heldReplaced = "HeldReplaced", heldMissing = "HeldMissing", accessCheck = "AccessCheck", unuploaded = "Unuploaded"
     }
 }
 

@@ -90,7 +90,10 @@ type Token struct {
 type Error struct {
 	Status int
 	Code   string `json:"error"`
+	Kind   string `json:"code"` // names a refusal whose text is for people
 	Wipe   bool   `json:"wipe"`
+	// RetryAfter is the wait in seconds the answer names, or 0.
+	RetryAfter int `json:"-"`
 }
 
 // Error repeats only KyDrive's own texts: it is shown, logged and stored, and anything between
@@ -126,12 +129,20 @@ func (e *Error) CursorExpired() bool { return e.Status == 410 && e.Code == curso
 // access here.
 const workspaceDenied = "Document access denied"
 
-// WorkspaceDenied reports KyDrive's own refusal of a workspace. The server never answers its
-// feed or snapshot 404, and a gateway may send JSON errors too, so nothing else is one.
+// WorkspaceDenied reports KyDrive's own refusal of a workspace, or of a download: of a file that
+// is trashed, removed or out of reach. The server never answers its feed, a snapshot or a
+// download 404, and a gateway may send JSON errors too, so nothing else is one.
 func (e *Error) WorkspaceDenied() bool { return e.Status == 403 && e.Code == workspaceDenied }
 
 // Revoked reports that this device was revoked; Wipe then says whether to remove its files.
 func (e *Error) Revoked() bool { return e.Status == 401 && e.Code == "device_revoked" }
+
+// OrgNotActive reports KyDrive's own answer that the account's organization is suspended or the
+// app is turned off for it. It ends nothing: the link works again when the organization does.
+func OrgNotActive(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == 403 && e.Kind == "org_not_active"
+}
 
 // Status is err's HTTP status, or 0 when err is not a server answer.
 func Status(err error) int {
@@ -148,6 +159,30 @@ type Client struct {
 	Key   *SigningKey // signs every request Token makes; nil for a device linked before signing
 	HTTP  *http.Client
 	Pins  *Pins // the session's TLS pin; nil sends over system trust alone (linking)
+}
+
+// Fresh is c on connections of its own, each closed after its answer, with the same credential
+// and pin.
+func (c *Client) Fresh() *Client {
+	f := *c
+	if c.Pins != nil {
+		f.Pins = &Pins{Store: c.Pins.Store, Now: c.Pins.Now}
+	}
+	base := http.Client{}
+	if c.HTTP != nil {
+		base = *c.HTTP
+	}
+	tr, ok := base.Transport.(*http.Transport)
+	if base.Transport == nil {
+		tr, ok = http.DefaultTransport.(*http.Transport)
+	}
+	if ok {
+		tr = tr.Clone()
+		tr.DisableKeepAlives = true // nobody closes this copy, so it keeps no connection
+		base.Transport = tr
+	}
+	f.HTTP = &base
+	return &f
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body io.Reader, header http.Header) (*http.Response, error) {
@@ -191,6 +226,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, he
 		e := &Error{}
 		json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(e)
 		e.Status = res.StatusCode
+		e.RetryAfter, _ = strconv.Atoi(res.Header.Get("Retry-After"))
 		return nil, e
 	}
 	return res, nil
@@ -384,8 +420,45 @@ func (c *Client) Upload(ctx context.Context, workspace string, u Upload, r io.Re
 		}
 		off = s.Received
 	}
-	var f File
-	return f, c.call(ctx, "POST", path+"/complete", nil, &f)
+	return c.complete(ctx, path)
+}
+
+// completeTries bounds complete, which holds up the pass while it waits; second is for tests.
+const completeTries = 5
+
+var second = time.Second
+
+// savedNothing are the texts of KyDrive's own 503 to a completion: it saved nothing and still
+// holds the bytes. Two of them come without a code. Whoever answers for it (a proxy in front)
+// does not know that, whatever its page or its Retry-After says.
+var savedNothing = []string{
+	"KyDrive is temporarily unavailable; try again",
+	"Server busy completing uploads; retry",
+	"Storage grant is being refreshed; try again shortly",
+}
+
+// complete saves a fully sent upload. After KyDrive's own 503 (savedNothing) only this step is
+// sent again, after the wait it names. After the last such answer it cancels session, which the
+// next upload would not use. After any other failure it leaves session alone: the file may be
+// saved, or still being saved.
+func (c *Client) complete(ctx context.Context, session string) (File, error) {
+	for try := 1; ; try++ {
+		var f File
+		err := c.call(ctx, "POST", session+"/complete", nil, &f)
+		var e *Error
+		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable || e.RetryAfter <= 0 || !slices.Contains(savedNothing, e.Code) {
+			return f, err
+		}
+		if try == completeTries {
+			c.call(ctx, "DELETE", session, nil, nil) // if this fails, the session expires on the server
+			return f, err
+		}
+		select {
+		case <-ctx.Done():
+			return f, err
+		case <-time.After(time.Duration(min(e.RetryAfter, 30)) * second):
+		}
+	}
 }
 
 func (c *Client) AddFolder(ctx context.Context, workspace, parent, name string) (Folder, error) {
@@ -408,21 +481,24 @@ func (c *Client) TrashFile(ctx context.Context, id string, revision int64) error
 	return c.call(ctx, "PUT", "/api/drive/files/"+url.PathEscape(id)+"/trash", map[string]any{"revision": revision, "trashed": true}, nil)
 }
 
+// ErrNoFolderCondition is a server too old to refuse the delete of a folder that changed since head.
+var ErrNoFolderCondition = errors.New("this version of " + brand.Name + " cannot check a folder before it deletes it")
+
+// TrashFolder moves the folder to the trash if nothing in its workspace changed since head. Nothing is
+// ever sent without that condition.
 func (c *Client) TrashFolder(ctx context.Context, id string, head int64) error {
-	path := "/api/drive/folders/" + url.PathEscape(id) + "/trash"
-	err := c.call(ctx, "PUT", path, map[string]any{"trashed": true, "head": head}, nil)
+	err := c.call(ctx, "PUT", "/api/drive/folders/"+url.PathEscape(id)+"/trash", map[string]any{"trashed": true, "head": head}, nil)
 	if Status(err) != http.StatusBadRequest {
 		return err
 	}
-	// Old servers reject unknown JSON fields. Only a missing device-account route
-	// identifies that legacy surface; never retry a 409 or downgrade a modern server.
+	// Old servers reject unknown JSON fields. Only a missing device-account route tells them.
 	if _, probe := c.DeviceAccount(ctx); Status(probe) != http.StatusNotFound {
 		if probe != nil {
 			return probe
 		}
 		return err
 	}
-	return c.call(ctx, "PUT", path, map[string]bool{"trashed": true}, nil)
+	return ErrNoFolderCondition
 }
 
 // RevokeSelf revokes this device on the server without a wipe. An already revoked device

@@ -117,7 +117,7 @@ func (e *Engine) List(id, rel string) (Listing, error) {
 	if err != nil {
 		return Listing{}, err
 	}
-	found, err := e.scanUnder(w, top)
+	found, _, err := e.scanUnder(w, top)
 	if err != nil {
 		return Listing{}, err
 	}
@@ -244,12 +244,11 @@ func (e *Engine) Delete(ctx context.Context, id, rel string) error {
 	if rel == "" {
 		return errOutside
 	}
-	p, _, err := e.inside(w, rel)
-	if err != nil {
+	if _, _, err := e.inside(w, rel); err != nil {
 		return err
 	}
 	e.Context = ctx
-	return e.clear(w, p, deleteFacts{Cause: causeDeleted})
+	return e.evict(w, rel, deleteFacts{Cause: causeDeleted})
 }
 
 // Add copies the file at source into the folder rel of a workspace under its own name, or a
@@ -295,6 +294,6 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 	if err != nil {
 		return err
 	}
-	_, err = moveFree(tmp.Name(), filepath.Join(dir, name))
+	_, err = moveFree(tmp.Name(), filepath.Join(dir, name), placeNew)
 	return err
 }

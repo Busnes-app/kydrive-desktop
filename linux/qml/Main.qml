@@ -298,8 +298,22 @@ Kirigami.ApplicationWindow {
                 theme: root.ky
                 kind: "danger"
                 readonly property string raw: Core.error !== "" ? Core.error : (Core.status.Error || "")
-                visible: raw !== ""
+                readonly property bool waits: Core.error === "" && Core.status.FilesWait === true
+                visible: raw !== "" && !waits
                 text: raw
+            }
+
+            // Files to be removed are in a folder that is not there, as on a disconnected disk.
+            Banner {
+                theme: root.ky
+                kind: "warning"
+                visible: Core.status.FilesWait === true
+                text: Core.status.Error || ""
+                KyButton {
+                    theme: root.ky
+                    text: i18n("Keep the files")
+                    onClicked: Core.keepFiles()
+                }
             }
 
             // The large-delete guard: deletes wait here until the user answers.
@@ -310,17 +324,21 @@ Kirigami.ApplicationWindow {
                     theme: root.ky
                     kind: "warning"
                     visible: modelData.HeldDeletes > 0
-                    text: i18np("1 item was deleted from %2 on this %3.", "%1 items were deleted from %2 on this %3.", modelData.HeldDeletes || 0, modelData.Name, deviceWord)
+                    text: modelData.HeldMissing === true
+                        ? i18np("The folder of %2 is missing on this %3, with 1 item. If it is on a disk that is not connected, connect it.", "The folder of %2 is missing on this %3, with %1 items. If it is on a disk that is not connected, connect it.", modelData.HeldDeletes || 0, modelData.Name, deviceWord)
+                        : modelData.HeldReplaced === true
+                        ? i18np("1 item of %2 is missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it.", "%1 items of %2 are missing or changed, and a folder is not the one that was synced. If it is on a disk that is not connected, connect it.", modelData.HeldDeletes || 0, modelData.Name)
+                        : i18np("1 item was deleted from %2 on this %3.", "%1 items were deleted from %2 on this %3.", modelData.HeldDeletes || 0, modelData.Name, deviceWord)
                     KyButton {
                         theme: root.ky
                         kind: "danger"
-                        text: i18n("Delete from %1 too", brandName)
-                        onClicked: Core.confirmDeletes(modelData.ID, true)
+                        text: modelData.HeldReplaced === true ? i18n("Use what is here") : i18n("Delete from %1 too", brandName)
+                        onClicked: Core.confirmDeletes(modelData.ID, modelData.HeldQuestion || "", true)
                     }
                     KyButton {
                         theme: root.ky
-                        text: i18n("Restore them")
-                        onClicked: Core.confirmDeletes(modelData.ID, false)
+                        text: modelData.HeldReplaced === true ? i18n("Restore from %1", brandName) : i18n("Restore them")
+                        onClicked: Core.confirmDeletes(modelData.ID, modelData.HeldQuestion || "", false)
                     }
                 }
             }
