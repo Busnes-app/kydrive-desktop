@@ -2,6 +2,7 @@
 
     python3 scripts/test_channel.py"""
 
+import gzip
 import json
 import shutil
 import subprocess
@@ -14,25 +15,69 @@ APPS = json.loads((ROOT / "linux/packaging/apps.json").read_text())
 KY, KROTRI = APPS["ky"]["id"], APPS["krotri"]["id"]
 
 
+NAMES = {"ky": "KyDrive", "krotri": "Krotri Drive"}
+
+
+def tree(brand, name=None):
+    """The files of a right build: what check-channel.py reads in a real one."""
+    a = APPS[brand]
+    i, home = a["id"], a["folder"]
+    tags = {"ky": "httpsonly", "krotri": "krotri,httpsonly"}[brand]
+    return {
+        f"export/share/applications/{i}.desktop": f"[Desktop Entry]\nName={name or NAMES[brand]}\nExec={a['app']}\nIcon={i}\n".encode(),
+        f"files/bin/{a['app']}": b"\x7fELF" + i.encode("utf-16-le"),
+        f"files/bin/{a['core']}": f"\x7fELFanother {a['core']} is already running\0build\t-tags={tags}\nbuild\t-trimpath=true\n".encode(),
+        "metadata": f"""[Application]
+name={i}
+runtime=org.kde.Platform/x86_64/6.11
+sdk=org.kde.Sdk/x86_64/6.11
+command={a['app']}
+
+[Context]
+shared=ipc;network;
+sockets=fallback-x11;wayland;
+devices=dri;
+filesystems=xdg-config/kdeglobals:ro;~/{home} Accounts:create;~/{home}:create;
+
+[Session Bus Policy]
+com.canonical.AppMenu.Registrar=talk
+org.kde.kconfig.notify=talk
+org.kde.KGlobalSettings=talk
+org.kde.StatusNotifierWatcher=talk
+org.freedesktop.Notifications=talk
+org.freedesktop.secrets=talk
+{i}=own
+
+[Extension {i}.Debug]
+directory=lib/debug
+autodelete=true
+no-autodownload=true
+
+[Build]
+built-extensions={i}.Debug;
+""".encode()}
+
+
 class Channel(unittest.TestCase):
-    def repo(self, *apps, window=None, core=None):
+    def repo(self, *apps, change=None):
         """An OSTree repository with these (app ID, name) builds, and the debug ref a build also exports.
-        window and core name the app whose program is inside, the build's own by default."""
+        change edits the files of each."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "repo"
         subprocess.run(["ostree", f"--repo={path}", "init", "--mode=archive"], check=True)
         for i, (app_id, name) in enumerate(apps):
-            tree = Path(tmp.name) / f"tree{i}"
-            entry = tree / f"export/share/applications/{app_id}.desktop"
-            entry.parent.mkdir(parents=True)
-            entry.write_text(f"[Desktop Entry]\nName={name}\n")
-            own = "krotri" if app_id == KROTRI else "ky"
-            (tree / "files/bin").mkdir(parents=True)
-            (tree / "files/bin" / APPS[own]["app"]).write_bytes(b"\x7fELF" + APPS[window or own]["id"].encode("utf-16-le"))
-            (tree / "files/bin" / APPS[own]["core"]).write_text(f"\x7fELFanother {APPS[core or own]['core']} is already running")
+            held = tree("krotri" if app_id == KROTRI else "ky", name)
+            if app_id not in (KY, KROTRI):
+                held = {p.replace(KY, app_id): b for p, b in held.items()}
+            if change:
+                change(held)
+            at = Path(tmp.name) / f"tree{i}"
+            for p, data in held.items():
+                (at / p).parent.mkdir(parents=True, exist_ok=True)
+                (at / p).write_bytes(data)
             for ref in (f"app/{app_id}/x86_64/master", f"runtime/{app_id}.Debug/x86_64/master"):
-                subprocess.run(["ostree", f"--repo={path}", "commit", f"--branch={ref}", f"--tree=dir={tree}"],
+                subprocess.run(["ostree", f"--repo={path}", "commit", f"--branch={ref}", f"--tree=dir={at}"],
                                check=True, stdout=subprocess.DEVNULL)
         return path
 
@@ -55,13 +100,59 @@ class Channel(unittest.TestCase):
     def test_krotri_beside_kydrive(self):
         self.refused("is not", "ky", self.repo((KY, "KyDrive"), (KROTRI, "Krotri Drive")))
 
-    def test_the_other_apps_window_inside(self):
-        self.refused("kydrive-desktop is not", "ky", self.repo((KY, "KyDrive"), window="krotri"))
-        self.refused("krotri-drive is not", "krotri", self.repo((KROTRI, "Krotri Drive"), window="ky"))
+    def test_what_does_not_belong_inside(self):
+        """Each is refused, and for its own reason: a refusal for another one proves nothing."""
+        for brand, other in (("ky", "krotri"), ("krotri", "ky")):
+            a, b, theirs = APPS[brand], APPS[other], tree(other)
+            window, core, entry = f"files/bin/{a['app']}", f"files/bin/{a['core']}", f"export/share/applications/{a['id']}.desktop"
 
-    def test_the_other_apps_core_inside(self):
-        self.refused("kydrive-sync is not", "ky", self.repo((KY, "KyDrive"), core="krotri"))
-        self.refused("krotri-drive-sync is not", "krotri", self.repo((KROTRI, "Krotri Drive"), core="ky"))
+            def put(p, data):
+                return lambda held: held.__setitem__(p, data)
+
+            def edit(p, old, new):
+                def change(held):
+                    self.assertIn(old.encode(), held[p])
+                    held[p] = held[p].replace(old.encode(), new.encode())
+                return change
+
+            for what, change, why in [
+                ("the other window", put(window, theirs[f"files/bin/{b['app']}"]), f"{a['app']} uses its own ID"),
+                ("the other core", put(core, theirs[f"files/bin/{b['core']}"]), "the core is"),
+                ("a core for plain http", edit(core, "httpsonly", ""), "the core was built with"),
+                ("a core that does not say", edit(core, "build\t-tags=", "x"), "the core was built with"),
+                ("another program", put("files/bin/helper", b""), "its programs"),
+                ("a library with the other ID", put("files/lib/libx.so", b["id"].encode()), f"names {b['id']}"),
+                ("the same as Qt keeps it", put("files/lib/libx.so", b["id"].encode("utf-16-le")), f"names {b['id']}"),
+                ("the same, packed", put("files/share/x.xml.gz", gzip.compress(b["id"].encode())), f"names {b['id']}"),
+                ("a file named after it", put(f"files/share/{b['id']}/x", b""), f"names {b['id']}"),
+                ("an export of another app", put("export/share/applications/org.other.desktop", b""), "exported for another app"),
+                ("a launcher for something else", edit(entry, f"Exec={a['app']}", "Exec=sh"), "its desktop entry"),
+                ("a second launcher section", edit(entry, "Icon=", "[Desktop Entry]\nIcon="), "cannot be read"),
+                ("another command", edit("metadata", f"command={a['app']}", "command=sh"), "[Application] command"),
+                ("another runtime", edit("metadata", "Platform/x86_64/6.11", "Platform/x86_64/6.9"), "[Application] runtime"),
+                ("all files", edit("metadata", "filesystems=", "filesystems=host;"), "[Context] filesystems"),
+                ("the other folder", edit("metadata", f"~/{a['folder']}:create", f"~/{b['folder']}:create"), "[Context] filesystems"),
+                ("all devices", edit("metadata", "devices=dri;", "devices=all;"), "[Context] devices"),
+                ("a feature", edit("metadata", "devices=dri;", "devices=dri;\nfeatures=devel;"), "[Context] features"),
+                ("another bus name", edit("metadata", "org.freedesktop.secrets=talk", "org.freedesktop.secrets=talk\norg.freedesktop.Flatpak=talk"),
+                 "[Session Bus Policy] org.freedesktop.Flatpak"),
+                ("the system bus", edit("metadata", "[Build]", "[System Bus Policy]\norg.x=talk\n[Build]"), "[System Bus Policy] org.x"),
+                ("no keyring", edit("metadata", "org.freedesktop.secrets=talk\n", ""), "[Session Bus Policy] org.freedesktop.secrets"),
+                ("an environment", edit("metadata", "[Build]", "[Environment]\nLD_PRELOAD=/x\n[Build]"), "[Environment] LD_PRELOAD"),
+                ("debug files elsewhere", edit("metadata", "directory=lib/debug", "directory=bin"), "Debug] directory"),
+                ("a section twice", edit("metadata", "[Build]", "[Context]\nfilesystems=host;\n[Build]"), "metadata cannot be read"),
+                ("no metadata", put("metadata", b""), "[Application] name"),
+            ]:
+                with self.subTest(brand=brand, what=what):
+                    self.refused(why, brand, self.repo((a["id"], NAMES[brand]), change=change))
+
+    def test_the_finished_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp, "x.flatpak")
+            for change, code in ((None, 0), (lambda held: held.__setitem__("files/x", KROTRI.encode()), 1)):
+                subprocess.run(["flatpak", "build-bundle", self.repo((KY, "KyDrive"), change=change), bundle, KY], check=True)
+                got, out = self.check("ky", bundle)
+                self.assertEqual(got, code, out)
 
     def test_nothing_to_publish(self):
         self.refused("no app", "ky", self.repo())

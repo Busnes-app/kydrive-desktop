@@ -227,9 +227,11 @@ jobs:
           appstreamcli validate --no-net build-flatpak/app/files/share/metainfo/*.metainfo.xml
           desktop-file-validate build-flatpak/app/files/share/applications/*.desktop
       # An update replaces the app people have, so nothing but KyDrive may go into its bundle.
-      - name: The bundle to publish is KyDrive
-        if: matrix.brand == 'ky'
-        run: scripts/check-channel.py ky build-flatpak/repo
+      - name: The bundle is the right app, and nothing else is in it
+        env:
+          KY_BRAND: ${{ matrix.brand }}
+          FILE: ${{ matrix.file }}
+        run: scripts/check-channel.py "$KY_BRAND" build-flatpak/repo "$FILE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}

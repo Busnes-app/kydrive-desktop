@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **Linux: this app is KyDrive again**, with the KyDrive name and icon and the Busnes theme. Version 0.7.3 showed it as Krotri Drive. It is the same installation: application ID, `~/KyDrive`, link, saved credentials and Start at login stay, and nothing needs to be done. Krotri Drive for Linux becomes a separate app with its own ID (`com.krotri.drive`), folders (`~/Krotri Drive`) and keyring entries. It is not released yet; the entries below marked "Krotri Drive for Linux" are about it.
-- Krotri Drive for Linux: new icon and the Krotri Heather theme. Heather replaces Busnes as the default, Keystone replaces Ocean and Damson replaces Ky. If you used Busnes, your light or dark choice is kept; Ocean and Ky become Heather, following the system.
+- Linux: in the themes, Keystone replaces Ocean and Damson replaces Ky. If you had chosen Ocean or Ky, KyDrive goes back to Busnes and follows the system's light or dark. Any other choice stays. Krotri Drive for Linux has its own new icon and Heather in the place of Busnes.
 - Linux: a second app that a link leads to the same sync folder does not start, so two apps never sync one folder. The lock is a small hidden file, `.kydrive-lock`, in `~/KyDrive` and `~/KyDrive Accounts`. If the file system refuses the lock, nothing is synced: the app shows that its sync core is not running, and the reason is in the core's log. Leave the file there; deleting it does no harm.
 - Krotri Drive for Linux: its programs are `krotri-drive` and `krotri-drive-sync`. KyDrive keeps `kydrive-desktop` and `kydrive-sync`.
 - Building on Linux: `KY_BRAND` in CMake and `scripts/flatpak.sh` now defaults to `ky`, and `go build` without a tag builds KyDrive's core. Use `KY_BRAND=krotri` and `-tags krotri` for Krotri Drive.

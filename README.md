@@ -64,7 +64,7 @@ attestation names the tagged commit, and how to rebuild the core and compare has
 
 ### First-run verification
 
-1. Start the native app and link it to your own HTTPS drive origin (on Linux: **Use a self-hosted server**).
+1. Start the native app and link it to your own HTTPS drive origin.
 2. Complete sign-in in the browser and approve the computer. Choose workspaces to sync.
 3. Create a disposable file locally and confirm it appears on the server; edit it on the server and confirm the local update. Test offline/reconnect and a deliberate conflict before relying on synchronization.
 4. Review conflicts and `~/KyDrive/Unsynced/`. It preserves pending uploads in the handled revocation/access-loss paths, but it is not an independent backup or protection from disk loss.
