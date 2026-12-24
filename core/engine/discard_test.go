@@ -43,6 +43,9 @@ func TestMovedAsideMoveFailureKeepsRecord(t *testing.T) {
 			if got := contents(t, blocked); len(v.asides()) != 0 || len(got) != 1 || !strings.HasSuffix(got[0], "=edited") {
 				t.Fatalf("recorded %v, kept %v", v.asides(), got)
 			}
+			if gone := how == "unchoose" || how == "lost access"; v.exists("top.txt") == gone || gone && !missing(v.path("")) {
+				t.Fatalf("on disk %v", contents(t, v.root))
+			}
 		})
 	}
 }

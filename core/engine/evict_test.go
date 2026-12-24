@@ -80,7 +80,7 @@ func TestEvictWaitsForTheSyncFolder(t *testing.T) {
 				}
 				for range 2 {
 					err := end(t, v)
-					if how != "unchoose" && !errors.Is(err, errNoRoot) || how == "unchoose" && err != nil {
+					if how != "unchoose" && !errors.Is(err, errNotThere) || how == "unchoose" && err != nil {
 						t.Fatal(err)
 					}
 					if all, _ := v.e.DB.Bindings(); len(all) != 1 || missing(v.root) == again {
@@ -89,7 +89,7 @@ func TestEvictWaitsForTheSyncFolder(t *testing.T) {
 					reopen(t, v)
 				}
 				if how == "unchoose" {
-					if err := v.e.Sync(context.Background()); !errors.Is(err, errNoRoot) {
+					if err := v.e.Sync(context.Background()); !errors.Is(err, errNotThere) {
 						t.Fatalf("a pass without the sync folder: %v", err)
 					}
 				}
@@ -117,15 +117,6 @@ func TestEvictWaitsForTheSyncFolder(t *testing.T) {
 }
 
 func idAt(p string) string { id, _ := IDAt(p); return id }
-
-// refill has a pass put the server's files into the sync folder made anew, the question about the missing
-// ones refused.
-func refill(v *env) error {
-	if err := v.e.Sync(context.Background()); err != nil {
-		return err
-	}
-	return errors.Join(v.answer(false), v.e.Sync(context.Background()), v.e.Sync(context.Background()))
-}
 
 // away takes the disk of the sync folder away, mounted at the sync folder or at the folder it is in,
 // and leaves the empty mount point; back connects it again.
@@ -166,7 +157,7 @@ func TestEvictWaitsBehindAnEmptyMountPoint(t *testing.T) {
 				v.write("a/2.txt", "edited")
 				back := pull(t, v)
 				for range 2 {
-					if err := end(t, v); how != "unchoose" && !errors.Is(err, errNoRoot) || how == "unchoose" && err != nil {
+					if err := end(t, v); how != "unchoose" && !errors.Is(err, errNotThere) || how == "unchoose" && err != nil {
 						t.Fatal(err)
 					}
 					if all, _ := v.e.DB.Bindings(); len(all) != 1 || missing(v.root) == (at == "the sync folder") || !missing(v.path("")) {
@@ -192,29 +183,227 @@ func TestEvictWaitsBehindAnEmptyMountPoint(t *testing.T) {
 	}
 }
 
-// Whoever deleted the workspace folder, or the sync folder and had a pass fill a new one, is rid of the
-// workspace at once: nothing is left to wait for.
-func TestEvictOfADeletedFolderDoesNotWait(t *testing.T) {
+// folderAway takes the folder at rel, "" being the workspace folder, away, as when it was moved or
+// renamed, or a disk mounted there was disconnected; back puts it back.
+var folderAway = map[string]func(t *testing.T, v *env, rel string) (back func()){
+	"moved": func(t *testing.T, v *env, rel string) func() {
+		rename(t, v.path(rel), v.root+"-elsewhere")
+		return func() { rename(t, v.root+"-elsewhere", v.path(rel)) }
+	},
+	"an empty mount point": func(t *testing.T, v *env, rel string) func() {
+		synced := v.swapped(rel, nil)
+		v.write(filepath.Join(rel, ".DS_Store"), "")
+		return func() {
+			if err := os.RemoveAll(v.path(rel)); err != nil {
+				t.Fatal(err)
+			}
+			rename(t, synced, v.path(rel))
+		}
+	},
+}
+
+// waitsFor fails unless the workspace stays on record when it ends, however often, with how to end that.
+func (v *env) waitsFor(t *testing.T, how string) {
+	t.Helper()
+	for range 2 {
+		err := ending[how](t, v)
+		if how == "unchoose" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = v.e.Sync(context.Background()) // it is marked leaving
+		}
+		if err == nil || !strings.Contains(err.Error(), rootGone) {
+			t.Fatal(err)
+		}
+		if all, _ := v.e.DB.Bindings(); len(all) != 1 {
+			t.Fatalf("bindings %+v", all)
+		}
+		reopen(t, v)
+	}
+}
+
+// ends has the workspace end now.
+func (v *env) ends(t *testing.T, how string) {
+	t.Helper()
+	err := error(nil)
+	if how == "unchoose" {
+		err = v.e.Sync(context.Background())
+	} else {
+		err = ending[how](t, v)
+	}
+	if all, _ := v.e.DB.Bindings(); err != nil || len(all) != 0 {
+		t.Fatalf("%v, bindings %+v", err, all)
+	}
+}
+
+// The sync folder is there, only the workspace folder or one in it is not: its copies can be elsewhere,
+// so the workspace stays on record, and goes once the folder is back.
+func TestEvictWaitsForAFolder(t *testing.T) {
+	for how := range ending {
+		for what, move := range folderAway {
+			for _, rel := range []string{"", "a", "a/deep"} {
+				t.Run(how+", "+what+", "+rel, func(t *testing.T) {
+					v := setup(t, with(fewFiles, "a/deep/4.txt", "4"))
+					v.write("a/deep/4.txt", "edited") // not uploaded yet
+					back := move(t, v, rel)
+					v.waitsFor(t, how)
+					back()
+					v.ends(t, how)
+					if got := tree(t, v.root); !slices.Equal(got, []string{"Unsynced/Docs/a/deep/4.txt"}) || !missing(v.path("")) {
+						t.Fatalf("on disk: %v", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The same with an edit left under a hidden name in it, or in a folder in it that is moved away: its
+// record is all that leads to it.
+func TestEvictWaitsForTheFolderOfAnAside(t *testing.T) {
+	for how := range ending {
+		for _, rel := range []string{"", "a"} {
+			t.Run(how+", "+rel, func(t *testing.T) {
+				v := setup(t, map[string]string{"a/b.txt": "server"})
+				v.write("a/b.txt", "edited")
+				v.crashAside("a/b.txt")
+				if err := v.e.DB.DropTree(v.ws, "a/b.txt"); err != nil { // so only the aside is waited for
+					t.Fatal(err)
+				}
+				rename(t, v.path(rel), v.root+"-elsewhere")
+				v.waitsFor(t, how)
+				if len(v.asides()) != 1 {
+					t.Fatalf("recorded %v", v.asides())
+				}
+				rename(t, v.root+"-elsewhere", v.path(rel))
+				v.ends(t, how)
+				if got := contents(t, v.root); !slices.Equal(got, []string{"Unsynced/Docs/a/b.txt=edited"}) {
+					t.Fatalf("on disk: %v", got)
+				}
+			})
+		}
+	}
+}
+
+// The workspace folder goes while the removal is at work, before it is gone through.
+func TestEvictWaitsForAWorkspaceFolderThatGoesMeanwhile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps an open folder in its place")
+	}
+	defer func() { testBeforeRecover = nil }()
+	for how := range ending {
+		t.Run(how, func(t *testing.T) {
+			v := setup(t, map[string]string{"a/b.txt": "server", "c.txt": "c"})
+			v.crashAside("a/b.txt")
+			testBeforeRecover = func() { testBeforeRecover = nil; rename(t, v.path(""), v.root+"-elsewhere") }
+			ending[how](t, v)
+			if all, _ := v.e.DB.Bindings(); len(all) != 1 {
+				t.Fatalf("bindings %+v", all)
+			}
+			rename(t, v.root+"-elsewhere", v.path(""))
+			v.ends(t, how)
+			if got := tree(t, v.root); len(got) != 0 {
+				t.Fatalf("on disk: %v", got)
+			}
+		})
+	}
+}
+
+// A person says that the workspace folder is not coming back, or that they deleted it: every workspace
+// that waits goes, and what was said counts for no later one.
+func TestEvictOfAFolderThatIsGone(t *testing.T) {
+	for how := range ending {
+		for what, move := range folderAway {
+			for _, rel := range []string{"", "a"} {
+				t.Run(how+", "+what+", "+rel, func(t *testing.T) {
+					v := setup(t, fewFiles)
+					second := Workspace{ID: "second", Name: "Second", Dir: "Second"}
+					err := errors.Join(v.e.DB.PutWorkspace(second), v.e.DB.SetLeaving("second", causeUnchoose),
+						v.e.DB.PutItem(Item{ID: "d", Workspace: "second", Path: "d", Kind: "folder", State: "synced"}),
+						v.e.DB.PutItem(Item{ID: "f", Workspace: "second", Path: "d/f.txt", Kind: "file", State: "synced"}))
+					if rel != "" { // there too only a folder in it is away
+						err = errors.Join(err, os.Mkdir(filepath.Join(v.root, "Second"), 0o755))
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					move(t, v, rel)
+					gone := filepath.Join(v.root, rootGone)
+					mkdir(t, gone)
+					if err := ending[how](t, v); err != nil {
+						t.Fatal(err)
+					}
+					if all, _ := v.e.DB.Bindings(); len(all) != 1 || missing(gone) {
+						t.Fatalf("bindings %+v, what was said is gone %v", all, missing(gone))
+					}
+					if err := v.e.Sync(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					if all, _ := v.e.DB.Bindings(); len(all) != 0 || !missing(gone) {
+						t.Fatalf("bindings %+v, %s stayed %v", all, rootGone, !missing(gone))
+					}
+				})
+			}
+		}
+	}
+	t.Run("said for nothing", func(t *testing.T) {
+		v := setup(t, fewFiles)
+		mkdir(t, filepath.Join(v.root, rootGone))
+		v.sync()
+		if !missing(filepath.Join(v.root, rootGone)) {
+			t.Fatal("it would count for a folder that goes later")
+		}
+	})
+}
+
+// Where no synced copy is recorded, or the folder is the synced one and only its files are gone,
+// nothing is left to wait for.
+func TestEvictWithNothingLeftDoesNotWait(t *testing.T) {
 	for how, end := range ending {
-		for what, del := range map[string]func(v *env) error{
-			"the workspace folder": func(v *env) error { return os.RemoveAll(v.path("")) },
-			"the sync folder, filled again": func(v *env) error {
-				if err := errors.Join(os.RemoveAll(v.root), refill(v)); err != nil {
-					return err
+		for what, change := range map[string]func(v *env) error{
+			"no copy recorded": func(v *env) error {
+				_, err := v.e.DB.db.Exec(`DELETE FROM items`)
+				return errors.Join(err, os.RemoveAll(v.path("")))
+			},
+			"its files deleted": func(v *env) error {
+				var err error
+				for p := range fewFiles {
+					err = errors.Join(err, os.Remove(v.path(p)))
 				}
-				if v.e.DB.Get(rootKey(v.ws)) != idAt(v.root) {
-					return errors.New("the new one is not recorded")
-				}
-				return os.RemoveAll(v.path(""))
+				return err
 			},
 		} {
 			t.Run(how+", "+what, func(t *testing.T) {
 				v := setup(t, fewFiles)
-				if err := errors.Join(del(v), end(t, v)); err != nil {
+				if err := errors.Join(change(v), end(t, v)); err != nil {
 					t.Fatal(err)
 				}
-				if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.e.DB.Get(rootKey(v.ws)) != "" {
-					t.Fatalf("still bound: %+v, recorded in %q", all, v.e.DB.Get(rootKey(v.ws)))
+				if all, _ := v.e.DB.Bindings(); len(all) != 0 || !missing(v.path("")) {
+					t.Fatalf("still bound: %+v, folder there %v", all, !missing(v.path("")))
+				}
+			})
+		}
+	}
+}
+
+// The same for a folder in the workspace: with no copies recorded in it, nothing is waited for.
+func TestEvictDoesNotWaitForAFolderWithNothingInIt(t *testing.T) {
+	for how, end := range ending {
+		for what, move := range folderAway {
+			t.Run(how+", "+what, func(t *testing.T) {
+				v := setup(t, fewFiles)
+				for _, p := range []string{"a/1.txt", "a/2.txt"} {
+					if err := errors.Join(os.Remove(v.path(p)), v.e.DB.DropTree(v.ws, p)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				move(t, v, "a")
+				if err := end(t, v); err != nil {
+					t.Fatal(err)
+				}
+				if all, _ := v.e.DB.Bindings(); len(all) != 0 {
+					t.Fatalf("still bound: %+v", all)
 				}
 			})
 		}
@@ -229,12 +418,12 @@ func TestEvictFromADiskThatIsGone(t *testing.T) {
 			t.Run(how+", "+at, func(t *testing.T) {
 				v := inMount(t, fewFiles)
 				second := Workspace{ID: "second", Name: "Second", Dir: "Second"}
-				if err := errors.Join(v.e.DB.PutWorkspace(second), v.e.DB.Set(rootKey("second"), v.e.DB.Get(rootKey(v.ws))),
+				if err := errors.Join(v.e.DB.PutWorkspace(second),
 					v.e.DB.PutItem(Item{ID: "f", Workspace: "second", Path: "f.txt", Kind: "file", State: "synced"})); err != nil {
 					t.Fatal(err)
 				}
 				pull(t, v)
-				if err := v.e.leave(second, causeUnchoose); !errors.Is(err, errNoRoot) || !strings.Contains(err.Error(), rootGone) {
+				if err := v.e.leave(second, causeUnchoose); !errors.Is(err, errNotThere) || !strings.Contains(err.Error(), rootGone) {
 					t.Fatal(err)
 				}
 				gone := filepath.Join(v.root, rootGone)
@@ -263,9 +452,9 @@ func TestEvictFromADiskThatIsGone(t *testing.T) {
 	}
 }
 
-// Where the sync folder cannot be told from another, or none is recorded, as right after an update,
-// the workspace waits too; the next pass records it.
-func TestEvictWaitsWhereTheSyncFolderIsNotKnown(t *testing.T) {
+// An empty folder in the place of the workspace folder that cannot be told from it, on a disk that does
+// not say when a folder was made or right after an update, may be a mount point: the workspace waits too.
+func TestEvictWaitsBehindAFolderItCannotTell(t *testing.T) {
 	real := folderID
 	defer func() { folderID = real }()
 	for how, end := range ending {
@@ -274,28 +463,18 @@ func TestEvictWaitsWhereTheSyncFolderIsNotKnown(t *testing.T) {
 				folderID = func(id uint64, _ int64) string { return real(id, 0) }
 				v.sync()
 			},
-			"no record": func(v *env) { v.e.DB.Set(rootKey(v.ws), "") },
+			"no record": func(v *env) { v.e.DB.Set(folderKey(v.ws), "") },
 		} {
 			t.Run(how+", "+name, func(t *testing.T) {
 				folderID = real
 				v := setup(t, fewFiles)
 				change(v)
-				synced := v.path("") + "-synced"
-				rename(t, v.path(""), synced)
-				if err := end(t, v); how != "unchoose" && !errors.Is(err, errNoRoot) || how == "unchoose" && err != nil {
+				v.swapped("", nil)
+				if err := end(t, v); how != "unchoose" && !errors.Is(err, errNotThere) || how == "unchoose" && err != nil {
 					t.Fatal(err)
 				}
 				if all, _ := v.e.DB.Bindings(); len(all) != 1 {
 					t.Fatalf("bindings %+v", all)
-				}
-				rename(t, synced, v.path(""))
-				if how == "unchoose" {
-					return
-				}
-				folderID = real
-				v.sync()
-				if want := idAt(v.root); v.e.DB.Get(rootKey(v.ws)) != want {
-					t.Fatalf("recorded %q, want %q", v.e.DB.Get(rootKey(v.ws)), want)
 				}
 			})
 		}
@@ -305,11 +484,10 @@ func TestEvictWaitsWhereTheSyncFolderIsNotKnown(t *testing.T) {
 // A sync folder that is made in an empty mount point is not taken for the one on the disk.
 func TestEvictWaitsWithASyncFolderMadeInTheMountPoint(t *testing.T) {
 	v := inMount(t, fewFiles)
-	was := v.e.DB.Get(rootKey(v.ws))
 	away["the folder it is in"](t, v)
 	mkdir(t, v.root)
-	if err := ending["lost access"](t, v); !errors.Is(err, errNoRoot) || v.e.DB.Get(rootKey(v.ws)) != was {
-		t.Fatalf("%v, recorded %q, was %q", err, v.e.DB.Get(rootKey(v.ws)), was)
+	if err := ending["lost access"](t, v); !errors.Is(err, errNotThere) {
+		t.Fatal(err)
 	}
 }
 

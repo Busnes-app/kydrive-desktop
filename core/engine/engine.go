@@ -450,6 +450,7 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			}
 		}
 	}
+	e.settled()
 	return failed
 }
 
@@ -1084,6 +1085,14 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	open := e.openFolder
 	if rel == "" {
 		open = e.openLeaving
+		// An aside that moved with its folder is not waited for. What cannot be read is left to forget.
+		if moved, err := e.asidesAway(w); err != nil {
+			return err
+		} else if len(moved) > 0 {
+			if err := e.keepLeftovers(w, e.found(w, moved)); err != nil && !errors.Is(err, errUnread) {
+				return err
+			}
+		}
 	}
 	root, dir, err := open(w)
 	defer func() { closeAll(root, dir) }()
@@ -1103,6 +1112,13 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		return err
 	}
 	if rel == "" {
+		if !isGone(root) {
+			items, err := e.DB.Items(w.ID)
+			if err != nil {
+				return err
+			}
+			r.folders = recorded(items)
+		}
 		// Until it ends, a fresh snapshot restores what this evict removed, even after a crash.
 		w.Cursor = -1
 		if err := e.DB.PutWorkspace(w); err != nil {
@@ -1131,6 +1147,14 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	}
 	if in != nil && (rel == "" || dir != nil) {
 		if err := r.entry(in, name, rel); err != nil {
+			return err
+		}
+		if r.whole && dir != nil && len(r.been) == 0 {
+			if _, err := in.Lstat(name); err != nil {
+				return went(e.dir(w), err) // it was there just now
+			}
+		}
+		if err := r.away(); err != nil {
 			return err
 		}
 	}
@@ -1270,13 +1294,21 @@ func sniffExt(dir *os.Root, name string) string {
 // for good, and the error says what the person can do, including giving the copy up.
 func (e *Engine) forget(w Workspace) error {
 	// First what has no record at its place: one moved with its folder still has it at the old one.
-	if err := e.keepLeftovers(w, nil); err != nil {
+	moved, err := e.asidesAway(w)
+	if err != nil {
+		return err
+	}
+	if err := e.keepLeftovers(w, e.found(w, moved)); err != nil {
 		return err
 	}
 	if err := e.recoverAsides(w, true); err != nil {
 		return err
 	}
-	return e.unbind(w)
+	if err := e.unbind(w); err != nil {
+		return err
+	}
+	e.settled()
+	return nil
 }
 
 // testBeforeLeftovers, set only by tests, runs once the workspace folder is open (another takes its
@@ -1412,7 +1444,7 @@ func (e *Engine) unbind(w Workspace) error {
 			return fmt.Errorf("%s is %s", file, held[waiting[ar]])
 		}
 		if _, err := e.asidePath(w, ar); err != nil {
-			return fmt.Errorf("%s was interrupted while being removed, and a link or file now stands in place of a folder above it: put the folder back there, or delete that link or file if the folder is not coming back", file)
+			return fmt.Errorf("%s was interrupted while being removed, and a link or file now stands in place of a folder above it: put the folder back there. If it is not coming back, delete that link or file and create a folder named %s in %s", file, rootGone, e.Root)
 		}
 		return fmt.Errorf("%s was interrupted while being removed, and something else now has the name %s: move that away, or delete it", file, aside)
 	}
@@ -1421,7 +1453,7 @@ func (e *Engine) unbind(w Workspace) error {
 
 // leave evicts a workspace that is going because of cause, and forgets it. What an unchoose
 // could not remove stays on disk, no longer synced, rather than everything already removed
-// coming back with a snapshot; but while the sync folder is away (openLeaving), something was saved
+// coming back with a snapshot; but while its folder or one in it is away (errNotThere), something was saved
 // meanwhile (errLate), its folder went away meanwhile (errWent) or an aside is unrecovered the binding stays, marked
 // leaving with its cause, and each pass tries again. Such a retry has no facts but the cause,
 // so after lost access it deletes no synced copy: what is left goes to Unsynced/.
@@ -1435,10 +1467,10 @@ func (e *Engine) leave(w Workspace, cause deleteCause) error {
 	}
 	if err != nil { // its disk may have gone meanwhile too
 		root, dir, away := e.openLeaving(w)
-		if closeAll(root, dir); !errors.Is(away, errNoRoot) {
+		if closeAll(root, dir); !errors.Is(away, errNotThere) {
 			away = nil
 		}
-		if away == nil && (errors.Is(err, errLate) || errors.Is(err, errWent)) {
+		if away == nil && (errors.Is(err, errLate) || errors.Is(err, errWent) || errors.Is(err, errNotThere)) {
 			away = err
 		}
 		if away != nil {

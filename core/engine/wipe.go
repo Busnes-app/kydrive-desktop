@@ -6,7 +6,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -96,7 +95,7 @@ func enterSynced(dir *os.Root, name string, it *Item, waits *WipeWaits) (sub *os
 }
 
 // absent reports whether the synced folder in it is not at name in the open folder dir, with files
-// recorded in it, or after a wipe went into it and did not remove it (leftKey); waits names it then.
+// recorded in it, or after a wipe went into it and did not remove it (leftKey); waits, if not nil, names it then.
 // Whether its disk is away or it was deleted here since cannot be told. Any other is not waited for.
 func (e *Engine) absent(dir *os.Root, name string, it *Item, waits *WipeWaits) (bool, error) {
 	if !syncedFolder(it) {
@@ -106,7 +105,7 @@ func (e *Engine) absent(dir *os.Root, name string, it *Item, waits *WipeWaits) (
 		return false, err
 	}
 	has, err := e.DB.HasFiles(it.Workspace, it.Path)
-	if has = has || e.DB.Get(leftKey(it.Workspace, it.Path)) != ""; has {
+	if has = has || e.DB.Get(leftKey(it.Workspace, it.Path)) != ""; has && waits != nil {
 		waits.Folders = append(waits.Folders, filepath.Join(dir.Name(), filepath.FromSlash(name)))
 	}
 	return has, err
@@ -202,16 +201,7 @@ func (e *Engine) wipeOnce(w Workspace) (*WipeWaits, error) {
 	if err != nil {
 		return waits, err
 	}
-	r.folders = map[string][]Item{}
-	for _, it := range items {
-		if syncedFolder(&it) {
-			in := path.Dir(it.Path)
-			if in == "." {
-				in = ""
-			}
-			r.folders[in] = append(r.folders[in], it)
-		}
-	}
+	r.folders = recorded(items)
 	err = r.folder(dir, "")
 	if c := e.canceled(); c != nil {
 		return waits, c

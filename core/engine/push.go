@@ -90,15 +90,7 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 	if err != nil {
 		return out, err
 	}
-	// found forgets the asides that are the file at p now, moved there with their folder. A copy of
-	// one has another ID, and leaves the record to the original.
-	found := func(id string) error {
-		var err error
-		for _, ar := range moved[id] {
-			err = errors.Join(err, e.DB.DropAside(w.ID, ar))
-		}
-		return err
-	}
+	found := e.found(w, moved)
 	if leftovers {
 		// What could not be read here waits for a later pass, and at the latest for forget.
 		if err := e.keepLeftovers(w, found); err != nil && !errors.Is(err, errUnread) {
@@ -115,6 +107,18 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		}
 	}
 	return out, nil
+}
+
+// found forgets the asides among moved (asidesAway) that are the file with this ID now, moved there with
+// their folder. A copy of one has another ID, and leaves the record to the original.
+func (e *Engine) found(w Workspace, moved map[string][]string) func(id string) error {
+	return func(id string) error {
+		var err error
+		for _, ar := range moved[id] {
+			err = errors.Join(err, e.DB.DropAside(w.ID, ar))
+		}
+		return err
+	}
 }
 
 // asidesAway lists, by the ID of the file, the recorded asides of w that are not where they were.

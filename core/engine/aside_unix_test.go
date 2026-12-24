@@ -114,8 +114,8 @@ func TestAsideUnderALinkKeepsItsBinding(t *testing.T) {
 	}
 }
 
-// A folder that never comes back: deleting the link gives it up. The binding goes, and an
-// issue still says which file the aside in the moved folder is. A wipe waits until the person says so.
+// A folder that never comes back: the link is deleted, and the person says so. The binding goes, and an
+// issue still says which file the aside in the moved folder is.
 func TestAsideGivenUpByDeletingTheLink(t *testing.T) {
 	for _, end := range asideEnds {
 		t.Run(end.name, func(t *testing.T) {
@@ -123,12 +123,21 @@ func TestAsideGivenUpByDeletingTheLink(t *testing.T) {
 			if err := end.begin(v); err == nil {
 				t.Fatal("passed with the aside unrecovered")
 			}
-			if err := os.Remove(v.path("a")); err != nil {
+			gone := filepath.Join(v.root, rootGone)
+			mkdir(t, gone) // said before the link is deleted, it counts until then
+			if err := end.again(v); err == nil || v.unrecovered() != 1 || missing(gone) {
+				t.Fatalf("%v, %d records, still said %v", err, v.unrecovered(), !missing(gone))
+			}
+			if err := errors.Join(os.Remove(gone), os.Remove(v.path("a"))); err != nil {
 				t.Fatal(err)
 			}
+			if err := end.again(v); err == nil || v.unrecovered() != 1 {
+				t.Fatalf("%v, %d records", err, v.unrecovered())
+			}
+			mkdir(t, gone)
 			err := end.again(v)
-			if errors.As(err, new(*WipeWaits)) && end.name == "wipe" && v.unrecovered() == 1 {
-				err = v.e.KeepFiles() // nothing there says that the folder is not coming back; the person does
+			if errors.As(err, new(*WipeWaits)) && end.name == "wipe" {
+				err = v.e.KeepFiles()
 			}
 			if err != nil {
 				t.Fatal(err)

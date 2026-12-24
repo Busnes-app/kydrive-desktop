@@ -827,10 +827,10 @@ func TestAsideWhoseFolderIsAway(t *testing.T) {
 	}
 }
 
-// Its folder deleted for good, an aside is named once and holds up nothing: not the delete, not
-// the rest, and not the end of the binding.
+// Its folder deleted, an aside is named once and holds up neither the delete nor the rest. Only the
+// binding stays, as the folder may have been moved, until the person says that it is gone.
 func TestAsideWhoseFolderIsDeleted(t *testing.T) {
-	for how, end := range ending {
+	for how := range ending {
 		t.Run(how, func(t *testing.T) {
 			v := setup(t, map[string]string{"a/b.txt": "server", "top.txt": "top"})
 			ar := v.crashAside("a/b.txt")
@@ -844,10 +844,10 @@ func TestAsideWhoseFolderIsDeleted(t *testing.T) {
 			if v.remote("top.txt") != "edited" || slices.Contains(v.r.Paths(t, v.ws), "a/b.txt") {
 				t.Fatalf("on the server: %v", v.r.Paths(t, v.ws))
 			}
-			if err := end(t, v); err != nil {
-				t.Fatal(err)
-			}
-			if all, _ := v.e.DB.Bindings(); len(all) != 0 || len(v.asides()) != 0 || !missing(filepath.Join(v.root, rootMark)) {
+			v.waitsFor(t, how)
+			mkdir(t, filepath.Join(v.root, rootGone))
+			v.ends(t, how)
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 || len(v.asides()) != 0 || !missing(filepath.Join(v.root, rootMark)) || !missing(filepath.Join(v.root, rootGone)) {
 				t.Fatalf("bindings %+v, records %v", all, v.asides())
 			}
 			issues, _ := v.e.DB.Issues()

@@ -331,7 +331,7 @@ func (d *DB) DropWorkspace(id string) error {
 	}
 	// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
-	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?)`, folderKey(id), madeKey(id), rootKey(id))
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, folderKey(id), madeKey(id))
 	if err := errors.Join(err, d.DropLeft(id, ""), d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
@@ -345,9 +345,6 @@ func (d *DB) DropWorkspace(id string) error {
 // folderKey holds, in config, the ID (folderID) of the folder in which workspace's records
 // were last all found (sight).
 func folderKey(workspace string) string { return "folder:" + workspace }
-
-// rootKey holds, in config, which sync folder that folder is in (Engine.rootAt).
-func rootKey(workspace string) string { return "root:" + workspace }
 
 // madeKey holds, in config, the ID of the workspace folder a snapshot made where none was, until
 // it is taken for the synced one: the server's changes in it do not wait (Engine.unanswered).
