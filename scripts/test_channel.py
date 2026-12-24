@@ -194,6 +194,8 @@ class Channel(unittest.TestCase):
         self.refused(f"{extra} is not {KY}", "ky", repo)
 
     def test_nothing_to_publish(self):
+        self.refused("could not be read", "ky", "/nothing/there.flatpak")
+        self.refused("could not be read", "ky", ROOT / "LICENSE")
         self.refused("no app", "ky", self.repo())
 
     def test_the_ids_are_permanent(self):

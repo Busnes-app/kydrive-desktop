@@ -171,4 +171,7 @@ if __name__ == "__main__":
     if len(sys.argv) < 3 or sys.argv[1] not in ("ky", "krotri"):
         sys.exit(__doc__)
     for held in sys.argv[2:]:
-        main(sys.argv[1], held)
+        try:
+            main(sys.argv[1], held)
+        except (subprocess.CalledProcessError, OSError) as e:
+            sys.exit(f"{held}: could not be read, so nothing may be published: {e}")
