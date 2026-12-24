@@ -786,6 +786,22 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 			return err
 		}
 	}
+	if mine, err := e.ownMove(w, old, rel); err != nil {
+		return err
+	} else if mine {
+		it.LocalInode, it.LocalCtime = old.LocalInode, old.LocalCtime
+		return e.keep(it)
+	}
+	if old == nil {
+		r, err := e.ownFolder(w, rel)
+		if err != nil {
+			return err
+		}
+		if p, err := e.abs(w, rel); r != nil && err == nil && missing(p) {
+			it.LocalInode, it.LocalCtime = r.Inode, r.Ctime // moved or deleted here since
+			return e.keep(it)
+		}
+	}
 	if old != nil && old.State != "skipped" && old.Path != rel {
 		ok, err := e.relocate(w, old.Path, rel)
 		if err == nil && !ok {
@@ -884,6 +900,16 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		}
 		return err // announced once by retryLater
 	}
+	if mine, err := e.ownMove(w, old, rel); err != nil {
+		return err
+	} else if mine {
+		old.Path = rel
+		if p, err := e.abs(w, rel); err == nil && missing(p) && f.Digest == old.Digest {
+			it := fileItem(w, f, rel) // moved on, or deleted here: the push says so
+			it.LocalSize, it.LocalMtime, it.LocalInode, it.LocalCtime = old.LocalSize, old.LocalMtime, old.LocalInode, old.LocalCtime
+			return e.keep(it)
+		}
+	}
 	if old != nil && old.Path != rel {
 		ok, err := e.relocate(w, old.Path, rel)
 		if err == nil && !ok {
@@ -899,6 +925,15 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		return e.skip(w, fileItem(w, f, rel), err.Error())
 	}
 	fi, err := os.Lstat(p)
+	if err == nil && !fi.Mode().IsRegular() || err == nil && e.sameContent(p, f.Digest) {
+		if err := e.sendAnswered(w, f.ID, rel); err != nil { // nothing happened here since
+			return err
+		}
+	} else if err == nil || errors.Is(err, fs.ErrNotExist) {
+		if mine, err := e.ownSend(w, f, rel, old); mine || err != nil {
+			return err
+		}
+	}
 	if err == nil {
 		id, ct := inode(p, fi), ctime(p, fi)
 		replaced := deleteFacts{Cause: causeReplaced, HeadBack: old != nil && old.HeadBack}
@@ -1179,6 +1214,11 @@ var syncDir = func(dir string) {
 func (e *Engine) remove(w Workspace, it Item, cause deleteCause) error {
 	if it.State == "skipped" {
 		return e.DB.DropTree(w.ID, it.Path)
+	}
+	if cause == causeFeed || cause == causeSnapshot {
+		if mine, err := e.ownTrash(w, it); mine || err != nil {
+			return err
+		}
 	}
 	if err := e.evict(w, it.Path, deleteFacts{Cause: cause}); err != nil {
 		return err

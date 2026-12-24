@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -244,6 +245,14 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 	if err != nil {
 		return err
 	}
+	at, inodes := map[string]bool{}, map[uint64]bool{}
+	for _, n := range entries {
+		at[n.rel], inodes[n.inode] = n.dir(), true
+	}
+	open, byPath, err := e.openRequests(w, at)
+	if err != nil {
+		return err
+	}
 	for _, n := range entries {
 		if err := e.canceled(); err != nil {
 			return err
@@ -256,6 +265,8 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 		if m, ok := gone[n.inode]; it == nil && ok && n.dir() == (m.Kind == "folder") &&
 			(n.dir() && !otherFolder(m, n.inode, n.birth) || !n.dir() && n.fi.Size() == m.LocalSize && n.fi.ModTime().UnixNano() == m.LocalMtime) {
 			from = &m
+		} else if it == nil {
+			from = movedFrom(open, byPath, inodes, n)
 		}
 		if ws.holds(e, n, it, from) {
 			continue
@@ -286,17 +297,30 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 				}
 				continue
 			}
-			if api.Status(err) >= 500 {
-				// The server may have moved it. Sent again as new and deleted at its old place, the
-				// file would become a conflict copy of itself: the next pull tells instead.
+			if unclear(err) {
+				// The server may have moved it, or still do. Sent again as new and deleted at its old
+				// place, the file would become a second one: it stays the same item, and the next
+				// pull tells, or the next push asks for the move again.
 				ws.moved[from.ID] = true
+				ws.old[n.rel] = movedWhy
 				if n.dir() {
 					ws.dirs[n.rel] = true
+				}
+				if api.Status(err) == 409 {
+					if known, err := e.news(ctx, w, from.ID, "", ""); err != nil {
+						return err
+					} else if known {
+						e.Unsettled = true
+					}
+					continue
 				}
 				if err := e.itemErr(w, n.rel, err); err != nil {
 					return err
 				}
 				continue
+			}
+			if err := e.DB.answered(w.ID, from.ID, moveTo(n.rel)); err != nil {
+				return err
 			}
 			// Not movable: it becomes a create here and a delete below.
 			if err := e.itemErr(w, n.rel, err); err != nil {
@@ -321,9 +345,12 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 			// again, not uploaded again.
 			err = e.DB.PutItem(*it)
 		default:
-			err = e.upload(ctx, w, see, n, it)
+			err = e.upload(ctx, w, see, n, it, ws)
 			if err != nil && it != nil {
 				see.unsettle(n.rel) // an answer stays until it is sent
+			}
+			if err != nil && from != nil {
+				ws.moved[from.ID] = true // not deleted there before it is here
 			}
 		}
 		if err := e.itemErr(w, n.rel, err); err != nil {
@@ -437,11 +464,24 @@ func (e *Engine) addFolder(ctx context.Context, w Workspace, n entry) error {
 	if !ok || err != nil {
 		return err
 	}
+	before, err := e.DB.requests(w.ID, newOne(n.rel))
+	if err != nil {
+		return err
+	}
+	if err := e.DB.request(w.ID, newOne(n.rel), request{Do: doFolder, Inode: n.inode, Ctime: n.birth}); err != nil {
+		return err
+	}
 	f, err := e.plain[w.ID].AddFolder(ctx, pid, path.Base(n.rel))
 	if api.Status(err) == 409 {
+		if len(before) == 0 {
+			return e.DB.setRequests(w.ID, newOne(n.rel), nil) // somebody else's
+		}
 		return nil // the server has one; the next pull adopts this folder
 	}
 	if err != nil {
+		return err
+	}
+	if err := e.DB.setRequests(w.ID, newOne(n.rel), nil); err != nil {
 		return err
 	}
 	return e.DB.PutItem(Item{ID: f.ID, Workspace: w.ID, Kind: "folder", Parent: pid, Name: path.Base(n.rel), Path: n.rel, LocalInode: n.inode, LocalCtime: n.birth, State: "synced"})
@@ -463,7 +503,7 @@ func (e *Engine) unreported(w Workspace, rel string) (bool, error) {
 
 // upload sends a new file (it nil) or a new version of it, read from the folders the scan saw.
 // A refusal keeps both copies.
-func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, it *Item) error {
+func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, it *Item, ws *waits) error {
 	if ok, err := e.unreported(w, n.rel); !ok || err != nil {
 		return err
 	}
@@ -492,25 +532,55 @@ func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, i
 		return errSwapped // not what the user was asked about: the next pass compares it anew
 	}
 	u.Size, u.Mtime = fi.Size(), fi.ModTime()
-	sf, err := e.plain[w.ID].Upload(ctx, u, f)
+	r, key := newReading(f), cmp.Or(u.File, newOne(n.rel))
+	u.Sent = func() error {
+		digest, err := r.digest(u.Size)
+		if err != nil {
+			return err
+		}
+		return e.DB.request(w.ID, key, request{Do: doSend, Digest: digest, Size: fi.Size(), Mtime: fi.ModTime().UnixNano(), Inode: id})
+	}
+	sf, err := e.plain[w.ID].Upload(ctx, u, r)
 	f.Close()
 	if api.Status(err) == 409 {
-		if it != nil {
-			// The server moved on; the next pull downloads its version beside this one.
-			it.State = "stale"
-			if err := e.DB.PutItem(*it); err != nil {
-				return err
-			}
-		}
-		return e.conflict(w, n.rel)
+		return e.refused(ctx, w, u, n.rel, ws)
 	}
 	if err != nil {
+		return err
+	}
+	if err := e.sendAnswered(w, sf.ID, n.rel); err != nil {
 		return err
 	}
 	item := fileItem(w, sf, n.rel)
 	item.LocalSize, item.LocalMtime, item.LocalInode = fi.Size(), fi.ModTime().UnixNano(), id
 	item.LocalCtime = ct
 	return e.DB.PutItem(item)
+}
+
+// refused looks for the reason of a conflict that an upload met. What the server shows is the next
+// pull's to take in: the version or file this computer sent before, or somebody else's, which it
+// puts beside this one. A name that something not synced here has is not free: the file gets
+// another. Else the server is still busy, and the file waits.
+func (e *Engine) refused(ctx context.Context, w Workspace, u api.Upload, rel string, ws *waits) error {
+	shown, err := e.news(ctx, w, u.File, u.Parent, u.Name)
+	if err != nil {
+		return err
+	}
+	if shown {
+		e.Unsettled = true
+		return nil
+	}
+	if u.File == "" {
+		sib, err := e.DB.Siblings(w.ID, u.Parent)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(sib, func(s Item) bool { return strings.EqualFold(s.Name, u.Name) }) {
+			return e.conflict(w, rel)
+		}
+	}
+	ws.old[rel] = sentWhy
+	return nil
 }
 
 // gone maps the inode or file ID of each synced item whose path vanished to that item.
@@ -540,11 +610,18 @@ func (e *Engine) gone(w Workspace, entries []entry) (map[uint64]Item, error) {
 
 // move sends a local move or rename of m to n's path.
 func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
-	pid, ok, err := e.placeable(w, n.rel)
+	pid, ok := "", false
+	fresh, err := e.unreported(w, n.rel)
+	if fresh && err == nil {
+		pid, ok, err = e.placeable(w, n.rel)
+	}
 	if err != nil || !ok {
-		return cmpErr(err, errors.New("its folder is not synced yet"))
+		return cmpErr(err, errors.New("its folder is not synced yet, or its name is not accepted"))
 	}
 	name := path.Base(n.rel)
+	if err := e.DB.request(w.ID, m.ID, request{Do: doMove, Path: n.rel}); err != nil {
+		return err
+	}
 	if m.Kind == "folder" {
 		_, err = e.plain[w.ID].MoveFolder(ctx, m.ID, pid, name)
 	} else {
@@ -562,7 +639,7 @@ func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
 	if m.Kind == "file" {
 		e.sameCopy(&m, n) // the rename gave it a new change time; an edit is left for the next pass
 	}
-	return e.DB.PutItem(m)
+	return errors.Join(e.DB.PutItem(m), e.DB.answered(w.ID, m.ID, moveTo(n.rel)))
 }
 
 // deletes trashes synced items that vanished locally. A pass that would remove more than half
@@ -781,10 +858,18 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			e.Unsettled = true
 			return nil
 		}
+		if err := e.DB.request(w.ID, it.ID, request{Do: doTrash}); err != nil {
+			return err
+		}
 		if it.Kind == "folder" {
 			err = e.plain[w.ID].TrashFolder(ctx, it.ID, w.Cursor)
 		} else {
 			err = e.plain[w.ID].TrashFile(ctx, it.ID, it.Revision)
+		}
+		if !unclear(err) || api.Status(err) == 409 { // a 409 to a delete is about what changed there
+			if err := e.DB.answered(w.ID, it.ID, isDo(doTrash)); err != nil {
+				return err
+			}
 		}
 		switch s := api.Status(err); {
 		case errors.Is(err, api.ErrNoFolderCondition):

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,14 +52,26 @@ const scimToken = "e2e-scim-token-0123456789abcdef"
 
 func startServer(t *testing.T, bin string) *real { return startServerAt(t, bin, nil) }
 
+var ports atomic.Int32
+
+// freePort is below the ports the system gives out by itself: one of those could go to another
+// test between this look and the server's start, and that test's server would answer here.
+func freePort(t *testing.T) string {
+	t.Helper()
+	for range 200 {
+		port := fmt.Sprint(10000 + os.Getpid()%200*100 + int(ports.Add(1)%100))
+		if ln, err := net.Listen("tcp", "127.0.0.1:"+port); err == nil {
+			ln.Close()
+			return port
+		}
+	}
+	t.Fatal("no free port")
+	return ""
+}
+
 func startServerAt(t *testing.T, bin string, front *tlsFront) *real {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := fmt.Sprint(ln.Addr().(*net.TCPAddr).Port)
-	ln.Close()
+	port := freePort(t)
 	// Test-name directories can exceed the server's Unix setup-socket path limit.
 	// Keep an isolated short name under the caller's normal temporary directory.
 	dir, err := os.MkdirTemp("", "kyd-")

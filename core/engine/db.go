@@ -333,7 +333,7 @@ func (d *DB) DropWorkspace(id string) error {
 	// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
 	// the binding: a later choice starts afresh.
 	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?,?,?)`, folderKey(id), madeKey(id), readerKey(id), keptKey(id))
-	if err := errors.Join(err, d.DropLeft(id, ""), d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
+	if err := errors.Join(err, d.dropRequests(id), d.DropLeft(id, ""), d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
 		return err
 	}
 	if _, err := d.SetWaiting(id, nil); err != nil {

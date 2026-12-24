@@ -370,6 +370,7 @@ type Upload struct {
 	Revision           int64
 	Size               int64
 	Mtime              time.Time
+	Sent               func() error // if not nil, runs once everything is sent, before the server is asked to save it
 }
 
 // chunkSize stays under the server's 64 MiB chunk limit.
@@ -417,6 +418,11 @@ func (p *Plain) Upload(ctx context.Context, u Upload, r io.ReaderAt) (File, erro
 				return File{}, fmt.Errorf("the server answered an impossible upload offset")
 			}
 			off = s.Received
+		}
+		if u.Sent != nil {
+			if err := u.Sent(); err != nil {
+				return File{}, err
+			}
 		}
 		return p.complete(ctx, path)
 	}()
