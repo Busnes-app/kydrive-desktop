@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QList>
 #include <QObject>
+#include <QPalette>
 #include <QSettings>
 #include <QVariantMap>
 
@@ -67,6 +68,7 @@ public:
     void setPair(const QString& pair);
     void setMode(const QString& mode);
     bool dark() const;
+    static bool dark(Qt::ColorScheme desktop, const QPalette& palette); // what the desktop asks for
     const ThemeHalf& half() const;
     QVariantMap colors() const;
     QVariantList pairs() const;

@@ -193,18 +193,11 @@ private slots:
     // A desktop that reports no preference (GNOME's and Phosh's light style) follows its window colour.
     void noPreferenceFollowsThePalette()
     {
-        if (QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Unknown)
-            QSKIP("this platform reports a colour scheme");
-        QTemporaryDir dir;
-        QSettings s(dir.filePath(QStringLiteral("a.ini")), QSettings::IniFormat);
-        Appearance a(&s);
-        const QPalette before = QGuiApplication::palette();
-        QGuiApplication::setPalette(QPalette(Qt::white));
-        const bool light = !a.dark();
-        QGuiApplication::setPalette(QPalette(Qt::black));
-        const bool dark = a.dark();
-        QGuiApplication::setPalette(before);
-        QVERIFY(light && dark);
+        const QPalette white(Qt::white), black(Qt::black);
+        QVERIFY(!Appearance::dark(Qt::ColorScheme::Unknown, white));
+        QVERIFY(Appearance::dark(Qt::ColorScheme::Unknown, black));
+        QVERIFY(!Appearance::dark(Qt::ColorScheme::Light, black));
+        QVERIFY(Appearance::dark(Qt::ColorScheme::Dark, white));
     }
 
     // The status colour gate: every half, every check, as ky-ui's script.

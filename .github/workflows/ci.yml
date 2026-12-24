@@ -175,7 +175,20 @@ jobs:
             qml6-module-org-kde-kirigami dbus-daemon
       - run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKY_BRAND=${{ matrix.brand }}
       - run: cmake --build build
+      # A core as people have it: the window ends an older one after an update.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - name: Build the released core
+        run: |
+          git fetch --depth=1 origin tag v0.6.0
+          mkdir "$RUNNER_TEMP/old" && git -C .. archive v0.6.0 core | tar -x -C "$RUNNER_TEMP/old"
+          cd "$RUNNER_TEMP/old/core" && CGO_ENABLED=0 go build ./cmd/kydrive-sync # the window looks at its name
+          echo "KYDRIVE_OLD_SYNC_BIN=$PWD/kydrive-sync" >> "$GITHUB_ENV"
       - run: ctest --test-dir build --output-on-failure --parallel 4
+      - name: No test was skipped
+        run: tests/no-skips.sh build
 
   # Both brands build with scripts/flatpak.sh. Releases publish the Krotri bundle only; the Ky one
   # is an artifact under another file name, which the release job does not collect.
