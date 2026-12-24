@@ -59,7 +59,7 @@ func TestDiskWithoutASafeMove(t *testing.T) {
 	if v.read("Papers/a.txt") != "a" || v.told("move it yourself") != 1 {
 		t.Fatalf("told %d times; here %v", v.told("move it yourself"), tree(t, v.path("")))
 	}
-	if err := v.e.Move(v.ws, "Papers/new.txt", "Papers/other.txt"); !errors.Is(err, errNoSafeMove) || v.read("Papers/new.txt") != "new" {
+	if err := v.e.Move(v.ws, "Papers/new.txt", v.shown("Papers/new.txt"), "Papers/other.txt"); !errors.Is(err, errNoSafeMove) || v.read("Papers/new.txt") != "new" {
 		t.Fatalf("moved in the file browser: %v", err)
 	}
 	v.rename("Papers/a.txt", "Papers/b.txt")

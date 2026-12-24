@@ -677,8 +677,9 @@ func (c *Core) ConfirmDeletes(in struct {
 	return err
 }
 
-// FileArgs name an item of a chosen workspace by its path in it, slash-separated.
-type FileArgs struct{ Workspace, Path string }
+// FileArgs name an item of a chosen workspace by its path in it, slash-separated, and by the ID that
+// Files gave with it: another item can have the path by now. Files itself needs no Item.
+type FileArgs struct{ Workspace, Path, Item string }
 
 // Files lists a folder of a chosen workspace as it is on this device, with sync states.
 func (c *Core) Files(in FileArgs, out *engine.Listing) error {
@@ -690,18 +691,18 @@ func (c *Core) Files(in FileArgs, out *engine.Listing) error {
 // FilePath answers where a synced file is, for the shell to open or share, and whether another app
 // may be given it to edit.
 func (c *Core) FilePath(in FileArgs, out *engine.Local) error {
-	p, err := c.d.engine().File(in.Workspace, in.Path)
+	p, err := c.d.engine().File(in.Workspace, in.Path, in.Item)
 	*out = p
 	return err
 }
 
-type MoveArgs struct{ Workspace, Path, To string }
+type MoveArgs struct{ Workspace, Path, Item, To string }
 
 // MoveFile renames or moves a file or folder within its workspace.
 func (c *Core) MoveFile(in MoveArgs, _ *struct{}) error {
 	d := c.d
 	unlock := d.lockWork()
-	err := d.engine().Move(in.Workspace, in.Path, in.To)
+	err := d.engine().Move(in.Workspace, in.Path, in.Item, in.To)
 	unlock()
 	d.trigger(true)
 	return err
@@ -711,7 +712,7 @@ func (c *Core) MoveFile(in MoveArgs, _ *struct{}) error {
 func (c *Core) DeleteFile(in FileArgs, _ *struct{}) error {
 	d := c.d
 	unlock := d.lockWork()
-	err := d.engine().Delete(c.ctx, in.Workspace, in.Path)
+	err := d.engine().Delete(c.ctx, in.Workspace, in.Path, in.Item)
 	unlock()
 	d.trigger(true)
 	return err

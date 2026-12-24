@@ -5,6 +5,13 @@
 #include <QJsonArray>
 #include <QJsonObject>
 
+namespace {
+QVariantMap item(const QVariantMap& entry)
+{
+    return {{QStringLiteral("Path"), entry.value(QStringLiteral("Path"))}, {QStringLiteral("Item"), entry.value(QStringLiteral("ID"))}};
+}
+}
+
 FileBrowser::FileBrowser(CoreClient* core, Portal* portal, QObject* parent)
     : QObject(parent)
     , m_core(core)
@@ -93,16 +100,18 @@ void FileBrowser::change(const QString& method, const QVariantMap& params)
     });
 }
 
-void FileBrowser::move(const QString& path, const QString& to)
+void FileBrowser::move(const QVariantMap& entry, const QString& to)
 {
     setNotice({});
-    change(QStringLiteral("MoveFile"), {{QStringLiteral("Path"), path}, {QStringLiteral("To"), to}});
+    QVariantMap in = item(entry);
+    in.insert(QStringLiteral("To"), to);
+    change(QStringLiteral("MoveFile"), in);
 }
 
-void FileBrowser::remove(const QString& path)
+void FileBrowser::remove(const QVariantMap& entry)
 {
     setNotice({});
-    change(QStringLiteral("DeleteFile"), {{QStringLiteral("Path"), path}});
+    change(QStringLiteral("DeleteFile"), item(entry));
 }
 
 void FileBrowser::add()
@@ -117,10 +126,12 @@ void FileBrowser::add()
     });
 }
 
-void FileBrowser::show(const QString& path, bool ask)
+void FileBrowser::show(const QVariantMap& entry, bool ask)
 {
     setNotice({});
-    m_core->call(QStringLiteral("FilePath"), {{QStringLiteral("Workspace"), m_workspace}, {QStringLiteral("Path"), path}},
+    QVariantMap in = item(entry);
+    in.insert(QStringLiteral("Workspace"), m_workspace);
+    m_core->call(QStringLiteral("FilePath"), in,
                  [this, ask, folder = m_folder](const QJsonValue& result, const QString& error) {
                      if (folder != m_folder)
                          return;
