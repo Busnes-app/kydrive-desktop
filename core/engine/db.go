@@ -426,9 +426,13 @@ func (d *DB) dropTemp(workspace, name string) error {
 
 // DropAside forgets the aside recorded at rel.
 func (d *DB) DropAside(workspace, rel string) error {
-	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, asideKey(workspace, rel))
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, asideKey(workspace, rel), replacedKey(workspace, rel))
 	return err
 }
+
+// replacedKey names the content of the synced copy that a download replaces, while that is aside at
+// rel: the server has it, so once the download has the name it is not kept.
+func replacedKey(workspace, rel string) string { return "replaced:" + workspace + ":" + rel }
 
 const itemCols = `id,workspace,kind,parent,name,revision,digest,size,mtime,path,local_size,local_mtime,local_inode,local_ctime,state,head_back`
 
