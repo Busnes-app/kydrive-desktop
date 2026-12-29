@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -208,4 +209,127 @@ func takenAt(t *testing.T, files map[string]string, before func(*env), do func(*
 		t.Errorf("taken at %d (%s): %q are not there afterwards: %v", at, what, lost, tree(t, v.root))
 	}
 	return moments
+}
+
+// Each function that changes something in the folder asks by itself, right before it does: the
+// questions of its callers are answered with yes here, so none of them can stand in for its own.
+// From its question on the folder is another app's (or for that one question only: once), and then
+// the operation ends there and everything is as it was.
+func TestEachChangeAsksByItself(t *testing.T) {
+	refused := errors.New("another app")
+	files := map[string]string{"a.txt": "a", "Old/A/x.txt": "x", "Old/B/y.txt": "y", "Old/in.txt": "in", "Old/on.txt": "on"}
+	pass := func(v *env) error { return v.e.Sync(v.t.Context()) }
+	gone := func(rel string) func(*env) { return func(v *env) { v.r.Remove(v.t, v.ws, rel) } }
+	aside := func(v *env) { v.crashAside("a.txt") }
+	add := func(v *env) error {
+		from := filepath.Join(v.t.TempDir(), "added.txt")
+		if err := os.WriteFile(from, []byte("added"), 0o600); err != nil {
+			return err
+		}
+		return v.e.Add(v.t.Context(), v.ws, "Old", from)
+	}
+	for name, c := range map[string]struct {
+		before func(v *env)
+		do     func(v *env) error
+		asks   string // the function whose own question is answered with no
+		nth    int    // which of its questions
+		once   bool   // the next questions are answered with yes again
+		done   bool   // it had changed something before that question, which is right
+	}{
+		"evict":            {func(*env) {}, func(v *env) error { return v.e.evict(v.binding(), "Old", deleteFacts{Cause: causeFeed}) }, "evict", 1, false, false},
+		"wipe":             {func(v *env) { v.e.DB.Set(wipeKey, wipeConfirmed) }, func(v *env) error { return v.e.ResumeWipe() }, "wipe", 1, false, false},
+		"a removed file":   {gone("a.txt"), pass, "file", 1, false, false},
+		"the system's own": {func(v *env) { v.write("Old/.DS_Store", "junk"); gone("Old")(v) }, pass, "file", 1, false, false},
+		"Move":             {func(*env) {}, func(v *env) error { return v.e.Move(v.ws, "a.txt", v.shown("a.txt"), "Old/a.txt") }, "Move", 1, false, false},
+		"Add, the copy":    {func(*env) {}, add, "Add", 1, false, false},
+		"Add, its name":    {func(*env) {}, add, "Add", 2, false, true},
+		"asides":           {aside, func(v *env) error { return v.e.recoverAsides(v.binding(), false) }, "recoverIn", 1, false, false},
+		"an aside":         {aside, func(v *env) error { return v.e.recoverAsides(v.binding(), false) }, "recoverAside", 1, false, false},
+		"a leftover": {func(*env) {}, func(v *env) error {
+			w := v.binding()
+			root, dir, err := v.e.openFolder(w)
+			defer closeAll(root, dir)
+			if err != nil {
+				return err
+			}
+			return v.e.keepLeftover(w, root, dir, "a.txt", "a.txt")
+		}, "keepLeftover", 1, false, false},
+		// One no ends it, also if the next answer would be yes.
+		"the next file":   {gone("Old"), pass, "file", 1, true, false},
+		"the next folder": {gone("Old"), pass, "drop", 1, true, true},
+		"the last folder": {gone("Old"), pass, "drop", 3, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setupOn(t, newFake(t), files)
+			c.before(v)
+			was := everythingIn(t, v.root)
+			var mu sync.Mutex
+			asked, then := 0, []string(nil)
+			v.e.Hold = func() error {
+				mu.Lock()
+				defer mu.Unlock()
+				if then != nil && !c.once {
+					return refused
+				}
+				if asker() != c.asks {
+					return nil
+				}
+				if asked++; asked != c.nth {
+					return nil
+				}
+				then = everythingIn(t, v.root)
+				return refused
+			}
+			err := c.do(v)
+			if then == nil {
+				t.Fatalf("%s did not ask: %v\n%v\n%v", c.asks, err, was, everythingIn(t, v.root))
+			}
+			if !errors.Is(err, refused) {
+				t.Errorf("it went on, and ended with %v", err)
+			}
+			if !c.done && !slices.Equal(was, then) {
+				t.Errorf("changed before it asked:\n%v\n%v", was, then)
+			}
+			then = slices.DeleteFunc(then, func(p string) bool { return strings.Contains(p, ".tmp ") }) // Add takes its copy away
+			if now := everythingIn(t, v.root); !slices.Equal(then, now) {
+				t.Errorf("changed after the no:\n%v\n%v", then, now)
+			}
+		})
+	}
+}
+
+// asker is the name of the function that calls hold.
+func asker() string {
+	pc := make([]uintptr, 16)
+	frames := runtime.CallersFrames(pc[:runtime.Callers(2, pc)])
+	for {
+		f, more := frames.Next()
+		if strings.HasSuffix(f.Function, "(*Engine).hold") {
+			f, _ = frames.Next()
+			return f.Function[strings.LastIndex(f.Function, ".")+1:]
+		}
+		if !more {
+			return ""
+		}
+	}
+}
+
+// everythingIn is each name in the sync folder with its content, unfinished copies too.
+func everythingIn(t *testing.T, root string) []string {
+	t.Helper()
+	var out []string
+	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Name() == rootMark {
+			return err
+		}
+		var b []byte
+		if !d.IsDir() {
+			b, err = os.ReadFile(p)
+		}
+		out = append(out, fmt.Sprintf("%s %q", strings.TrimPrefix(p, root), b))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
