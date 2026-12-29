@@ -86,6 +86,7 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 	type act struct {
 		do   func(v *env)
 		want map[string]string
+		is   string // the path the item then has, "" for wherever
 	}
 	rename := func(from, to string) func(v *env) {
 		return func(v *env) { then(v, os.Rename(v.path(from), v.path(to))) }
@@ -108,50 +109,72 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 		acts         map[string]act
 	}{
 		"rename": {"PUT", "/location", rename("a.txt", "b.txt"), "a.txt", map[string]act{
-			"nothing":              {nil, map[string]string{"b.txt": "first"}},
-			"edited":               {write("b.txt", "edited"), map[string]string{"b.txt": "edited"}},
-			"saved by an editor":   {replace("b.txt", "edited"), map[string]string{"b.txt": "edited"}},
-			"renamed again":        {rename("b.txt", "c.txt"), map[string]string{"c.txt": "first"}},
-			"edited and renamed":   {all(write("b.txt", "edited"), rename("b.txt", "c.txt")), map[string]string{"c.txt": "edited"}},
-			"renamed back":         {rename("b.txt", "a.txt"), map[string]string{"a.txt": "first"}},
-			"deleted":              {remove("b.txt"), map[string]string{}},
-			"moved into a new one": {func(v *env) { then(v, os.Mkdir(v.path("New"), 0o755)); rename("b.txt", "New/b.txt")(v) }, map[string]string{"New/b.txt": "first"}},
+			"nothing":              {nil, map[string]string{"b.txt": "first"}, ""},
+			"edited":               {write("b.txt", "edited"), map[string]string{"b.txt": "edited"}, ""},
+			"saved by an editor":   {replace("b.txt", "edited"), map[string]string{"b.txt": "edited"}, ""},
+			"renamed again":        {rename("b.txt", "c.txt"), map[string]string{"c.txt": "first"}, ""},
+			"edited and renamed":   {all(write("b.txt", "edited"), rename("b.txt", "c.txt")), map[string]string{"c.txt": "edited"}, ""},
+			"renamed back":         {rename("b.txt", "a.txt"), map[string]string{"a.txt": "first"}, ""},
+			"deleted":              {remove("b.txt"), map[string]string{}, ""},
+			"moved into a new one": {func(v *env) { then(v, os.Mkdir(v.path("New"), 0o755)); rename("b.txt", "New/b.txt")(v) }, map[string]string{"New/b.txt": "first"}, "New/b.txt"},
+			// Another file has the old name by then: it is not the one that was renamed.
+			"another in its place":                     {write("a.txt", "other"), map[string]string{"a.txt": "other", "b.txt": "first"}, "b.txt"},
+			"another in its place, edited":             {all(write("a.txt", "other"), write("b.txt", "edited")), map[string]string{"a.txt": "other", "b.txt": "edited"}, "b.txt"},
+			"another in its place, saved by an editor": {all(replace("b.txt", "edited"), write("a.txt", "other")), map[string]string{"a.txt": "other", "b.txt": "edited"}, "b.txt"},
+			"another in its place, renamed again":      {all(write("a.txt", "other"), rename("b.txt", "c.txt")), map[string]string{"a.txt": "other", "c.txt": "first"}, "c.txt"},
+			"another in its place, with the file number of the old one": {func(v *env) {
+				replace("b.txt", "edited")(v)
+				v.write("a.txt", "other")
+				p := v.path("a.txt")
+				fi, err := os.Lstat(p)
+				then(v, err)
+				it, err := v.e.DB.ItemAt(v.ws, "a.txt")
+				then(v, err)
+				if it != nil { // the server has not shown the move yet
+					it.LocalInode = inode(p, fi)
+					then(v, v.e.DB.PutItem(*it))
+				}
+			}, map[string]string{"a.txt": "other", "b.txt": "edited"}, "b.txt"},
+			"the same content in its place": {write("a.txt", "first"), map[string]string{"a.txt": "first", "b.txt": "first"}, "b.txt"},
 		}},
 		"folder rename": {"PUT", "/location", rename("Old", "New"), "Old", map[string]act{
-			"nothing":       {nil, map[string]string{"a.txt": "first", "New/in.txt": "in"}},
-			"edited in":     {write("New/in.txt", "edited"), map[string]string{"a.txt": "first", "New/in.txt": "edited"}},
-			"added to":      {write("New/more.txt", "more"), map[string]string{"a.txt": "first", "New/in.txt": "in", "New/more.txt": "more"}},
-			"renamed again": {rename("New", "Newer"), map[string]string{"a.txt": "first", "Newer/in.txt": "in"}},
-			"renamed back":  {rename("New", "Old"), map[string]string{"a.txt": "first", "Old/in.txt": "in"}},
-			"deleted":       {remove("New"), map[string]string{"a.txt": "first"}},
+			"nothing":              {nil, map[string]string{"a.txt": "first", "New/in.txt": "in"}, ""},
+			"edited in":            {write("New/in.txt", "edited"), map[string]string{"a.txt": "first", "New/in.txt": "edited"}, ""},
+			"added to":             {write("New/more.txt", "more"), map[string]string{"a.txt": "first", "New/in.txt": "in", "New/more.txt": "more"}, ""},
+			"renamed again":        {rename("New", "Newer"), map[string]string{"a.txt": "first", "Newer/in.txt": "in"}, ""},
+			"renamed back":         {rename("New", "Old"), map[string]string{"a.txt": "first", "Old/in.txt": "in"}, "Old"},
+			"another in its place": {write("Old/in.txt", "other"), map[string]string{"a.txt": "first", "New/in.txt": "in", "Old/in.txt": "other"}, "New"},
+			"another in its place, with a folder in it": {write("Old/Deep/in.txt", "other"), map[string]string{"a.txt": "first", "New/in.txt": "in", "New/Deep/in.txt": "deep", "Old/Deep/in.txt": "other"}, "New"},
+			"another in its place, renamed again":       {all(write("Old/more.txt", "other"), rename("New", "Newer")), map[string]string{"a.txt": "first", "Newer/in.txt": "in", "Old/more.txt": "other"}, "Newer"},
+			"deleted":                                   {remove("New"), map[string]string{"a.txt": "first"}, ""},
 		}},
 		"new version": {"POST", "/complete", write("a.txt", "second"), "a.txt", map[string]act{
-			"nothing":            {nil, map[string]string{"a.txt": "second"}},
-			"edited":             {write("a.txt", "third"), map[string]string{"a.txt": "third"}},
-			"saved by an editor": {replace("a.txt", "third"), map[string]string{"a.txt": "third"}},
-			"back to the first":  {write("a.txt", "first"), map[string]string{"a.txt": "first"}},
-			"renamed":            {rename("a.txt", "b.txt"), map[string]string{"b.txt": "second"}},
-			"deleted":            {remove("a.txt"), map[string]string{}},
+			"nothing":            {nil, map[string]string{"a.txt": "second"}, ""},
+			"edited":             {write("a.txt", "third"), map[string]string{"a.txt": "third"}, ""},
+			"saved by an editor": {replace("a.txt", "third"), map[string]string{"a.txt": "third"}, ""},
+			"back to the first":  {write("a.txt", "first"), map[string]string{"a.txt": "first"}, ""},
+			"renamed":            {rename("a.txt", "b.txt"), map[string]string{"b.txt": "second"}, ""},
+			"deleted":            {remove("a.txt"), map[string]string{}, ""},
 		}},
 		"new file": {"POST", "/complete", write("n.txt", "new"), "a.txt", map[string]act{
-			"nothing":            {nil, map[string]string{"a.txt": "first", "n.txt": "new"}},
-			"edited":             {write("n.txt", "edited"), map[string]string{"a.txt": "first", "n.txt": "edited"}},
-			"saved by an editor": {replace("n.txt", "edited"), map[string]string{"a.txt": "first", "n.txt": "edited"}},
-			"renamed":            {rename("n.txt", "m.txt"), map[string]string{"a.txt": "first", "m.txt": "new"}},
-			"deleted":            {remove("n.txt"), map[string]string{"a.txt": "first"}},
+			"nothing":            {nil, map[string]string{"a.txt": "first", "n.txt": "new"}, ""},
+			"edited":             {write("n.txt", "edited"), map[string]string{"a.txt": "first", "n.txt": "edited"}, ""},
+			"saved by an editor": {replace("n.txt", "edited"), map[string]string{"a.txt": "first", "n.txt": "edited"}, ""},
+			"renamed":            {rename("n.txt", "m.txt"), map[string]string{"a.txt": "first", "m.txt": "new"}, ""},
+			"deleted":            {remove("n.txt"), map[string]string{"a.txt": "first"}, ""},
 		}},
 		"new folder": {"POST", "/folders", write("Sub/s.txt", "s"), "a.txt", map[string]act{
-			"nothing": {nil, map[string]string{"a.txt": "first", "Sub/s.txt": "s"}},
-			"renamed": {rename("Sub", "Sub2"), map[string]string{"a.txt": "first", "Sub2/s.txt": "s"}},
-			"deleted": {remove("Sub"), map[string]string{"a.txt": "first"}},
+			"nothing": {nil, map[string]string{"a.txt": "first", "Sub/s.txt": "s"}, ""},
+			"renamed": {rename("Sub", "Sub2"), map[string]string{"a.txt": "first", "Sub2/s.txt": "s"}, ""},
+			"deleted": {remove("Sub"), map[string]string{"a.txt": "first"}, ""},
 		}},
 		"delete": {"PUT", "/trash", remove("a.txt"), "", map[string]act{
-			"nothing":    {nil, map[string]string{}},
-			"made again": {write("a.txt", "again"), map[string]string{"a.txt": "again"}},
+			"nothing":    {nil, map[string]string{}, ""},
+			"made again": {write("a.txt", "again"), map[string]string{"a.txt": "again"}, ""},
 		}},
 		"folder delete": {"PUT", "/trash", remove("Old"), "", map[string]act{
-			"nothing":    {nil, map[string]string{"a.txt": "first"}},
-			"made again": {write("Old/in.txt", "again"), map[string]string{"a.txt": "first", "Old/in.txt": "again"}},
+			"nothing":    {nil, map[string]string{"a.txt": "first"}, ""},
+			"made again": {write("Old/in.txt", "again"), map[string]string{"a.txt": "first", "Old/in.txt": "again"}, ""},
 		}},
 	} {
 		for what, a := range op.acts {
@@ -161,6 +184,9 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 					files := map[string]string{"a.txt": "first", "keep.txt": "k"}
 					if strings.HasPrefix(name, "folder") {
 						files["Old/in.txt"] = "in"
+					}
+					if strings.HasSuffix(what, "a folder in it") {
+						files["Old/Deep/in.txt"] = "deep"
 					}
 					v := setup(t, files)
 					ids := map[string]string{}
@@ -202,10 +228,18 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 					dirs := foldersIn(scan()) // as the person left them
 					v.reopen()                // the program ended meanwhile
 					v.via(p.URL)
+					// What was moved is known to be elsewhere here, so nobody is asked about its old place.
+					unasked := func() {
+						if q := v.question(); name == "folder rename" && q.ID != "" {
+							t.Errorf("asked %+v", q)
+						}
+					}
 					v.e.Sync(t.Context())
+					unasked()
 					late(true)
 					for range 4 {
 						v.e.Sync(t.Context())
+						unasked()
 						// Another folder in the place of a synced one is always asked about.
 						if name == "folder delete" && what == "made again" {
 							if all, err := v.e.DB.Bindings(); err != nil || all[0].Asked.ID != "" && !all[0].Asked.Allowed {
@@ -244,7 +278,7 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 					if op.id != "" && what != "deleted" {
 						it, err := v.e.DB.Item(ids[op.id])
 						then(v, err)
-						if it == nil || it.State != "synced" {
+						if it == nil || it.State != "synced" || a.is != "" && it.Path != a.is {
 							t.Errorf("%s is another item now: %+v", op.id, it)
 						}
 					}

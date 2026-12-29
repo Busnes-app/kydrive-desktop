@@ -229,7 +229,16 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 	if err != nil {
 		return err
 	}
+	taken, err := e.taken(w, items, entries)
+	if err != nil {
+		return err
+	}
 	see := e.sight(w, root, items, entries)
+	for _, it := range items {
+		if taken[it.ID] && it.Kind == "folder" { // the synced one is known to be elsewhere, with all in it
+			maps.DeleteFunc(see.folders, func(rel string, _ Item) bool { return rel == it.Path || strings.HasPrefix(rel, it.Path+"/") })
+		}
+	}
 	ws.see = see
 	if err := see.settle(entries, ws.held); err != nil {
 		return err
@@ -241,7 +250,7 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 			return err
 		}
 	}
-	gone, err := e.gone(w, entries)
+	gone, err := e.gone(w, entries, taken)
 	if err != nil {
 		return err
 	}
@@ -249,10 +258,18 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 	for _, n := range entries {
 		at[n.rel], inodes[n.inode] = n.dir(), true
 	}
-	open, byPath, err := e.openRequests(w, at)
+	for _, it := range items {
+		if taken[it.ID] {
+			if n := slices.IndexFunc(entries, func(n entry) bool { return n.rel == it.Path }); entries[n].inode == it.LocalInode {
+				delete(inodes, it.LocalInode) // the number went to the new file
+			}
+		}
+	}
+	open, byPath, err := e.openRequests(w, at, taken)
 	if err != nil {
 		return err
 	}
+	later := map[string]string{} // what has the place of a taken item, and all in it: by path, the item's ID
 	for _, n := range entries {
 		if err := e.canceled(); err != nil {
 			return err
@@ -260,6 +277,13 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 		it, err := e.DB.ItemAt(w.ID, n.rel)
 		if err != nil {
 			return err
+		}
+		if id, in := later[path.Dir(n.rel)]; in {
+			later[n.rel] = id
+			continue
+		} else if it != nil && taken[it.ID] {
+			later[n.rel] = it.ID // new, once the item's own record is off the name
+			continue
 		}
 		var from *Item
 		if m, ok := gone[n.inode]; it == nil && ok && n.dir() == (m.Kind == "folder") &&
@@ -292,7 +316,8 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 				err = e.move(ctx, w, n, *from)
 			}
 			if err == nil {
-				if gone, err = e.gone(w, entries); err != nil {
+				delete(taken, from.ID)
+				if gone, err = e.gone(w, entries, taken); err != nil {
 					return err
 				}
 				continue
@@ -356,6 +381,16 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 		if err := e.itemErr(w, n.rel, err); err != nil {
 			return err
 		}
+	}
+	for rel, id := range later {
+		if taken[id] { // the server has not said yet
+			ws.moved[id] = true
+			if _, in := later[path.Dir(rel)]; !in {
+				ws.old[rel] = sentWhy
+			}
+			continue
+		}
+		ws.moved[id], e.Unsettled = true, true // nor is what is recorded in it deleted before the next pass
 	}
 	if err := e.deletes(ctx, w, entries, false, ws); err != nil {
 		return err
@@ -594,8 +629,8 @@ func (e *Engine) nameDue(w Workspace, parent, name string) (bool, error) {
 	return slices.ContainsFunc(due, func(f api.File) bool { return f.Parent == parent && strings.EqualFold(f.Name, name) }), err
 }
 
-// gone maps the inode or file ID of each synced item whose path vanished to that item.
-func (e *Engine) gone(w Workspace, entries []entry) (map[uint64]Item, error) {
+// gone maps the inode or file ID of each synced item whose path vanished, or is taken, to that item.
+func (e *Engine) gone(w Workspace, entries []entry, taken map[string]bool) (map[uint64]Item, error) {
 	items, err := e.DB.Items(w.ID)
 	if err != nil {
 		return nil, err
@@ -612,7 +647,7 @@ func (e *Engine) gone(w Workspace, entries []entry) (map[uint64]Item, error) {
 		if err := e.canceled(); err != nil {
 			return nil, err
 		}
-		if dir, ok := at[it.Path]; it.State == "synced" && it.LocalInode != 0 && (!ok || dir != (it.Kind == "folder")) {
+		if dir, ok := at[it.Path]; it.State == "synced" && it.LocalInode != 0 && (!ok || dir != (it.Kind == "folder") || taken[it.ID]) {
 			out[it.LocalInode] = it
 		}
 	}
@@ -710,6 +745,10 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		}
 		total++
 		dir, ok := at[it.Path]
+		if ws.moved[it.ID] && it.Kind == "folder" {
+			moved = append(moved, it.Path) // also if another has its place by now
+			continue
+		}
 		if it.State != "synced" || (ok && dir == (it.Kind == "folder")) {
 			continue
 		}

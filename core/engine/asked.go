@@ -127,10 +127,49 @@ func (d *DB) allRequests(workspace string) (map[string][]request, error) {
 	return out, rows.Err()
 }
 
-// openRequests are the items with requests that are not at their recorded path here (at), by ID,
-// and by the path a move was asked for. A pull has just been: what it did not show for lateFor
+// taken are the items, by ID, whose recorded path something else has here by now, a new file or
+// folder: the server was asked to move the item, has not shown that, and the item is elsewhere here.
+// It is if its own file or folder is; or, for a file that an editor saved anew, if that is nowhere
+// and a new file is where the move was to.
+func (e *Engine) taken(w Workspace, items []Item, entries []entry) (map[string]bool, error) {
+	all, err := e.DB.allRequests(w.ID)
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	at, elsewhere := map[string]entry{}, map[uint64]entry{}
+	for _, n := range entries {
+		at[n.rel], elsewhere[n.inode] = n, n
+	}
+	recorded := map[string]bool{}
+	for _, it := range items {
+		recorded[it.Path] = true
+	}
+	out := map[string]bool{}
+	for _, it := range items {
+		n, ok := at[it.Path]
+		if !ok || it.State != "synced" || it.LocalInode == 0 || n.dir() != (it.Kind == "folder") {
+			continue
+		}
+		// A new file can have got the number of one that was deleted, so for a file it says nothing alone.
+		if n.dir() && !otherFolder(it, n.inode, n.birth) || !n.dir() && n.inode == it.LocalInode && n.fi.Size() == it.LocalSize && n.fi.ModTime().UnixNano() == it.LocalMtime {
+			continue
+		}
+		m, found := elsewhere[it.LocalInode]
+		found = found && m.rel != it.Path && m.dir() == n.dir() && (!m.dir() || !otherFolder(it, m.inode, m.birth))
+		for _, r := range all[it.ID] {
+			to, there := at[r.Path]
+			if r.Do == doMove && r.Path != it.Path && (found || there && !n.dir() && !to.dir() && !recorded[r.Path]) {
+				out[it.ID] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// openRequests are the items with requests that are not at their recorded path here (at, or taken),
+// by ID, and by the path a move was asked for. A pull has just been: what it did not show for lateFor
 // is forgotten, as is what was asked for an item that is gone.
-func (e *Engine) openRequests(w Workspace, at map[string]bool) (byID, byPath map[string]Item, err error) {
+func (e *Engine) openRequests(w Workspace, at, taken map[string]bool) (byID, byPath map[string]Item, err error) {
 	all, err := e.DB.allRequests(w.ID)
 	if err != nil {
 		return nil, nil, err
@@ -147,7 +186,7 @@ func (e *Engine) openRequests(w Workspace, at map[string]bool) (byID, byPath map
 			}
 		}
 		if it != nil {
-			if _, here := at[it.Path]; !here {
+			if _, here := at[it.Path]; !here || taken[id] {
 				byID[id] = *it
 				for _, r := range rs {
 					if r.Do == doMove {
