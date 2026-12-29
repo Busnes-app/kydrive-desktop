@@ -1329,7 +1329,8 @@ var errNoSafeMove = errors.New("no safe move on this file system")
 // held says, by real path, what the person can do about each recorded aside that is still there
 // after recoverAsides: on a disk without a safe move it keeps its hidden name and every byte.
 // Its real path is not a local delete, and nothing else in the workspace waits for it. A file
-// at the real path meanwhile (the server's newer version, a new save) is an ordinary one.
+// at the real path meanwhile (the server's newer version, a new save) is an ordinary one, and the next
+// pass then moves the aside to Unsynced/ (keepAside).
 func (e *Engine) held(w Workspace) (map[string]string, error) {
 	asides, err := e.DB.Asides(w.ID)
 	if err != nil {
@@ -1388,6 +1389,10 @@ func sniffExt(dir *os.Root, name string) string {
 		return ""
 	}
 	defer f.Close()
+	return sniff(f)
+}
+
+func sniff(f io.Reader) string {
 	b := make([]byte, 512)
 	n, _ := io.ReadFull(f, b)
 	t, _, _ := strings.Cut(http.DetectContentType(b[:n]), ";")

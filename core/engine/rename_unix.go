@@ -42,6 +42,25 @@ func renameNewTo(dir *os.Root, name string, to *os.Root, dst string) error {
 	return moved(filepath.Join(dir.Name(), name), filepath.Join(to.Name(), dst), renameExcl(int(d.Fd()), name, int(t.Fd()), dst))
 }
 
+// renameRandom moves name from the open folder dir to dst in the open folder to on a disk without
+// renameNewTo. dst has to be a random name, which nobody else gives a file between the look and the move.
+func renameRandom(dir *os.Root, name string, to *os.Root, dst string) error {
+	if _, err := to.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(fs.ErrExist, err)
+	}
+	d, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	t, err := to.Open(".")
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	return unix.Renameat(int(d.Fd()), name, int(t.Fd()), dst)
+}
+
 // removeFolder removes the empty folder name in the open folder dir if it is the one of was, and
 // never a file. Another empty folder that takes the name right after the check goes for it: there
 // is no call that removes an open folder.
