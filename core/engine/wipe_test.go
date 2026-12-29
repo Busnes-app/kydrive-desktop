@@ -1436,7 +1436,7 @@ func TestWipeKeepsWhatChanged(t *testing.T) {
 			v.write(p, "x")
 		}
 		v.write(".kydrive-2.tmp", "")
-		if err := v.e.StartWipe(); err != nil || !slices.Equal(tree(t, v.root), []string{"Unsynced/Docs/.kydrive-1-probe.tmp", "Unsynced/Docs/.kydrive-1.tmp", "Unsynced/Docs/.kydrive-MINE.tmp", "Unsynced/Docs/mine.tmp"}) {
+		if err := v.e.StartWipe(); err != nil || !slices.Equal(tree(t, v.root), []string{"Unsynced/Docs/.kydrive-MINE.tmp", "Unsynced/Docs/mine.tmp", "Unsynced/Docs/recovered-1 (2).txt", "Unsynced/Docs/recovered-1.txt"}) {
 			t.Fatalf("%v, on disk %v", err, tree(t, v.root))
 		}
 	})

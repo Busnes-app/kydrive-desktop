@@ -78,41 +78,45 @@ func TestHeldAsideWaits(t *testing.T) {
 	}
 }
 
-// The server's newer version arrives under the real name; the aside stays beside it, and the
-// list then says that there are two.
+// The server's newer version arrives under the real name: the list then says that there are two. The next
+// pass moves the aside to Unsynced/, under a name that is not hidden, unless the person was first.
 func TestHeldAsideBesideANewerVersion(t *testing.T) {
-	for name, keep := range map[string]bool{"keep both": true, "delete": false} {
+	for _, name := range []string{"keep both", "delete", "leave"} {
 		t.Run(name, func(t *testing.T) {
 			v, ar := heldAside(t)
 			v.sync()
 			v.r.Put(t, v.ws, "a/b.txt", []byte("newer"))
-			for range 2 {
-				v.sync()
-				v.isHeld(ar, "edited")
-				if v.read("a/b.txt") != "newer" || v.remote("a/b.txt") != "newer" {
-					t.Fatalf("here %q, server %q", v.read("a/b.txt"), v.remote("a/b.txt"))
-				}
-				if held, err := v.e.held(Workspace{ID: v.ws, Dir: "Docs"}); err != nil || !strings.Contains(held["a/b.txt"], "second copy") {
-					t.Fatalf("%v %v", held, err)
-				}
-				v.reopen()
-			}
-			// What is saved under the real name meanwhile is an ordinary file.
-			v.write("a/b.txt", "newer, edited here")
 			v.sync()
 			v.isHeld(ar, "edited")
-			if v.remote("a/b.txt") != "newer, edited here" {
-				t.Fatalf("server %q", v.remote("a/b.txt"))
+			if v.read("a/b.txt") != "newer" || v.remote("a/b.txt") != "newer" {
+				t.Fatalf("here %q, server %q", v.read("a/b.txt"), v.remote("a/b.txt"))
 			}
-			want := []string{"a/b.txt", "a/c.txt", "top.txt"}
+			if held, err := v.e.held(Workspace{ID: v.ws, Dir: "Docs"}); err != nil || !strings.Contains(held["a/b.txt"], "second copy") {
+				t.Fatalf("%v %v", held, err)
+			}
+			v.reopen()
+			// What is saved under the real name meanwhile is an ordinary file.
+			v.write("a/b.txt", "newer, edited here")
+			want, keep := []string{"a/b.txt", "a/c.txt", "top.txt"}, name == "keep both"
 			if keep {
 				v.rename(ar, "a/mine.txt")
 				want = []string{"a/b.txt", "a/c.txt", "a/mine.txt", "top.txt"}
-			} else if err := os.Remove(v.path(ar)); err != nil {
-				t.Fatal(err)
+			} else if name == "delete" {
+				if err := os.Remove(v.path(ar)); err != nil {
+					t.Fatal(err)
+				}
 			}
-			v.sync()
-			v.settled()
+			for range 2 {
+				v.sync()
+				v.settled()
+				if name == "leave" {
+					v.keptInSight("edited")
+				}
+				if v.read("a/b.txt") != "newer, edited here" || v.remote("a/b.txt") != "newer, edited here" {
+					t.Fatalf("here %q, server %q", v.read("a/b.txt"), v.remote("a/b.txt"))
+				}
+				v.reopen()
+			}
 			got := v.r.Paths(t, v.ws)
 			slices.Sort(got)
 			if !slices.Equal(got, want) || keep && v.remote("a/mine.txt") != "edited" {
@@ -243,7 +247,8 @@ func TestHeldAsideKeepsItsBinding(t *testing.T) {
 	}
 }
 
-// A reader's aside is listed too; the server's version comes back beside it.
+// A reader's aside is listed too; the server's version comes back beside it, and the next pass moves the
+// aside to Unsynced/.
 func TestHeldAsideInAReaderWorkspace(t *testing.T) {
 	v, ar := heldAside(t)
 	v.frontLists(nil, func(list []map[string]any) []map[string]any {
@@ -252,13 +257,21 @@ func TestHeldAsideInAReaderWorkspace(t *testing.T) {
 		}
 		return list
 	})
-	for range 3 {
+	moved := false
+	for range 4 {
+		taken := v.exists("a/b.txt")
 		if err := v.e.Sync(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		v.isHeld(ar, "edited")
+		if !taken {
+			v.isHeld(ar, "edited")
+		} else {
+			v.settled()
+			v.keptInSight("edited")
+			moved = true
+		}
 	}
-	if v.read("a/b.txt") != "server" || v.remote("a/b.txt") != "server" {
+	if !moved || v.read("a/b.txt") != "server" || v.remote("a/b.txt") != "server" {
 		t.Fatalf("tree %v", tree(t, v.path("")))
 	}
 }
@@ -327,20 +340,18 @@ func TestTwoHeldAsidesOfOneName(t *testing.T) {
 		t.Fatalf("tree %v, server %v", tree(t, v.path("")), v.r.Paths(t, v.ws))
 	}
 	v.r.Put(t, v.ws, "a/b.txt", []byte("newer"))
-	v.sync()
 	says(append(both, "2 more copies of b.txt")...)
 	v.rename(one, "a/mine.txt")
-	says(filepath.Base(two), "a second copy of b.txt")
 	if v.rootMark(rootID) == "" {
 		t.Fatal("the root lost its mark while an aside is recorded")
 	}
-	v.rename(two, "a/mine too.txt")
 	v.sync()
 	v.settled()
+	v.keptInSight("edited again")
 	if v.rootMark(rootID) != "" {
 		t.Fatal("the mark stayed after the last aside")
 	}
-	if v.remote("a/mine.txt") != "edited" || v.remote("a/mine too.txt") != "edited again" || v.remote("a/b.txt") != "newer" {
+	if v.remote("a/mine.txt") != "edited" || v.remote("a/b.txt") != "newer" {
 		t.Fatalf("server %v", v.r.Paths(t, v.ws))
 	}
 }

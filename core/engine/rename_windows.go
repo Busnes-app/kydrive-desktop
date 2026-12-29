@@ -83,6 +83,11 @@ func renameNewTo(dir *os.Root, name string, to *os.Root, dst string) error {
 	return nil
 }
 
+// renameRandom is never needed here: every disk has renameNewTo.
+func renameRandom(dir *os.Root, name string, to *os.Root, dst string) error {
+	return renameNewTo(dir, name, to, dst)
+}
+
 // testBeforeMove, set only by tests, runs once the file is open, right before it is moved.
 var testBeforeMove func()
 
