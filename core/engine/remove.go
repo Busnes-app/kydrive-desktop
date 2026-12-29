@@ -675,22 +675,12 @@ func isOpen(dir *os.Root, name string, f *os.File) bool {
 }
 
 // unstage gives the file last, which discard does not delete, its name back, never replacing what is
-// there: then it goes to Unsynced/. An aside's name is only this app's, so there a look is enough on a
-// disk without a safe move.
+// there: then it goes to Unsynced/. A disk that can do neither leaves it, recorded, as last.
 func (r *remover) unstage(dir *os.Root, last, name, rel, why string) error {
-	err := giveBack(dir, last, name)
-	if err == nil {
+	if giveBack(dir, last, name) == nil {
 		return nil
 	}
-	if strings.HasPrefix(name, asidePrefix) && missingIn(dir, name) {
-		return dir.Rename(last, name)
-	}
 	return r.e.unsynced(r.root, dir, r.w, last, rel, why)
-}
-
-func missingIn(dir *os.Root, name string) bool {
-	_, err := dir.Lstat(name)
-	return errors.Is(err, fs.ErrNotExist)
 }
 
 // copyNew writes the content of f to the new file base in the open folder to, which has that name
