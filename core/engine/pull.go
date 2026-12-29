@@ -1013,6 +1013,10 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	if err := os.Chtimes(tmp.Name(), mtime, mtime); err != nil {
 		return err
 	}
+	// On macOS an older mtime takes the birth time back with it, which is half of the file's ID.
+	if err := e.ownTemp(w, tmp.Name(), f.Digest); err != nil {
+		return err
+	}
 	// The verified copy as it is now; the rename below keeps its size, mtime and file ID.
 	tfi, err := os.Lstat(tmp.Name())
 	if err != nil {

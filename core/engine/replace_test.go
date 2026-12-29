@@ -66,7 +66,13 @@ func TestADownloadReplacesNoSave(t *testing.T) {
 // What a program that had the old copy open writes once the new one has its place is kept too.
 func TestALateWriteToTheReplacedCopy(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "first"})
-	f, err := os.OpenFile(v.path("a.txt"), os.O_WRONLY|os.O_APPEND, 0)
+	// Through an os.Root, which on Windows lets others move the file: else it is not replaced at all.
+	dir, err := os.OpenRoot(v.path(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	f, err := dir.OpenFile("a.txt", os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
