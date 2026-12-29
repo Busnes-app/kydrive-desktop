@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -104,10 +103,41 @@ func TestACrashWhileADownloadReplaces(t *testing.T) {
 			if got := v.r.Paths(t, v.ws); !slices.Equal(got, []string{"a.txt"}) {
 				t.Errorf("server %v", got)
 			}
-			for _, p := range tree(t, v.root) {
-				if strings.Contains(p, ".kydrive-") {
-					t.Errorf("left %s", p)
-				}
+			if got := v.everywhere(); !slices.Equal(got, []string{"second"}) {
+				t.Errorf("left %q in %v", got, tree(t, v.root))
+			}
+		})
+	}
+}
+
+// Of what a crash left aside once the new version has the name, only an edit is kept; and the old
+// version does not come back if the new one was deleted here meanwhile.
+func TestAfterACrashWithTheNewVersionInPlace(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(v *env, aside string)
+		want   []string
+	}{
+		"edited":  {func(_ *env, p string) { appendTo(p, ", edited") }, []string{"first, edited", "second"}},
+		"deleted": {func(v *env, _ string) { os.Remove(v.path("a.txt")) }, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setup(t, map[string]string{"a.txt": "first"})
+			v.r.Put(t, v.ws, "a.txt", []byte("second"))
+			testBeforeDiscard = func() { testBeforeDiscard = nil; panic("crash") }
+			func() {
+				defer func() { testBeforeDiscard = nil; recover() }()
+				v.sync()
+			}()
+			for ar := range v.asides() {
+				tc.change(v, v.path(ar))
+			}
+			v.sync()
+			v.sync()
+			if got := v.everywhere(); !slices.Equal(got, tc.want) && len(got)+len(tc.want) > 0 {
+				t.Errorf("here %q, want %q", got, tc.want)
+			}
+			if got := v.r.Paths(t, v.ws); (len(got) == 0) != (name == "deleted") {
+				t.Errorf("server %v", got)
 			}
 		})
 	}

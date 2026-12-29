@@ -536,8 +536,11 @@ func (e *Engine) replace(w Workspace, rel, tmp, digest string, done func() error
 	r := &remover{e: &Engine{DB: e.DB, Root: e.Root, Hold: e.Hold}, w: w, root: root}
 	aside := fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano())
 	ar := path.Join(path.Dir(rel), aside)
-	if err := e.DB.PutAside(w.ID, ar, rel, markRoot(root), id); err != nil {
+	if err := e.DB.Set(replacedKey(w.ID, ar), digest); err != nil {
 		return err
+	}
+	if err := e.DB.PutAside(w.ID, ar, rel, markRoot(root), id); err != nil {
+		return errors.Join(err, e.DB.DropAside(w.ID, ar))
 	}
 	defer e.unmarkRoot(root)
 	if err := dir.Rename(name, aside); err != nil {
@@ -1060,6 +1063,7 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 		return nil
 	case !gone && !known && !e.sameAside(w, ar, fileID(in, path.Base(ar)), !other && here()):
 		return e.elsewhere(w, r) // a copy of the one left aside, which can hold a newer edit
+	case e.wasReplaced(root, in, w, ar, r):
 	case e.hold() == nil && putBack(in, path.Base(ar), path.Base(r)) == nil:
 		e.warn("%s was put back after an interrupted removal", r)
 		err = e.DB.DropIssue(w.ID, path.Join(w.Dir, r), asideGoneWhy(ar))
@@ -1076,6 +1080,22 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 		return err
 	}
 	return e.DB.DropAside(w.ID, ar)
+}
+
+// wasReplaced removes the aside at ar in the open folder in if it is still the synced copy that a
+// download replaced, and the download, or whatever came after it, is at r or recorded there.
+func (e *Engine) wasReplaced(root, in *os.Root, w Workspace, ar, r string) bool {
+	digest := e.DB.Get(replacedKey(w.ID, ar))
+	if digest == "" {
+		return false
+	}
+	if _, err := in.Lstat(path.Base(r)); err != nil {
+		if it, err := e.DB.ItemAt(w.ID, r); err != nil || it == nil || it.Digest == digest {
+			return false
+		}
+	}
+	same, err := (&remover{e: e, w: w, root: root}).discard(in, path.Base(ar), r, digest, neverWhy)
+	return same && err == nil
 }
 
 // sameAside reports that the file with this ID is the one recorded at ar, wherever its folder is now.
