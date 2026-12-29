@@ -150,3 +150,24 @@ func appendTo(p, s string) {
 		f.Close()
 	}
 }
+
+// After a crash before the new version had the name, the old one is back under it even if the server
+// cannot be reached: it is not removed, as nothing is in its place.
+func TestAfterACrashTheOldVersionIsBack(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "first"})
+	v.r.Put(t, v.ws, "a.txt", []byte("second"))
+	testAfterAside = func() { testAfterAside = nil; panic("crash") }
+	func() {
+		defer func() { testAfterAside = nil; recover() }()
+		v.sync()
+	}()
+	if v.exists("a.txt") || len(v.asides()) != 1 {
+		t.Fatalf("no crash in between: %v", tree(t, v.root))
+	}
+	if err := v.e.recoverAsides(Workspace{ID: v.ws, Dir: "Docs"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.everywhere(); !slices.Equal(got, []string{"first"}) || !v.exists("a.txt") || len(v.asides()) != 0 {
+		t.Fatalf("here %q in %v", got, tree(t, v.root))
+	}
+}

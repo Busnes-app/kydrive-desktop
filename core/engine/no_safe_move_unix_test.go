@@ -213,3 +213,43 @@ func TestPlaceNewReplacesNothing(t *testing.T) {
 		t.Fatalf("%q", b)
 	}
 }
+
+// A save that lands right before a download takes the place of the old copy is kept on these disks
+// too: with hard links whenever it lands, with neither if it is there at the last look.
+func TestASaveOnADiskWithoutASafeMove(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hook  *func()
+		links bool
+	}{
+		"links, read, not yet moved":   {&testBeforeReplace, true},
+		"links, moved aside":           {&testAfterAside, true},
+		"neither, read, not yet moved": {&testBeforeReplace, false},
+	} {
+		for how, save := range map[string]func(p string){
+			"in place":     func(p string) { appendTo(p, ", edited") },
+			"by an editor": func(p string) { os.WriteFile(p+".new", []byte("first, edited"), 0o600); os.Rename(p+".new", p) },
+		} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				v := setup(t, map[string]string{"a.txt": "first"})
+				moving(t, false, nil, nil)
+				if !tc.links {
+					unlinkable(t)
+				}
+				v.r.Put(t, v.ws, "a.txt", []byte("second"))
+				ran := false
+				*tc.hook = func() { *tc.hook = nil; ran = true; save(v.path("a.txt")) }
+				defer func() { *tc.hook = nil }()
+				for range 3 {
+					v.e.Memory = NewMemory()
+					v.sync()
+					if got := v.everywhere(); !ran || !slices.Contains(got, "first, edited") && !slices.Contains(got, ", edited") {
+						t.Fatalf("ran %v; the save is gone: %q", ran, got)
+					}
+				}
+				if v.remote("a.txt") != "second" {
+					t.Errorf("the server has %q", v.remote("a.txt"))
+				}
+			})
+		}
+	}
+}
