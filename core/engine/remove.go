@@ -374,10 +374,29 @@ func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 	return err == nil && !ok, err
 }
 
-// madeTemp is the name os.CreateTemp gives a download or an added file, whose content is also elsewhere,
-// and the probe beside it. No other name is taken for the app's own litter: a .kydrive-*.tmp of copyNew
-// can hold the last there is of an edit.
+// madeTemp is the name os.CreateTemp gives a download, and the one beside it (replace, canPlace). Such
+// a name alone says nothing of whose it is.
 var madeTemp = regexp.MustCompile(`^\.kydrive-[0-9]+(-probe)?\.tmp$`)
+
+// temp takes away the file name in the open folder dir if it is empty, or is the download recorded under
+// that name (ownTemp) and still holds what the server sent. What was cut short, or changed, or is of
+// anybody else cannot be proven to be a copy: it is not the same, and stays.
+func (r *remover) temp(dir *os.Root, name, rel, why string) (same bool, err error) {
+	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() {
+		return false, nil
+	} else if fi.Size() == 0 {
+		return r.discard(dir, name, rel, emptyDigest, why)
+	}
+	made := strings.Replace(name, "-probe.tmp", ".tmp", 1)
+	id, digest, _ := strings.Cut(r.e.DB.Get(tempKey(r.w.ID, made)), "/")
+	if !certain(id) || digest == "" || fileID(dir, name) != id {
+		return false, nil
+	}
+	return r.discard(dir, name, rel, digest, why)
+}
+
+// emptyDigest is the SHA-256 of no bytes.
+const emptyDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 // file takes away the file name in the open folder dir, at rel.
 func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
@@ -391,8 +410,18 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 			return nil // what stands between an aside and its record stays (forget says so)
 		}
 	}
-	if madeTemp.MatchString(name) || osJunk(name) {
+	if osJunk(name) {
 		return dir.Remove(name)
+	}
+	if madeTemp.MatchString(name) {
+		same, err := r.temp(dir, name, rel, r.why)
+		if !same {
+			err = r.unsynced(dir, name, rel, r.why)
+		}
+		if err != nil {
+			return err
+		}
+		return r.e.DB.dropTemp(r.w.ID, strings.Replace(name, "-probe.tmp", ".tmp", 1))
 	}
 	// Each file's record goes with it, so a removal cut short leaves no record of a file that is
 	// gone, which the next push would read as a local delete.

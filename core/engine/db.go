@@ -343,6 +343,7 @@ func (d *DB) DropWorkspace(id string) error {
 		// later choice starts afresh.
 		{`DELETE FROM config WHERE key IN (?,?,?,?,?,?,?)`, []any{folderKey(id), madeKey(id), readerKey(id), keptKey(id), leavingKey(id), lostKey(id), headBackKey(id)}},
 		{`DELETE FROM config WHERE key=? OR substr(key,1,length(?)+1)=?||'/'`, []any{left, left, left}},
+		{`DELETE FROM config WHERE substr(key,1,length(?))=?`, []any{tempKey(id, ""), tempKey(id, "")}},
 		{`DELETE FROM workspaces WHERE id=?`, []any{id}},
 	} {
 		if _, err := tx.Exec(q.sql, q.args...); err != nil {
@@ -413,6 +414,14 @@ func (d *DB) asideID(workspace, rel string) string {
 func (d *DB) asideCount() (n int, err error) {
 	err = d.db.QueryRow(`SELECT count(*) FROM config WHERE substr(key,1,6)='aside:'`).Scan(&n)
 	return n, err
+}
+
+// tempKey is the record of a temp file a download is in, by its name, which is random: its folder can move.
+func tempKey(workspace, name string) string { return "temp:" + workspace + ":" + name }
+
+func (d *DB) dropTemp(workspace, name string) error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, tempKey(workspace, name))
+	return err
 }
 
 // DropAside forgets the aside recorded at rel.

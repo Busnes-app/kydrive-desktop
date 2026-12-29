@@ -954,6 +954,11 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	defer os.Remove(tmp.Name())
+	if err := e.ownTemp(w, tmp.Name(), f.Digest); err != nil {
+		tmp.Close()
+		return err
+	}
+	defer e.DB.dropTemp(w.ID, filepath.Base(tmp.Name()))
 	if missing(p) {
 		if err := e.canPlace(w, tmp.Name()); errors.Is(err, errNoSafeMove) {
 			tmp.Close()
@@ -1050,6 +1055,17 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	return done()
+}
+
+// ownTemp records the temp file at p as this app's, for content of digest: a removal finds it by that
+// after a crash (remover.temp).
+func (e *Engine) ownTemp(w Workspace, p, digest string) error {
+	dir, err := os.OpenRoot(filepath.Dir(p))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return e.DB.Set(tempKey(w.ID, filepath.Base(p)), fileID(dir, filepath.Base(p))+"/"+digest)
 }
 
 // placeNew gives tmp, a finished copy this app made, the free name p in one step: by a rename that
