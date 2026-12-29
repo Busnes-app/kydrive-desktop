@@ -133,9 +133,10 @@ func takenAt(t *testing.T, files map[string]string, before func(*env), do func(*
 			what, then = now, filesNow(t, v.root)
 		}
 	}
-	defer func(a, b, c, d, e func()) {
-		testAfterAside, testBeforeDiscard, testAfterDiscard, testBeforeSweep, testBeforeAdd = a, b, c, d, e
-	}(testAfterAside, testBeforeDiscard, testAfterDiscard, testBeforeSweep, testBeforeAdd)
+	defer func(a, b, c, d, e, f func()) {
+		testAfterAside, testBeforeDiscard, testStaged, testAfterDiscard, testBeforeSweep, testBeforeAdd = a, b, c, d, e, f
+	}(testAfterAside, testBeforeDiscard, testStaged, testAfterDiscard, testBeforeSweep, testBeforeAdd)
+	testStaged = func() { moment("once it has its last name") }
 	testAfterAside = func() { moment("once it is aside") }
 	testBeforeDiscard = func() { moment("once it was read") }
 	testAfterDiscard = func() { moment("once one was removed") }

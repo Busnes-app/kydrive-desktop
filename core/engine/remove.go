@@ -653,7 +653,8 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 		testStaged()
 	}
 	_, err = f.Seek(0, io.SeekStart)
-	if err != nil || !r.e.sameBytes(f, digest) || !isOpen(dir, last, f) {
+	// Asked last: that hash was long too.
+	if err != nil || !r.e.sameBytes(f, digest) || !isOpen(dir, last, f) || r.e.hold() != nil {
 		if err := r.unstage(dir, last, name, rel, why); err != nil {
 			return true, err // still recorded
 		}
