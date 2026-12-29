@@ -154,6 +154,70 @@ func TestASaveAtTheNameARemovalLeft(t *testing.T) {
 	}
 }
 
+// A write into the file before its last step is seen there: the file itself is kept, not a copy, for
+// which the disk can be too full.
+func TestAWriteBeforeTheLastStepOfARemoval(t *testing.T) {
+	v := setup(t, map[string]string{"Docs/a.txt": "first"})
+	was, err := os.Stat(v.path("Docs/a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testStaged = func() {
+		testStaged = nil
+		all, _ := filepath.Glob(v.path("Docs/" + asidePrefix + "*"))
+		for _, p := range all {
+			if err := os.WriteFile(p, []byte("written"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	defer func() { testStaged = nil }()
+	v.e.StartWipe()
+	kept := false
+	filepath.WalkDir(v.root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			now, err := os.Stat(p)
+			kept = kept || err == nil && os.SameFile(was, now) && now.Size() == int64(len("written"))
+		}
+		return nil
+	})
+	if !kept {
+		t.Errorf("not the same file: %q, %v", v.everywhere(), tree(t, v.root))
+	}
+}
+
+// Two saves meet a removal, one right after the other: neither replaces the other.
+func TestTwoSavesDuringARemoval(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		v := setup(t, map[string]string{"Docs/a.txt": "first"})
+		at, ran := v.leftDownload(), false
+		testBeforeDiscard = func() {
+			if there := !missing(at); there && !ran {
+				if ran = true; crash {
+					testStaged = func() { testStaged = nil; os.WriteFile(at, []byte("again"), 0o600); panic("crash") }
+				} else {
+					testStaged = func() { testStaged = nil; os.WriteFile(at, []byte("again"), 0o600) }
+				}
+				saveOver(t, at)
+			}
+		}
+		func() {
+			defer func() { testBeforeDiscard, testStaged = nil, nil; recover() }()
+			v.e.StartWipe()
+		}()
+		for range 3 {
+			if got := v.everywhere(); !ran || !slices.Contains(got, "saved") || !slices.Contains(got, "again") {
+				t.Fatalf("ran %v, crash %v: a save is gone: %q", ran, crash, got)
+			}
+			v.e.Memory = NewMemory()
+			v.e.StartWipe()
+		}
+		if as := v.asides(); len(as) != 0 {
+			t.Errorf("still aside: %v", as)
+		}
+	}
+}
+
 // A crash between the two keeps nothing twice: the next pass finds the file by its record.
 func TestACrashBeforeTheLastStepOfARemoval(t *testing.T) {
 	for how, tc := range map[string]struct {
