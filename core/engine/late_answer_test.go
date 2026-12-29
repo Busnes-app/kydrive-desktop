@@ -148,6 +148,12 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 			"another in its place, renamed again":       {all(write("Old/more.txt", "other"), rename("New", "Newer")), map[string]string{"a.txt": "first", "Newer/in.txt": "in", "Old/more.txt": "other"}, "Newer"},
 			"deleted":                                   {remove("New"), map[string]string{"a.txt": "first"}, ""},
 		}},
+		// The new name comes after the old one, so what is in the old place is met first.
+		"folder rename, further down": {"PUT", "/location", rename("Old", "Pub"), "Old", map[string]act{
+			"another in its place":                      {write("Old/in.txt", "other"), map[string]string{"a.txt": "first", "Pub/in.txt": "in", "Old/in.txt": "other"}, "Pub"},
+			"another in its place, with a folder in it": {write("Old/Deep/in.txt", "other"), map[string]string{"a.txt": "first", "Pub/in.txt": "in", "Pub/Deep/in.txt": "deep", "Old/Deep/in.txt": "other"}, "Pub"},
+			"another in its place, saved by an editor":  {all(replace("Pub/in.txt", "edited"), write("Old/more.txt", "other")), map[string]string{"a.txt": "first", "Pub/in.txt": "edited", "Old/more.txt": "other"}, "Pub"},
+		}},
 		"new version": {"POST", "/complete", write("a.txt", "second"), "a.txt", map[string]act{
 			"nothing":            {nil, map[string]string{"a.txt": "second"}, ""},
 			"edited":             {write("a.txt", "third"), map[string]string{"a.txt": "third"}, ""},
@@ -230,7 +236,7 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 					v.via(p.URL)
 					// What was moved is known to be elsewhere here, so nobody is asked about its old place.
 					unasked := func() {
-						if q := v.question(); name == "folder rename" && q.ID != "" {
+						if q := v.question(); strings.HasPrefix(name, "folder rename") && q.ID != "" {
 							t.Errorf("asked %+v", q)
 						}
 					}
@@ -303,6 +309,81 @@ func TestAnAnswerBeforeTheWorkIsDone(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// While the server has not said where a moved item is, what has its old place waits, listed: nothing
+// of it is sent into the moved folder, and nothing in that is deleted. Here the moved folder is in the
+// new one, so its own move waits as well.
+func TestAMovedFolderInTheOneInItsPlace(t *testing.T) {
+	v := setup(t, map[string]string{"Old/in.txt": "in", "Old/more.txt": "more", "keep.txt": "k"})
+	id := v.serverFolders()["Old"]
+	p := newEarly(t, v.r.URL())
+	v.via(p.URL)
+	p.mu.Lock()
+	p.method, p.path, p.busy = "PUT", "/location", true
+	p.mu.Unlock()
+	v.move("Old", "New")
+	v.e.Sync(t.Context())
+	v.write("Old/other.txt", "other")
+	v.move("New", "Old/New")
+	if err := os.Remove(v.path("Old/New/more.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		v.e.Sync(t.Context())
+		got := v.r.Paths(t, v.ws)
+		slices.Sort(got)
+		if want := []string{"Old/in.txt", "Old/more.txt", "keep.txt"}; !slices.Equal(got, want) || v.serverFolders()["Old"] != id {
+			t.Fatalf("the server has %v, want %v", got, want)
+		}
+		issues, err := v.e.DB.Issues()
+		if err != nil || !slices.ContainsFunc(issues, func(i Issue) bool { return strings.HasSuffix(i.Path, "Old") && i.Detail == sentWhy }) {
+			t.Fatalf("not listed: %v, %v", issues, err)
+		}
+	}
+	p.mu.Lock()
+	p.doLate()
+	p.mu.Unlock()
+	for range 4 {
+		v.e.Sync(t.Context())
+	}
+	got := v.r.Paths(t, v.ws)
+	slices.Sort(got)
+	if want := []string{"Old/New/in.txt", "Old/other.txt", "keep.txt"}; !slices.Equal(got, want) || v.serverFolders()["Old/New"] != id {
+		t.Fatalf("the server has %v in %v, want %v", got, v.serverFolders(), want)
+	}
+	if issues, err := v.e.DB.Issues(); err != nil || len(issues) != 0 {
+		t.Errorf("still listed: %v, %v", issues, err)
+	}
+}
+
+func (v *env) move(from, to string) {
+	v.t.Helper()
+	if err := os.Rename(v.path(from), v.path(to)); err != nil {
+		v.t.Fatal(err)
+	}
+}
+
+// Once the move is done, what has the old place is sent soon, not when something else changes.
+func TestWhatHasTheOldPlaceIsSentSoon(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "first"})
+	p := newEarly(t, v.r.URL())
+	v.via(p.URL)
+	p.mu.Lock()
+	p.method, p.path = "PUT", "/location"
+	p.mu.Unlock()
+	v.move("a.txt", "b.txt")
+	v.e.Sync(t.Context())
+	v.write("a.txt", "other")
+	v.e.Unsettled = false
+	v.e.Sync(t.Context()) // asks for the move again
+	if got := v.r.Paths(t, v.ws); !slices.Equal(got, []string{"b.txt"}) || !v.e.Unsettled {
+		t.Fatalf("the server has %v, unsettled %v", got, v.e.Unsettled)
+	}
+	v.e.Sync(t.Context())
+	if v.remote("a.txt") != "other" || v.remote("b.txt") != "first" {
+		t.Fatalf("the server has %v", v.r.Paths(t, v.ws))
 	}
 }
 
