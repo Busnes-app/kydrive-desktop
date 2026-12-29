@@ -593,12 +593,18 @@ func (e *Engine) sameAt(dir *os.Root, name, digest string) bool {
 // copy is deleted (a program that has it open writes).
 var testBeforeDiscard, testAfterDiscard func()
 
-// discard deletes the aside name in the open folder dir if its content is that of digest. A program
+// testStaged, set only by tests, runs once the file to delete has its last name.
+var testStaged func()
+
+// discard deletes the file name in the open folder dir if its content is that of digest. It is moved to
+// a fresh name first, recorded like any aside, and only the file that was read is deleted there: one
+// that a program put under name since goes back, or to Unsynced/ if name is taken again. A program
 // that has the file open can still write to it until it is gone: what it wrote since the check is read
 // from the deleted file, which stays open here, and kept in Unsynced/ as rel. If that cannot take it,
 // it is written back as name, still recorded, and not reported the same. Only a disk too full for a
 // second copy can keep neither: to demand the room first would leave no way to free it.
 func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same bool, err error) {
+	db, id := r.e.DB, r.w.ID
 	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() {
 		return false, nil
 	}
@@ -613,7 +619,31 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 	if testBeforeDiscard != nil {
 		testBeforeDiscard()
 	}
-	if err := dir.Remove(name); err != nil {
+	last := asidePrefix + crand.Text()
+	in := path.Dir(rel)
+	lr := path.Join(in, last)
+	if was := db.Get(replacedKey(id, path.Join(in, name))); was != "" {
+		if err := db.Set(replacedKey(id, lr), was); err != nil {
+			return true, err
+		}
+	}
+	if err := db.PutAside(id, lr, rel, markRoot(r.root), fileID(dir, name)); err != nil {
+		return true, errors.Join(err, db.DropAside(id, lr))
+	}
+	if err := dir.Rename(name, last); err != nil {
+		return true, errors.Join(err, db.DropAside(id, lr))
+	}
+	if testStaged != nil {
+		testStaged()
+	}
+	_, err = f.Seek(0, io.SeekStart)
+	if err != nil || !r.e.sameBytes(f, digest) || !isOpen(dir, last, f) {
+		if err := r.unstage(dir, last, name, rel, why); err != nil {
+			return true, err // still recorded
+		}
+		return false, db.DropAside(id, lr)
+	}
+	if err := dir.Remove(last); err != nil {
 		return true, err
 	}
 	if testAfterDiscard != nil {
@@ -628,13 +658,39 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
 		err = r.e.toUnsynced(r.root, r.w, rel, why, func(to *os.Root, base string) error { return copyNew(f, to, base) })
 		if err != nil && copyNew(f, dir, name) == nil {
-			return false, nil
+			return false, db.DropAside(id, lr)
 		}
 	}
 	if err != nil {
-		return true, fmt.Errorf("%s changed while it was being removed, or could not be read again, and the change could not be kept: %w", path.Join(r.w.Dir, rel), err)
+		err = fmt.Errorf("%s changed while it was being removed, or could not be read again, and the change could not be kept: %w", path.Join(r.w.Dir, rel), err)
 	}
-	return true, nil
+	return true, errors.Join(err, db.DropAside(id, lr))
+}
+
+// isOpen reports that the file name in the open folder dir is the open file f.
+func isOpen(dir *os.Root, name string, f *os.File) bool {
+	a, err := dir.Lstat(name)
+	b, ferr := f.Stat()
+	return err == nil && ferr == nil && os.SameFile(a, b)
+}
+
+// unstage gives the file last, which discard does not delete, its name back, never replacing what is
+// there: then it goes to Unsynced/. An aside's name is only this app's, so there a look is enough on a
+// disk without a safe move.
+func (r *remover) unstage(dir *os.Root, last, name, rel, why string) error {
+	err := giveBack(dir, last, name)
+	if err == nil {
+		return nil
+	}
+	if strings.HasPrefix(name, asidePrefix) && missingIn(dir, name) {
+		return dir.Rename(last, name)
+	}
+	return r.e.unsynced(r.root, dir, r.w, last, rel, why)
+}
+
+func missingIn(dir *os.Root, name string) bool {
+	_, err := dir.Lstat(name)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // copyNew writes the content of f to the new file base in the open folder to, which has that name

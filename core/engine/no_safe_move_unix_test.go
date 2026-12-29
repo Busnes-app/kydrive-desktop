@@ -4,6 +4,7 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -248,6 +249,41 @@ func TestASaveOnADiskWithoutASafeMove(t *testing.T) {
 				}
 				if v.remote("a.txt") != "second" {
 					t.Errorf("the server has %q", v.remote("a.txt"))
+				}
+			})
+		}
+	}
+}
+
+// Nor does a removal there delete a file that took the name of the one it read.
+func TestARemovalOnADiskWithoutASafeMove(t *testing.T) {
+	for _, links := range []bool{true, false} {
+		for _, temp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("links %v, temp %v", links, temp), func(t *testing.T) {
+				v := setup(t, map[string]string{"Docs/a.txt": "first"})
+				pattern := asidePrefix + "*"
+				if temp {
+					v.leftDownload()
+					pattern = ".kydrive-*.tmp"
+				}
+				moving(t, false, nil, nil)
+				if !links {
+					unlinkable(t)
+				}
+				ran := false
+				testBeforeDiscard = func() {
+					if all, _ := filepath.Glob(v.path("Docs/" + pattern)); len(all) == 1 {
+						testBeforeDiscard, ran = nil, true
+						saveOver(t, all[0])
+					}
+				}
+				defer func() { testBeforeDiscard = nil }()
+				for range 3 {
+					v.e.Memory = NewMemory()
+					v.e.StartWipe()
+					if got := v.everywhere(); !ran || !slices.Contains(got, "saved") {
+						t.Fatalf("ran %v; the save is gone: %q", ran, got)
+					}
 				}
 			})
 		}
