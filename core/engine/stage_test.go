@@ -38,13 +38,19 @@ func (v *env) leftDownload() string {
 	return at
 }
 
-// saveOver saves as an editor does: a new file renamed over p.
+// saveOver saves as an editor does: a new file renamed over p. Through an os.Root, as on Windows
+// os.Rename does not replace a file the app has open, but a program that asks for POSIX rules can.
 func saveOver(t *testing.T, p string) {
 	t.Helper()
 	if err := os.WriteFile(p+"~", []byte("saved"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(p+"~", p); err != nil {
+	dir, err := os.OpenRoot(filepath.Dir(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err := dir.Rename(filepath.Base(p)+"~", filepath.Base(p)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -162,6 +168,7 @@ func TestAWriteBeforeTheLastStepOfARemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	os.SameFile(was, was) // Windows looks its ID up only now, by a path that is gone later
 	testStaged = func() {
 		testStaged = nil
 		all, _ := filepath.Glob(v.path("Docs/" + asidePrefix + "*"))
