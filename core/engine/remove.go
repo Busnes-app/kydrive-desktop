@@ -416,7 +416,8 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	if madeTemp.MatchString(name) {
 		same, err := r.temp(dir, name, rel, r.why)
 		if !same {
-			err = r.unsynced(dir, name, rel, r.why)
+			// Its name was hidden, so it never stays, and the person is told the new one.
+			err = e.keepAside(r.root, dir, w, name, rel, r.why, notACopy, true)
 		}
 		if err != nil {
 			return err
@@ -696,9 +697,11 @@ const (
 	whileRemoved  = "saved while it was being removed"
 	whileReplaced = "saved while a newer version took its place"
 	afterACrash   = "interrupted while being removed"
+	notACopy      = "a hidden file that is no copy of one on the server"
 )
 
-// keepAside moves an aside in the open folder dir that is the user's and has no way back to its name to
+// keepAside moves an aside (or a hidden temp file) in the open folder dir that is the user's and has no
+// way back to its name to
 // Unsynced/ as rel, lists it with why and tells the person where it is; how says what happened. A disk
 // without a safe move refuses that. With must it is then renamed to a random name there that a person
 // sees: this app alone knows the name it has, and nobody else picks the new one.

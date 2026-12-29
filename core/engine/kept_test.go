@@ -173,4 +173,7 @@ func TestAStrangeTempIsKeptInSight(t *testing.T) {
 	if got := tree(t, v.root); !slices.Equal(got, want) {
 		t.Fatalf("%v, want %v", got, want)
 	}
+	for _, content := range []string{"mine", "%PDF-1.4 mine", "too", "as well"} {
+		v.keptInSight(content)
+	}
 }

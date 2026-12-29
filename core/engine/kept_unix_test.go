@@ -42,6 +42,17 @@ func TestAFileWhoseNameIsTakenIsKeptInSightWithoutASafeMove(t *testing.T) {
 	}
 }
 
+// A hidden temp file that is not the app's own does not stay hidden on such a disk either.
+func TestAStrangeTempIsKeptInSightWithoutASafeMove(t *testing.T) {
+	v := setup(t, map[string]string{"Docs/a.txt": "first"})
+	v.write("Docs/.kydrive-7.tmp", "mine")
+	moving(t, false, nil, nil)
+	if err := v.e.StartWipe(); err != nil {
+		t.Fatal(err)
+	}
+	v.keptInSight("mine")
+}
+
 // What a program writes into a copy that is already deleted is kept in Unsynced/, and told.
 func TestAWriteAfterARemovalIsTold(t *testing.T) {
 	for _, temp := range []bool{false, true} {
