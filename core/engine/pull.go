@@ -1014,14 +1014,17 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	id, ct := inode(tmp.Name(), tfi), ctime(tmp.Name(), tfi)
-	rename := os.Rename
+	done := func() error {
+		syncDir(filepath.Dir(p))
+		return e.record(w, f, rel, tfi, id, ct)
+	}
 	if fi, err := os.Lstat(p); err == nil {
 		old, err := e.DB.Item(f.ID)
 		if err != nil {
 			return err
 		}
 		// Never opened unless a regular file: a FIFO put there would block the hash.
-		if old == nil || old.Path != rel || old.State != "synced" || !fi.Mode().IsRegular() || !e.sameContent(p, old.Digest) {
+		if old == nil || old.Path != rel || old.State != "synced" || !fi.Mode().IsRegular() {
 			_, err := e.DB.AddRetry(w.ID, f) // changed meanwhile; the next pass decides again
 			return err
 		}
@@ -1029,12 +1032,16 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 			_, err := e.DB.AddRetry(w.ID, f) // back meanwhile; the next pass keeps it in Unsynced/
 			return err
 		}
-	} else if errors.Is(err, fs.ErrNotExist) {
-		rename = placeNew
-	} else {
+		if err := e.replace(w, rel, tmp.Name(), old.Digest, done); errors.Is(err, errChanged) {
+			_, err := e.DB.AddRetry(w.ID, f)
+			return err
+		} else {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := rename(tmp.Name(), p); errors.Is(err, errNoSafeMove) {
+	if err := placeNew(tmp.Name(), p); errors.Is(err, errNoSafeMove) {
 		return e.unplaced(w, f, rel)
 	} else if errors.Is(err, fs.ErrExist) {
 		_, err := e.DB.AddRetry(w.ID, f) // taken meanwhile; the next pass decides again
@@ -1042,8 +1049,7 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	} else if err != nil {
 		return err
 	}
-	syncDir(filepath.Dir(p))
-	return e.record(w, f, rel, tfi, id, ct)
+	return done()
 }
 
 // placeNew gives tmp, a finished copy this app made, the free name p in one step: by a rename that

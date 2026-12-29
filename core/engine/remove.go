@@ -442,6 +442,121 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	return errors.Join(r.forget(rel), e.DB.DropAside(w.ID, ar))
 }
 
+// errChanged is a synced copy that was edited, or replaced, before a download took its place.
+var errChanged = errors.New("changed meanwhile")
+
+// testBeforeReplace, set only by tests, runs once the copy a download replaces was read and found
+// unchanged.
+var testBeforeReplace func()
+
+// replace puts tmp, a finished download beside the synced copy at rel, in its place, and has done
+// record it. The copy is moved aside first, under a recorded name (see file), and tmp gets the free
+// name without replacing anything: a save that lands at any moment is under the name, back under it,
+// or in Unsynced/. It is errChanged if there was one before tmp had the name, which then has not. A
+// disk that can give no name in one step has nothing better than a plain rename right after a look.
+func (e *Engine) replace(w Workspace, rel, tmp, digest string, done func() error) error {
+	root, top, err := e.openFolder(w)
+	defer func() { closeAll(root, top) }()
+	if err != nil {
+		return err
+	}
+	dir, err := down(top, path.Dir(rel), nil)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	name, p := path.Base(rel), filepath.Join(filepath.Dir(tmp), path.Base(rel))
+	fi, err := dir.Lstat(name)
+	id := fileID(dir, name)
+	if err != nil || !fi.Mode().IsRegular() || !e.sameAt(dir, name, digest) {
+		return errChanged
+	}
+	if testBeforeReplace != nil {
+		testBeforeReplace()
+	}
+	// same: the file at n is the one that was read, as it was then.
+	same := func(n string) bool {
+		now, err := dir.Lstat(n)
+		return err == nil && now.Mode().IsRegular() && now.Size() == fi.Size() && now.ModTime().Equal(fi.ModTime()) && fileID(dir, n) == id
+	}
+	ready := strings.TrimSuffix(tmp, ".tmp") + "-probe.tmp"
+	defer os.Remove(ready)
+	if err := placeNew(tmp, ready); errors.Is(err, errNoSafeMove) {
+		if !same(name) {
+			return errChanged
+		}
+		if err := os.Rename(tmp, p); err != nil {
+			return err
+		}
+		return done()
+	} else if err != nil {
+		return err
+	}
+	// Not canceled with the pass: it ends as one.
+	r := &remover{e: &Engine{DB: e.DB, Root: e.Root}, w: w, root: root}
+	aside := fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano())
+	ar := path.Join(path.Dir(rel), aside)
+	if err := e.DB.PutAside(w.ID, ar, rel, markRoot(root), id); err != nil {
+		return err
+	}
+	defer e.unmarkRoot(root)
+	if err := dir.Rename(name, aside); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = errChanged // deleted meanwhile
+		}
+		return errors.Join(err, e.DB.DropAside(w.ID, ar))
+	}
+	if testAfterAside != nil {
+		testAfterAside()
+	}
+	err = errChanged
+	if same(aside) {
+		if err = placeNew(ready, p); err == nil {
+			err = done()
+			// Read again: a program that had it open can have written to it since.
+			if same, derr := r.discard(dir, aside, rel, digest, neverWhy); same {
+				return errors.Join(err, derr, e.DB.DropAside(w.ID, ar))
+			}
+		} else if errors.Is(err, fs.ErrExist) {
+			err = errChanged // saved under the free name
+		}
+	}
+	// Still aside: back under its name, or in Unsynced/ if another has that.
+	if berr := giveBack(dir, aside, name); berr != nil {
+		if errors.Is(berr, fs.ErrExist) {
+			if same, derr := r.discard(dir, aside, rel, digest, neverWhy); same {
+				return errors.Join(err, derr, e.DB.DropAside(w.ID, ar))
+			}
+			berr = e.unsynced(root, dir, w, aside, rel, neverWhy)
+		}
+		if berr != nil {
+			return errors.Join(err, berr) // still recorded: recoverAsides, or held, goes on
+		}
+	}
+	return errors.Join(err, e.DB.DropAside(w.ID, ar))
+}
+
+// giveBack is putBack, on a disk without its rename by a link: the aside's name is only this app's.
+func giveBack(dir *os.Root, aside, name string) error {
+	err := putBack(dir, aside, name)
+	if errors.Is(err, errNoSafeMove) {
+		if err = dir.Link(aside, name); err == nil {
+			err = dir.Remove(aside)
+		}
+	}
+	return err
+}
+
+// sameAt is sameContent of the file name in the open folder dir.
+func (e *Engine) sameAt(dir *os.Root, name, digest string) bool {
+	f, err := dir.Open(name)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return e.sameBytes(f, digest)
+}
+
 // testBeforeDiscard and testAfterDiscard, set only by tests, run right before and after a checked
 // copy is deleted (a program that has it open writes).
 var testBeforeDiscard, testAfterDiscard func()
