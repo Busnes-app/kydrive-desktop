@@ -569,11 +569,14 @@ func (e *Engine) replace(w Workspace, rel, tmp, digest string, done func() error
 	return errors.Join(err, e.DB.DropAside(w.ID, ar))
 }
 
+// linkIn makes a hard link in an open folder; tests take it away.
+var linkIn = (*os.Root).Link
+
 // giveBack is putBack, on a disk without its rename by a link: the aside's name is only this app's.
 func giveBack(dir *os.Root, aside, name string) error {
 	err := putBack(dir, aside, name)
 	if errors.Is(err, errNoSafeMove) {
-		if err = dir.Link(aside, name); err == nil {
+		if err = linkIn(dir, aside, name); err == nil {
 			err = dir.Remove(aside)
 		}
 	}
@@ -761,7 +764,7 @@ func copyNew(f *os.File, to *os.Root, base string) error {
 	if !errors.Is(err, errNoSafeMove) {
 		return err
 	}
-	if err = to.Link(tmp, base); err == nil || errors.Is(err, fs.ErrExist) {
+	if err = linkIn(to, tmp, base); err == nil || errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	return writeNew(f, to, base)
