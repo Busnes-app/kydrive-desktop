@@ -19,9 +19,10 @@ import (
 
 // unlinkable makes the disk one without hard links, as exFAT and FAT are.
 func unlinkable(t *testing.T) {
-	old := linkNew
-	t.Cleanup(func() { linkNew = old })
+	old, in := linkNew, linkIn
+	t.Cleanup(func() { linkNew, linkIn = old, in })
 	linkNew = func(_, _ string) error { return syscall.EPERM }
+	linkIn = func(*os.Root, string, string) error { return syscall.EPERM }
 }
 
 // A disk without a rename that refuses a taken name but with hard links (NFS): downloads, added

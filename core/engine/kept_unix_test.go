@@ -5,6 +5,7 @@ package engine
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -79,4 +80,31 @@ func TestAWriteAfterARemovalIsTold(t *testing.T) {
 		}
 		v.keptInSight("written late")
 	}
+}
+
+// A file saved over the one that is being deleted, on a disk that can give it no name back: the removal
+// moves it to Unsynced/ and is done.
+func TestASaveWithoutAWayBackIsKeptInSight(t *testing.T) {
+	v := setup(t, map[string]string{"Docs/a.txt": "first"})
+	moving(t, false, nil, nil)
+	unlinkable(t)
+	testStaged = func() { testStaged = nil; saveOver(t, v.path("Docs/"+lastAside(v))) }
+	defer func() { testStaged = nil }()
+	if err := v.e.StartWipe(); err != nil {
+		t.Fatal(err)
+	}
+	v.keptInSight("saved")
+	if as := v.asides(); len(as) != 0 {
+		t.Errorf("still aside: %v", as)
+	}
+}
+
+// lastAside is the name of the only aside in Docs/.
+func lastAside(v *env) string {
+	v.t.Helper()
+	all, _ := filepath.Glob(v.path("Docs/" + asidePrefix + "*"))
+	if len(all) != 1 {
+		v.t.Fatalf("asides: %q", all)
+	}
+	return filepath.Base(all[0])
 }
