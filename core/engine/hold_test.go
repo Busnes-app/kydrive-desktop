@@ -220,6 +220,7 @@ func TestEachChangeAsksByItself(t *testing.T) {
 	files := map[string]string{"a.txt": "a", "Old/A/x.txt": "x", "Old/B/y.txt": "y", "Old/in.txt": "in", "Old/on.txt": "on"}
 	pass := func(v *env) error { return v.e.Sync(v.t.Context()) }
 	gone := func(rel string) func(*env) { return func(v *env) { v.r.Remove(v.t, v.ws, rel) } }
+	newer := func(v *env) { v.r.Put(v.t, v.ws, "a.txt", []byte("newer")) }
 	aside := func(v *env) { v.crashAside("a.txt") }
 	add := func(v *env) error {
 		from := filepath.Join(v.t.TempDir(), "added.txt")
@@ -254,6 +255,8 @@ func TestEachChangeAsksByItself(t *testing.T) {
 			}
 			return v.e.keepLeftover(w, root, dir, "a.txt", "a.txt")
 		}, "keepLeftover", 1, false, false},
+		"a new version":           {newer, pass, "replace", 1, false, false},
+		"a new version, in place": {newer, pass, "replace", 2, false, true},
 		// One no ends it, also if the next answer would be yes.
 		"the next file":   {gone("Old"), pass, "file", 1, true, false},
 		"the next folder": {gone("Old"), pass, "drop", 1, true, true},
@@ -287,10 +290,14 @@ func TestEachChangeAsksByItself(t *testing.T) {
 			if !errors.Is(err, refused) {
 				t.Errorf("it went on, and ended with %v", err)
 			}
+			// Add and a download take their own copy away.
+			then = slices.DeleteFunc(then, func(p string) bool { return strings.Contains(p, ".tmp ") })
 			if !c.done && !slices.Equal(was, then) {
 				t.Errorf("changed before it asked:\n%v\n%v", was, then)
 			}
-			then = slices.DeleteFunc(then, func(p string) bool { return strings.Contains(p, ".tmp ") }) // Add takes its copy away
+			if c.asks == "replace" {
+				then = was // what it had moved aside has its name again
+			}
 			if now := everythingIn(t, v.root); !slices.Equal(then, now) {
 				t.Errorf("changed after the no:\n%v\n%v", then, now)
 			}
