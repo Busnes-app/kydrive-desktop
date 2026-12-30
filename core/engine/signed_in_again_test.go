@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -83,26 +84,72 @@ func TestSignedInAgainStillUnchoosesAndWipes(t *testing.T) {
 	}
 }
 
-// Marking after a sign-in is all or none: a failure part way leaves no workspace marked, so
-// SignIn fails and no credential is activated with a half-marked state.
+// Marking after a sign-in is all or none, across workspaces: a failure on one leaves none
+// marked, so SignIn fails and no credential is activated with a half-marked state. A leaving
+// binding is marked too.
 func TestSignedInAgainMarksAllOrNone(t *testing.T) {
 	v := setup(t, map[string]string{"a.txt": "a"})
-	if _, err := v.e.DB.db.Exec(`CREATE TRIGGER fail_mark BEFORE UPDATE OF head_back ON items BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
+	err := errors.Join(v.e.DB.PutWorkspace(Workspace{ID: "second", Name: "Second", Dir: "Second"}),
+		v.e.DB.SetLeaving("second", causeUnchoose),
+		v.e.DB.PutItem(Item{ID: "f", Workspace: "second", Path: "f.txt", Kind: "file", State: "synced"}))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := v.e.DB.SignedInAgain(); err == nil {
-		t.Fatal("marking did not fail")
+	marked := func(ws string) (bool, int) {
+		var n int
+		if err := v.e.DB.db.QueryRow(`SELECT count(*) FROM items WHERE workspace=? AND head_back=1`, ws).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return v.e.DB.Get(headBackKey(ws)) != "", n
 	}
-	if got := v.e.DB.Get(headBackKey(v.ws)); got != "" {
-		t.Fatalf("workspace marked after a failed marking: %q", got)
-	}
-	if _, err := v.e.DB.db.Exec(`DROP TRIGGER fail_mark`); err != nil {
-		t.Fatal(err)
+	for _, failOn := range []string{v.ws, "second"} {
+		if _, err := v.e.DB.db.Exec(`CREATE TRIGGER fail_mark BEFORE UPDATE OF head_back ON items WHEN NEW.workspace='` + failOn + `' BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.e.DB.SignedInAgain(); err == nil {
+			t.Fatalf("marking did not fail on %s", failOn)
+		}
+		for _, ws := range []string{v.ws, "second"} {
+			if key, n := marked(ws); key || n != 0 {
+				t.Fatalf("failing on %s left %s marked: key %v, items %d", failOn, ws, key, n)
+			}
+		}
+		if _, err := v.e.DB.db.Exec(`DROP TRIGGER fail_mark`); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := v.e.DB.SignedInAgain(); err != nil {
 		t.Fatal(err)
 	}
-	if v.e.DB.Get(headBackKey(v.ws)) == "" {
-		t.Fatal("workspace not marked")
+	for _, ws := range []string{v.ws, "second"} {
+		if key, n := marked(ws); !key || n == 0 {
+			t.Fatalf("%s not marked: key %v, items %d", ws, key, n)
+		}
+	}
+}
+
+// A workspace left leaving by an unchoose that could not finish, chosen again after a new
+// sign-in, keeps what the server lacks or has in another version.
+func TestSignedInAgainKeepsALeavingWorkspaceChosenAgain(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, map[string]string{"a.txt": "v1", "b.txt": "b"})
+	if err := v.e.DB.SetLeaving(v.ws, causeUnchoose); err != nil {
+		t.Fatal(err)
+	}
+	f.Remove(t, v.ws, "b.txt")
+	f.restoreFile(t, v.ws, "a.txt", "older", 0)
+	if err := v.e.DB.SignedInAgain(); err != nil {
+		t.Fatal(err)
+	}
+	v.restart()
+	if err := v.e.Choose(context.Background(), []string{v.ws}); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	if v.exists("b.txt") || v.kept("b.txt") != "b" {
+		t.Fatalf("b.txt was not kept in Unsynced/: here %v, kept %q", v.exists("b.txt"), v.kept("b.txt"))
+	}
+	if v.kept("a.txt") != "v1" || v.read("a.txt") != "older" {
+		t.Fatalf("a.txt: kept %q, here %q", v.kept("a.txt"), v.read("a.txt"))
 	}
 }
