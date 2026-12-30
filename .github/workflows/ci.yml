@@ -105,7 +105,7 @@ jobs:
         os: [windows-latest, macos-latest]
     if: github.event.pull_request.draft != true
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 35 # the Windows tests may take 25 minutes, plus setup
     defaults:
       run:
         working-directory: core
