@@ -22,9 +22,17 @@ var errCredentialUnread = errors.New("the saved " + brand.Name + " credential is
 var errDamaged = errors.New("the keyring's " + brand.Name + " credential is damaged; sign in again")
 
 func storeCredential(server, token string, key *api.SigningKey, pin api.Pin) error {
+	v, err := credentialValue(token, key, pin)
+	if err != nil {
+		return err
+	}
+	return ringSet(server, v)
+}
+
+func credentialValue(token string, key *api.SigningKey, pin api.Pin) (string, error) {
 	if token == "" {
 		if key != nil {
-			return errDamaged
+			return "", errDamaged
 		}
 		token = "-" // revoked: retain only the held pin (or known legacy absence of one)
 	}
@@ -35,7 +43,7 @@ func storeCredential(server, token string, key *api.SigningKey, pin api.Pin) err
 			var err error
 			enc, err = key.MarshalKeyring()
 			if err != nil {
-				return err
+				return "", err
 			}
 		}
 		v += " " + enc
@@ -46,7 +54,7 @@ func storeCredential(server, token string, key *api.SigningKey, pin api.Pin) err
 			v += " " + pin.IdentityKeyHybridID
 		}
 	}
-	return migrationSet(keyringService, server, v)
+	return v, nil
 }
 
 func dash(s string) string {
@@ -60,7 +68,7 @@ func dash(s string) string {
 // that has not pinned a leaf yet. A token field of "-" is a revoked, pin-only
 // record: it returns no token or key, including for known unpinned legacy links.
 func loadCredential(server string) (string, *api.SigningKey, api.Pin, error) {
-	v, err := keyring.Get(keyringService, server)
+	v, err := ask(nil, func() (string, error) { return keyring.Get(keyringService, server) })
 	if err != nil {
 		return "", nil, api.Pin{}, err
 	}

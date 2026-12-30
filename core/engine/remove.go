@@ -236,7 +236,9 @@ func (r *remover) folder(dir *os.Root, rel string) error {
 		if err := r.e.canceled(); err != nil {
 			return err
 		}
-		if err := r.entry(dir, name, path.Join(rel, name)); err != nil {
+		if err := r.entry(dir, name, path.Join(rel, name)); isNotHeld(err) {
+			return err
+		} else if err != nil {
 			r.keep(rel)
 			failed = errors.Join(failed, err)
 		}
@@ -411,6 +413,9 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 		}
 	}
 	if osJunk(name) {
+		if err := e.hold(); err != nil {
+			return err
+		}
 		return dir.Remove(name)
 	}
 	if madeTemp.MatchString(name) {
@@ -446,6 +451,9 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	// after the check is never deleted. Not a .tmp name: one left by a crash is kept like any
 	// unsynced file, never discarded. Its real path is recorded first, so one a crash leaves
 	// aside gets its name back.
+	if err := e.hold(); err != nil { // the hash was long
+		return err
+	}
 	aside := fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano())
 	ar := path.Join(path.Dir(rel), aside)
 	// Without a mark (a full disk) the removal goes on: it may be what frees the space.
@@ -509,6 +517,9 @@ func (e *Engine) replace(w Workspace, rel, tmp, digest string, done func() error
 		now, err := dir.Lstat(n)
 		return err == nil && now.Mode().IsRegular() && now.Size() == fi.Size() && now.ModTime().Equal(fi.ModTime()) && fileID(dir, n) == id
 	}
+	if err := e.hold(); err != nil { // the download was long, and so was the hash
+		return err
+	}
 	ready := strings.TrimSuffix(tmp, ".tmp") + "-probe.tmp"
 	defer os.Remove(ready)
 	if err := placeNew(tmp, ready); errors.Is(err, errNoSafeMove) {
@@ -523,7 +534,7 @@ func (e *Engine) replace(w Workspace, rel, tmp, digest string, done func() error
 		return err
 	}
 	// Not canceled with the pass: it ends as one.
-	r := &remover{e: &Engine{DB: e.DB, Root: e.Root}, w: w, root: root}
+	r := &remover{e: &Engine{DB: e.DB, Root: e.Root, Hold: e.Hold}, w: w, root: root}
 	aside := fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano())
 	ar := path.Join(path.Dir(rel), aside)
 	if err := e.DB.Set(replacedKey(w.ID, ar), digest); err != nil {
@@ -543,7 +554,9 @@ func (e *Engine) replace(w Workspace, rel, tmp, digest string, done func() error
 		testAfterAside()
 	}
 	err = errChanged
-	if same(aside) {
+	if herr := e.hold(); herr != nil {
+		err = herr // back under its name
+	} else if same(aside) {
 		if err = placeNew(ready, p); err == nil {
 			err = done()
 			// Read again: a program that had it open can have written to it since.
@@ -623,6 +636,9 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 	if testBeforeDiscard != nil {
 		testBeforeDiscard()
 	}
+	if r.e.hold() != nil { // the hash was long; file puts it back under its name
+		return false, nil
+	}
 	last := asidePrefix + crand.Text()
 	in := path.Dir(rel)
 	lr := path.Join(in, last)
@@ -641,7 +657,8 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 		testStaged()
 	}
 	_, err = f.Seek(0, io.SeekStart)
-	if err != nil || !r.e.sameBytes(f, digest) || !isOpen(dir, last, f) {
+	// Asked last: that hash was long too.
+	if err != nil || !r.e.sameBytes(f, digest) || !isOpen(dir, last, f) || r.e.hold() != nil {
 		if err := r.unstage(dir, last, name, rel, why); err != nil {
 			return true, err // still recorded
 		}
@@ -841,6 +858,9 @@ func (r *remover) sweep(top *os.Root) error {
 			err = r.drop(in, path.Base(b.rel), b)
 			in.Close()
 		}
+		if isNotHeld(err) {
+			return err
+		}
 		if r.waits == nil && !r.whole && errors.Is(err, fs.ErrNotExist) {
 			err = nil
 		} else if r.whole {
@@ -898,6 +918,9 @@ func (r *remover) drop(in *os.Root, name string, b beenIn) error {
 	if testBeforeDrop != nil {
 		testBeforeDrop(at)
 	}
+	if err := r.e.hold(); err != nil {
+		return err
+	}
 	err := dropFolder(in, name, b.fi)
 	if errors.Is(err, errSwapped) || errors.Is(err, errNoFolder) {
 		return fmt.Errorf("%s: %w", at, err)
@@ -950,6 +973,9 @@ func (e *Engine) unsynced(root, dir *os.Root, w Workspace, name, rel, why string
 
 // unsyncedAt is unsynced and says where the file is now, "" if it was not moved.
 func (e *Engine) unsyncedAt(root, dir *os.Root, w Workspace, name, rel, why string) (string, error) {
+	if err := e.hold(); err != nil {
+		return "", err
+	}
 	return e.toUnsynced(root, w, seenRel(dir, name, rel), why, func(to *os.Root, base string) error { return renameNewTo(dir, name, to, base) })
 }
 
@@ -1049,6 +1075,9 @@ func (e *Engine) recoverAsides(w Workspace, only bool) error {
 func (e *Engine) recoverIn(root, dir *os.Root, w Workspace, only bool) error {
 	asides, err := e.DB.Asides(w.ID)
 	if err != nil || len(asides) == 0 {
+		return err
+	}
+	if err := e.hold(); err != nil {
 		return err
 	}
 	defer e.unmarkRoot(root)
@@ -1157,7 +1186,7 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 	case !gone && !known && !e.sameAside(w, ar, fileID(in, path.Base(ar)), !other && here()):
 		return e.elsewhere(w, r) // a copy of the one left aside, which can hold a newer edit
 	case e.wasReplaced(root, in, w, ar, r):
-	case putBack(in, path.Base(ar), path.Base(r)) == nil:
+	case e.hold() == nil && putBack(in, path.Base(ar), path.Base(r)) == nil:
 		e.warn("%s was put back after an interrupted removal", r)
 		err = e.DB.DropIssue(w.ID, path.Join(w.Dir, r), asideGoneWhy(ar))
 	default:

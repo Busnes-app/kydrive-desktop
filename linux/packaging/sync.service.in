@@ -1,9 +1,9 @@
 [Unit]
-Description=Krotri Drive sync core
+Description=@KY_NAME@ sync core
 After=graphical-session.target
 
 [Service]
-ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/kydrive-sync
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/@KY_CORE@
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=yes

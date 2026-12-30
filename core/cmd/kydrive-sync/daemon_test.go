@@ -51,7 +51,7 @@ func start(t *testing.T, srv *httptest.Server) (*daemon, func(method string, par
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go d.serve(ctx, ln)
-	t.Cleanup(func() { cancel(); ln.Close(); d.db.Close(); d.lock.Close() })
+	t.Cleanup(func() { cancel(); ln.Close(); d.close(); d.lock.Close() })
 	return d, func(method string, params, out any) error {
 		b, _ := json.Marshal(params)
 		var raw json.RawMessage
@@ -139,7 +139,7 @@ func TestStateFolderIsOwnerOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.db.Close()
+	defer d.close()
 	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Errorf("mode %v, %v", fi.Mode().Perm(), err)
 	}
@@ -178,7 +178,7 @@ func TestTokenOnlyInKeyring(t *testing.T) {
 	if err := ctl("Status", struct{}{}, &st); err != nil || !st.Linked || st.Server != srv.URL {
 		t.Fatalf("status %+v, %v", st, err)
 	}
-	d.db.Close()
+	d.close()
 	for _, dir := range []string{d.dir, d.root, filepath.Dir(d.sock)} {
 		filepath.WalkDir(dir, func(p string, e os.DirEntry, err error) error {
 			if err == nil && e.Type().IsRegular() {
@@ -331,7 +331,7 @@ func TestSecondDaemonRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.db.Close()
+	defer other.close()
 	if ln, err := other.listen(); err == nil {
 		ln.Close()
 		t.Fatal("a second daemon took over the socket")
@@ -367,7 +367,7 @@ func TestSecondDaemonOnSameStateRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.db.Close()
+	defer other.close()
 	if ln, err := other.listen(); err == nil {
 		ln.Close()
 		t.Fatal("a second daemon started on the same state")

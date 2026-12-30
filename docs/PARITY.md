@@ -6,7 +6,7 @@ works offline. "Needs a server call" means the sync core has no such call today.
 
 | Function | Linux | Notes |
 |---|---|---|
-| Sign in with Krotri Account | Done | In the browser |
+| Sign in with Krotri Account | Done | In the browser, in the separate Krotri Drive app |
 | Link to a self-hosted server | Done | In the browser, by address; Android scans a code |
 | Several accounts at once | Done | Android holds one |
 | Browse workspaces and folders | Done | Workspaces you chose to sync |

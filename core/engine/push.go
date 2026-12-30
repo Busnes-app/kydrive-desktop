@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -228,7 +229,16 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 	if err != nil {
 		return err
 	}
+	taken, err := e.taken(w, items, entries)
+	if err != nil {
+		return err
+	}
 	see := e.sight(w, root, items, entries)
+	for _, it := range items {
+		if taken[it.ID] && it.Kind == "folder" { // the synced one is known to be elsewhere, with all in it
+			maps.DeleteFunc(see.folders, func(rel string, _ Item) bool { return rel == it.Path || strings.HasPrefix(rel, it.Path+"/") })
+		}
+	}
 	ws.see = see
 	if err := see.settle(entries, ws.held); err != nil {
 		return err
@@ -240,10 +250,26 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 			return err
 		}
 	}
-	gone, err := e.gone(w, entries)
+	gone, err := e.gone(w, entries, taken)
 	if err != nil {
 		return err
 	}
+	at, inodes := map[string]bool{}, map[uint64]bool{}
+	for _, n := range entries {
+		at[n.rel], inodes[n.inode] = n.dir(), true
+	}
+	for _, it := range items {
+		if taken[it.ID] {
+			if n := slices.IndexFunc(entries, func(n entry) bool { return n.rel == it.Path }); entries[n].inode == it.LocalInode {
+				delete(inodes, it.LocalInode) // the number went to the new file
+			}
+		}
+	}
+	open, byPath, err := e.openRequests(w, at, taken)
+	if err != nil {
+		return err
+	}
+	later := map[string]string{} // what has the place of a taken item, and all in it: by path, the item's ID
 	for _, n := range entries {
 		if err := e.canceled(); err != nil {
 			return err
@@ -252,10 +278,19 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 		if err != nil {
 			return err
 		}
+		if id, in := later[path.Dir(n.rel)]; in {
+			later[n.rel] = id
+			continue
+		} else if it != nil && taken[it.ID] {
+			later[n.rel] = it.ID // new, once the item's own record is off the name
+			continue
+		}
 		var from *Item
 		if m, ok := gone[n.inode]; it == nil && ok && n.dir() == (m.Kind == "folder") &&
 			(n.dir() && !otherFolder(m, n.inode, n.birth) || !n.dir() && n.fi.Size() == m.LocalSize && n.fi.ModTime().UnixNano() == m.LocalMtime) {
 			from = &m
+		} else if it == nil {
+			from = movedFrom(open, byPath, inodes, n)
 		}
 		if ws.holds(e, n, it, from) {
 			continue
@@ -281,10 +316,36 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 				err = e.move(ctx, w, n, *from)
 			}
 			if err == nil {
-				if gone, err = e.gone(w, entries); err != nil {
+				delete(taken, from.ID)
+				if gone, err = e.gone(w, entries, taken); err != nil {
 					return err
 				}
 				continue
+			}
+			if unclear(err) {
+				// The server may have moved it, or still do. Sent again as new and deleted at its old
+				// place, the file would become a second one: it stays the same item, and the next
+				// pull tells, or the next push asks for the move again.
+				ws.moved[from.ID] = true
+				ws.old[n.rel] = movedWhy
+				if n.dir() {
+					ws.dirs[n.rel] = true
+				}
+				if api.Status(err) == 409 {
+					if known, err := e.news(ctx, w, from.ID, "", ""); err != nil {
+						return err
+					} else if known {
+						e.Unsettled = true
+					}
+					continue
+				}
+				if err := e.itemErr(w, n.rel, err); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := e.DB.answered(w.ID, from.ID, moveTo(n.rel)); err != nil {
+				return err
 			}
 			// Not movable: it becomes a create here and a delete below.
 			if err := e.itemErr(w, n.rel, err); err != nil {
@@ -309,14 +370,27 @@ func (e *Engine) pushAll(ctx context.Context, w Workspace, ws *waits) error {
 			// again, not uploaded again.
 			err = e.DB.PutItem(*it)
 		default:
-			err = e.upload(ctx, w, see, n, it)
+			err = e.upload(ctx, w, see, n, it, ws)
 			if err != nil && it != nil {
 				see.unsettle(n.rel) // an answer stays until it is sent
+			}
+			if err != nil && from != nil {
+				ws.moved[from.ID] = true // not deleted there before it is here
 			}
 		}
 		if err := e.itemErr(w, n.rel, err); err != nil {
 			return err
 		}
+	}
+	for rel, id := range later {
+		if taken[id] { // the server has not said yet
+			ws.moved[id] = true
+			if _, in := later[path.Dir(rel)]; !in {
+				ws.old[rel] = sentWhy
+			}
+			continue
+		}
+		ws.moved[id], e.Unsettled = true, true // nor is what is recorded in it deleted before the next pass
 	}
 	if err := e.deletes(ctx, w, entries, false, ws); err != nil {
 		return err
@@ -371,7 +445,7 @@ func (e *Engine) itemErr(w Workspace, rel string, err error) error {
 		e.Memory.clear(key)
 		return nil
 	}
-	if api.Status(err) == 401 || api.OrgNotActive(err) || api.IsEncrypted(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
+	if api.Status(err) == 401 || api.OrgNotActive(err) || api.IsEncrypted(err) || isNotHeld(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
 		return err
 	}
 	if errors.Is(err, errSwapped) {
@@ -425,11 +499,31 @@ func (e *Engine) addFolder(ctx context.Context, w Workspace, n entry) error {
 	if !ok || err != nil {
 		return err
 	}
+	before, err := e.DB.requests(w.ID, newOne(n.rel))
+	if err != nil {
+		return err
+	}
+	if err := e.DB.request(w.ID, newOne(n.rel), request{Do: doFolder, Inode: n.inode, Ctime: n.birth}); err != nil {
+		return err
+	}
 	f, err := e.plain[w.ID].AddFolder(ctx, pid, path.Base(n.rel))
 	if api.Status(err) == 409 {
+		if len(before) == 0 {
+			if err := e.DB.setRequests(w.ID, newOne(n.rel), nil); err != nil { // somebody else's
+				return err
+			}
+			if due, err := e.nameDue(w, pid, path.Base(n.rel)); err != nil || !due {
+				return err
+			}
+			e.Unsettled = true // what is in it goes with the next pass
+			return e.conflict(w, n.rel)
+		}
 		return nil // the server has one; the next pull adopts this folder
 	}
 	if err != nil {
+		return err
+	}
+	if err := e.DB.setRequests(w.ID, newOne(n.rel), nil); err != nil {
 		return err
 	}
 	return e.DB.PutItem(Item{ID: f.ID, Workspace: w.ID, Kind: "folder", Parent: pid, Name: path.Base(n.rel), Path: n.rel, LocalInode: n.inode, LocalCtime: n.birth, State: "synced"})
@@ -451,7 +545,7 @@ func (e *Engine) unreported(w Workspace, rel string) (bool, error) {
 
 // upload sends a new file (it nil) or a new version of it, read from the folders the scan saw.
 // A refusal keeps both copies.
-func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, it *Item) error {
+func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, it *Item, ws *waits) error {
 	if ok, err := e.unreported(w, n.rel); !ok || err != nil {
 		return err
 	}
@@ -480,19 +574,23 @@ func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, i
 		return errSwapped // not what the user was asked about: the next pass compares it anew
 	}
 	u.Size, u.Mtime = fi.Size(), fi.ModTime()
-	sf, err := e.plain[w.ID].Upload(ctx, u, f)
+	r, key := newReading(f), cmp.Or(u.File, newOne(n.rel))
+	u.Sent = func() error {
+		digest, err := r.digest(u.Size)
+		if err != nil {
+			return err
+		}
+		return e.DB.request(w.ID, key, request{Do: doSend, Digest: digest, Size: fi.Size(), Mtime: fi.ModTime().UnixNano(), Inode: id})
+	}
+	sf, err := e.plain[w.ID].Upload(ctx, u, r)
 	f.Close()
 	if api.Status(err) == 409 {
-		if it != nil {
-			// The server moved on; the next pull downloads its version beside this one.
-			it.State = "stale"
-			if err := e.DB.PutItem(*it); err != nil {
-				return err
-			}
-		}
-		return e.conflict(w, n.rel)
+		return e.refused(ctx, w, u, n.rel, ws)
 	}
 	if err != nil {
+		return err
+	}
+	if err := e.sendAnswered(w, sf.ID, n.rel); err != nil {
 		return err
 	}
 	item := fileItem(w, sf, n.rel)
@@ -501,8 +599,38 @@ func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, i
 	return e.DB.PutItem(item)
 }
 
-// gone maps the inode or file ID of each synced item whose path vanished to that item.
-func (e *Engine) gone(w Workspace, entries []entry) (map[uint64]Item, error) {
+// refused looks for the reason of a conflict that an upload met. What the server shows is the next
+// pull's to take in: the version or file this computer sent before, or somebody else's, which it
+// puts beside this one. If a pull already showed the item that has the name, and it waits here for
+// the name to be free, this file gets another. Else the server is still busy, and the file waits.
+func (e *Engine) refused(ctx context.Context, w Workspace, u api.Upload, rel string, ws *waits) error {
+	shown, err := e.news(ctx, w, u.File, u.Parent, u.Name)
+	if err != nil {
+		return err
+	}
+	if shown {
+		e.Unsettled = true
+		return nil
+	}
+	if u.File == "" {
+		if due, err := e.nameDue(w, u.Parent, u.Name); err != nil {
+			return err
+		} else if due {
+			return e.conflict(w, rel)
+		}
+	}
+	ws.old[rel] = sentWhy
+	return nil
+}
+
+// nameDue reports that a pull has shown an item with this name, which waits here to take it.
+func (e *Engine) nameDue(w Workspace, parent, name string) (bool, error) {
+	due, err := e.DB.Retries(w.ID)
+	return slices.ContainsFunc(due, func(f api.File) bool { return f.Parent == parent && strings.EqualFold(f.Name, name) }), err
+}
+
+// gone maps the inode or file ID of each synced item whose path vanished, or is taken, to that item.
+func (e *Engine) gone(w Workspace, entries []entry, taken map[string]bool) (map[uint64]Item, error) {
 	items, err := e.DB.Items(w.ID)
 	if err != nil {
 		return nil, err
@@ -519,7 +647,7 @@ func (e *Engine) gone(w Workspace, entries []entry) (map[uint64]Item, error) {
 		if err := e.canceled(); err != nil {
 			return nil, err
 		}
-		if dir, ok := at[it.Path]; it.State == "synced" && it.LocalInode != 0 && (!ok || dir != (it.Kind == "folder")) {
+		if dir, ok := at[it.Path]; it.State == "synced" && it.LocalInode != 0 && (!ok || dir != (it.Kind == "folder") || taken[it.ID]) {
 			out[it.LocalInode] = it
 		}
 	}
@@ -528,11 +656,18 @@ func (e *Engine) gone(w Workspace, entries []entry) (map[uint64]Item, error) {
 
 // move sends a local move or rename of m to n's path.
 func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
-	pid, ok, err := e.placeable(w, n.rel)
+	pid, ok := "", false
+	fresh, err := e.unreported(w, n.rel)
+	if fresh && err == nil {
+		pid, ok, err = e.placeable(w, n.rel)
+	}
 	if err != nil || !ok {
-		return cmpErr(err, errors.New("its folder is not synced yet"))
+		return cmpErr(err, errors.New("its folder is not synced yet, or its name is not accepted"))
 	}
 	name := path.Base(n.rel)
+	if err := e.DB.request(w.ID, m.ID, request{Do: doMove, Path: n.rel}); err != nil {
+		return err
+	}
 	if m.Kind == "folder" {
 		_, err = e.plain[w.ID].MoveFolder(ctx, m.ID, pid, name)
 	} else {
@@ -550,7 +685,7 @@ func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
 	if m.Kind == "file" {
 		e.sameCopy(&m, n) // the rename gave it a new change time; an edit is left for the next pass
 	}
-	return e.DB.PutItem(m)
+	return errors.Join(e.DB.PutItem(m), e.DB.answered(w.ID, m.ID, moveTo(n.rel)))
 }
 
 // deletes trashes synced items that vanished locally. A pass that would remove more than half
@@ -610,6 +745,10 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		}
 		total++
 		dir, ok := at[it.Path]
+		if ws.moved[it.ID] && it.Kind == "folder" {
+			moved = append(moved, it.Path) // also if another has its place by now
+			continue
+		}
 		if it.State != "synced" || (ok && dir == (it.Kind == "folder")) {
 			continue
 		}
@@ -769,10 +908,18 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			e.Unsettled = true
 			return nil
 		}
+		if err := e.DB.request(w.ID, it.ID, request{Do: doTrash}); err != nil {
+			return err
+		}
 		if it.Kind == "folder" {
 			err = e.plain[w.ID].TrashFolder(ctx, it.ID, w.Cursor)
 		} else {
 			err = e.plain[w.ID].TrashFile(ctx, it.ID, it.Revision)
+		}
+		if !unclear(err) || api.Status(err) == 409 { // a 409 to a delete is about what changed there
+			if err := e.DB.answered(w.ID, it.ID, isDo(doTrash)); err != nil {
+				return err
+			}
 		}
 		switch s := api.Status(err); {
 		case errors.Is(err, api.ErrNoFolderCondition):
@@ -794,6 +941,12 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			}
 		case s == 0 || s == 401 || api.OrgNotActive(err):
 			return err
+		case s >= 500:
+			// It may be done, or not yet: asked again next pass, still confirmed.
+			busy[it.ID] = true
+			if err := e.itemErr(w, it.Path, err); err != nil {
+				return err
+			}
 		default:
 			e.warn("%s refused to delete %s: %v", brand.Name, it.Path, err)
 			w.Cursor = -1 // a fresh snapshot restores it

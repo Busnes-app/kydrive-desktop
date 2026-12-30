@@ -293,6 +293,9 @@ func (e *Engine) Move(id, from, item, to string) error {
 	if err != nil {
 		return err
 	}
+	if err := e.hold(); err != nil {
+		return err
+	}
 	if err = renameNew(src, dst); errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("there is already something named %s there", path.Base(to))
 	}
@@ -350,6 +353,9 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 		return err
 	}
 	defer src.Close()
+	if err := e.hold(); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(dir, ".kydrive-*.tmp") // a name the scan ignores
 	if err != nil {
 		return err
@@ -378,9 +384,15 @@ func (e *Engine) Add(ctx context.Context, id, rel, source string) error {
 	if now, err := e.folder(w, rel); err != nil || now != dir {
 		return cmpErr(err, errors.New("its folder was moved meanwhile"))
 	}
+	if err := e.hold(); err != nil {
+		return err
+	}
 	_, err = moveFree(tmp.Name(), filepath.Join(dir, name), placeNew)
 	if errors.Is(err, errNoSafeMove) {
 		return errors.New(name + " was not added: this disk has no way to give a new file its name in one step. Copy it into the folder with your file manager")
+	}
+	if err == nil {
+		syncDir(dir) // "added" must survive a power cut
 	}
 	return err
 }

@@ -107,9 +107,9 @@ func TestRevokedSelectedAccountRelinksWithoutLosingBindings(t *testing.T) {
 			client, open := f.primary.http, f.primary.open
 			oldPrimary := f.primary
 			for _, account := range f.core.m.accounts {
-				account.db.Close()
+				account.close()
 			}
-			oldPrimary.db.Close()
+			oldPrimary.close()
 			primary, err := newDaemon(oldPrimary.dir, oldPrimary.root, "")
 			if err != nil {
 				t.Fatal(err)
@@ -121,9 +121,9 @@ func TestRevokedSelectedAccountRelinksWithoutLosingBindings(t *testing.T) {
 			}
 			t.Cleanup(func() {
 				for _, account := range m.accounts {
-					account.db.Close()
+					account.close()
 				}
-				primary.db.Close()
+				primary.close()
 			})
 			f.primary, f.core.m = primary, m
 			d = primary

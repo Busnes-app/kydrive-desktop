@@ -60,7 +60,8 @@ func texts(t *testing.T, dir string) map[string]string {
 }
 
 // Every step of a chain that touches a person's file is written down in the state database. At
-// each of these writes the disk can be full, for that write and all later ones. The next passes find everything as if nothing had happened: no file is lost, none is
+// each of these writes the disk can be full, for that write and all later ones, or the program
+// can end. The next passes find everything as if nothing had happened: no file is lost, none is
 // there twice, none has come back, on the server, in the folder and in Unsynced/.
 func TestEveryChainCanStopAnywhere(t *testing.T) {
 	pass := func(v *env) error { return v.e.Sync(v.t.Context()) }
@@ -97,6 +98,12 @@ func TestEveryChainCanStopAnywhere(t *testing.T) {
 			v.write("Fresh/in.txt", "in a new folder")
 			return nil
 		}, pass, false},
+		"rename and move here": {"renamed.txt Old/in.txt Mine/in.txt", func(v *env) error {
+			if err := os.Rename(v.path("renamed.txt"), v.path("Old/other.txt")); err != nil {
+				return err
+			}
+			return os.Rename(v.path("Mine"), v.path("Yours"))
+		}, pass, false},
 		"delete here": {"deleted.txt Drop/in.txt keep.txt", func(v *env) error {
 			if err := os.Remove(v.path("deleted.txt")); err != nil {
 				return err
@@ -121,7 +128,7 @@ func TestEveryChainCanStopAnywhere(t *testing.T) {
 			}, true},
 	} {
 		type end struct{ there, here map[string]string }
-		run := func(t *testing.T, at int) (end, int) {
+		run := func(t *testing.T, at int, ends bool) (end, int) {
 			files := map[string]string{}
 			for _, rel := range strings.Fields(c.files) {
 				files[rel] = rel
@@ -138,8 +145,13 @@ func TestEveryChainCanStopAnywhere(t *testing.T) {
 				t.Fatal(err)
 			}
 			v.stopAt(at)
+			if ends {
+				// Asked before each change of a file: a program that has ended makes none.
+				v.e.Hold = func() error { return v.e.DB.Set("probe", "1") }
+			}
 			err := c.run(v)
 			n := v.steps()
+			v.e.Hold = nil
 			v.stopAt(0)
 			v.reopen()
 			fast()
@@ -166,22 +178,24 @@ func TestEveryChainCanStopAnywhere(t *testing.T) {
 			}
 			return out, n
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			want, n := run(t, 0)
-			if n < 2 {
-				t.Fatalf("%d writes", n)
-			}
-			for at := 1; at <= n; at++ {
-				got, _ := run(t, at)
-				if !maps.Equal(got.there, want.there) {
-					t.Errorf("stopped at %d of %d: the server has %s", at, n, difference(got.there, want.there))
+		for _, ends := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "/disk full", true: "/ended"}[ends], func(t *testing.T) {
+				t.Parallel()
+				want, n := run(t, 0, ends)
+				if n < 2 {
+					t.Fatalf("%d writes", n)
 				}
-				if !maps.Equal(got.here, want.here) {
-					t.Errorf("stopped at %d of %d: here is %s", at, n, difference(got.here, want.here))
+				for at := 1; at <= n; at++ {
+					got, _ := run(t, at, ends)
+					if !maps.Equal(got.there, want.there) {
+						t.Errorf("stopped at %d of %d: the server has %s", at, n, difference(got.there, want.there))
+					}
+					if !maps.Equal(got.here, want.here) {
+						t.Errorf("stopped at %d of %d: here is %s", at, n, difference(got.here, want.here))
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 

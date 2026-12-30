@@ -328,7 +328,7 @@ func (d *DB) DropWorkspace(id string) error {
 		return err
 	}
 	defer tx.Rollback()
-	left := leftKey(id, "")
+	left, asked := leftKey(id, ""), requestKey(id, "")
 	for _, q := range []struct {
 		sql  string
 		args []any
@@ -339,10 +339,10 @@ func (d *DB) DropWorkspace(id string) error {
 		{`DELETE FROM question_items WHERE workspace=?`, []any{id}},
 		{`DELETE FROM issues WHERE workspace=? AND kind IN ('waiting',?)`, []any{id, unplacedKind}},
 		// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected
-		// lost access and an unfinished head-back snapshot go with the binding: a
+		// lost access, unanswered requests and an unfinished head-back snapshot go with the binding: a
 		// later choice starts afresh.
 		{`DELETE FROM config WHERE key IN (?,?,?,?,?,?,?)`, []any{folderKey(id), madeKey(id), readerKey(id), keptKey(id), leavingKey(id), lostKey(id), headBackKey(id)}},
-		{`DELETE FROM config WHERE key=? OR substr(key,1,length(?)+1)=?||'/'`, []any{left, left, left}},
+		{`DELETE FROM config WHERE key=? OR substr(key,1,length(?)+1)=?||'/' OR substr(key,1,length(?))=?`, []any{left, left, left, asked, asked}},
 		{`DELETE FROM config WHERE substr(key,1,length(?))=?`, []any{tempKey(id, ""), tempKey(id, "")}},
 		{`DELETE FROM workspaces WHERE id=?`, []any{id}},
 	} {
@@ -356,6 +356,9 @@ func (d *DB) DropWorkspace(id string) error {
 // folderKey holds, in config, the ID (folderID) of the folder in which workspace's records
 // were last all found (sight).
 func folderKey(workspace string) string { return "folder:" + workspace }
+
+// Synced reports whether a pass has found the files of workspace in their folder.
+func (d *DB) Synced(workspace string) bool { return d.Get(folderKey(workspace)) != "" }
 
 // madeKey holds, in config, the ID of the workspace folder a snapshot made where none was, until
 // it is taken for the synced one: the server's changes in it do not wait (Engine.unanswered).

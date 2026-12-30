@@ -56,7 +56,7 @@ func TestOriginCredentialMigrationIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.db.Close()
+	defer d.close()
 	id := d.credentialID()
 	saved, err := keyring.Get(keyringService, id)
 	if err != nil {
@@ -117,7 +117,7 @@ func TestAccountsOnOneOriginAreIsolatedAndRemovalKeepsOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer primary.db.Close()
+	defer primary.close()
 	primary.open = func(raw string) error {
 		u, _ := url.Parse(raw)
 		q := u.Query()
@@ -146,7 +146,7 @@ func TestAccountsOnOneOriginAreIsolatedAndRemovalKeepsOthers(t *testing.T) {
 	}
 	defer func() {
 		for _, d := range m.accounts {
-			d.db.Close()
+			d.close()
 		}
 	}()
 	d1, d2 := m.accounts[one.ID], m.accounts[two.ID]
@@ -207,7 +207,7 @@ func TestAccountsOnOneOriginAreIsolatedAndRemovalKeepsOthers(t *testing.T) {
 	}
 	// On restart both account databases restore independently.
 	for _, d := range m.accounts {
-		d.db.Close()
+		d.close()
 	}
 	m.accounts = map[string]*daemon{}
 	restarted, err := newAccountManager(t.Context(), primary)
@@ -216,7 +216,7 @@ func TestAccountsOnOneOriginAreIsolatedAndRemovalKeepsOthers(t *testing.T) {
 	}
 	defer func() {
 		for _, d := range restarted.accounts {
-			d.db.Close()
+			d.close()
 		}
 	}()
 	if len(restarted.list()) != 2 {
@@ -246,7 +246,7 @@ func TestAccountRootLinkCannotWipeAnotherAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.db.Close()
+	defer d.close()
 	d.db.PutWorkspace(engine.Workspace{ID: "same-workspace-id", Name: "Docs", Dir: "Docs"})
 	if err := d.engine().StartWipe(); err == nil {
 		t.Fatal("wipe followed another account's root")

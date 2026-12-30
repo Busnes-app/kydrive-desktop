@@ -45,7 +45,8 @@ const Unsynced = "Unsynced"
 
 type Engine struct {
 	Root     string
-	Device   string // names conflict copies
+	Hold     func() error // nil, or fails while another app may use Root; asked before every operation
+	Device   string       // names conflict copies
 	DB       *DB
 	API      *api.Client
 	Settle   time.Duration // a local file uploads once unchanged this long
@@ -280,6 +281,9 @@ func (e *Engine) makeWorkspaceFolder(p string) (string, error) {
 	if err := os.MkdirAll(e.Root, 0o755); err != nil {
 		return "", err
 	}
+	if err := e.hold(); err != nil { // the sync folder may be new too
+		return "", err
+	}
 	left, err := os.ReadDir(e.Root)
 	if err != nil {
 		return "", err
@@ -380,6 +384,9 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 	}
 	for _, w := range ws {
 		if err := e.canceled(); err != nil {
+			return err
+		}
+		if err := e.checkRoot(); err != nil { // a pass can be long
 			return err
 		}
 		// What a crash left moved aside is back before anything reads the folder.
@@ -1173,6 +1180,9 @@ func (e *Engine) lose(w Workspace, f deleteFacts) error {
 // synced, unchanged copy to Unsynced/<workspace folder>/rel. Synced copies are deleted only
 // when mayDelete(f) says so; otherwise they move to Unsynced/ too.
 func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
+	if err := e.hold(); err != nil {
+		return err
+	}
 	if _, err := e.abs(w, rel); err != nil {
 		e.warn("Kept %s on disk: %v", rel, err)
 		return e.DB.DropTree(w.ID, rel)
@@ -1278,7 +1288,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		if !r.kept[rel] {
 			closeAll(dir) // Windows removes no open one
 			dir = nil
-			if err := r.drop(in, name, r.been[0]); err != nil && r.whole {
+			if err := r.drop(in, name, r.been[0]); err != nil && (r.whole || isNotHeld(err)) {
 				return went(e.dir(w), err)
 			}
 		}
@@ -1398,6 +1408,9 @@ func sniff(f io.Reader) string {
 // then binding and records stay, since without its record a copy would keep an ignored name
 // for good, and the error says what the person can do, including giving the copy up.
 func (e *Engine) forget(w Workspace) error {
+	if err := e.hold(); err != nil {
+		return err
+	}
 	// First what has no record at its place: one moved with its folder still has it at the old one.
 	moved, err := e.asidesAway(w)
 	if err != nil {
@@ -1514,6 +1527,9 @@ func unread(at string, err error) error {
 // folder>/recovered-<n>, with its type's extension when its content tells it, and lists it: it may hold
 // the only copy of an edit.
 func (e *Engine) keepLeftover(w Workspace, root, dir *os.Root, name, rel string) error {
+	if err := e.hold(); err != nil {
+		return err
+	}
 	in := path.Join(Unsynced, w.Dir, path.Dir(rel))
 	to, err := e.openUnsynced(root, in)
 	if err != nil {
@@ -1746,6 +1762,9 @@ func (e *Engine) conflict(w Workspace, rel string) error {
 	if err != nil {
 		return err
 	}
+	if err := e.hold(); err != nil {
+		return err
+	}
 	dst, err := moveFree(src, filepath.Join(filepath.Dir(src), name), renameNew)
 	if err != nil {
 		return err
@@ -1844,5 +1863,24 @@ func (e *Engine) checkRoot() error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return errors.New("cannot inspect account sync folder")
 	}
+	return e.hold()
+}
+
+// hold fails while another app may use Root (Hold). Each removal, and whatever forgets a
+// workspace, asks it too: they also run without a pass. So does every step right before it
+// changes something in Root: a pass is long, and the folder can be replaced in the middle of it.
+func (e *Engine) hold() error {
+	if e.Hold != nil {
+		if err := e.Hold(); err != nil {
+			return notHeld{err}
+		}
+	}
 	return nil
 }
+
+// notHeld ends a pass; it is not about the one file it came for.
+type notHeld struct{ error }
+
+func (n notHeld) Unwrap() error { return n.error }
+
+func isNotHeld(err error) bool { return errors.As(err, new(notHeld)) }

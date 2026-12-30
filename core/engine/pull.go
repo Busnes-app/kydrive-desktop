@@ -265,6 +265,9 @@ func (e *Engine) removeLater(w Workspace, it Item, err error) error {
 	if err == nil {
 		return e.DB.DropRetry(it.Workspace, it.ID)
 	}
+	if isNotHeld(err) {
+		return err
+	}
 	fresh, aerr := e.DB.AddRetry(w.ID, api.File{ID: it.ID, Workspace: w.ID})
 	if fresh {
 		e.warn("Could not remove %s, which was deleted on the server: %v", it.Path, err)
@@ -282,7 +285,7 @@ func downloadOutage(err error) bool {
 // file system refuses) from stopping the pass: the file waits in retries for the next pull.
 // Server, network and cancellation errors still end the pass.
 func (e *Engine) retryLater(ctx context.Context, w Workspace, f api.File, err error) error {
-	if err == nil || errors.Is(err, errSnapshot) || ctx.Err() != nil || api.IsEncrypted(err) || api.Status(err) != 0 || downloadOutage(err) {
+	if err == nil || errors.Is(err, errSnapshot) || ctx.Err() != nil || api.IsEncrypted(err) || isNotHeld(err) || api.Status(err) != 0 || downloadOutage(err) {
 		return err
 	}
 	fresh, aerr := e.DB.AddRetry(w.ID, f)
@@ -674,10 +677,19 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 	sfi, serr := os.Lstat(src)
 	rename := renameNew
 	if dfi, err := os.Lstat(dst); err == nil {
+		// Moved here first, and the server's answer to that was lost: it is in place already.
+		if it, err := e.DB.ItemAt(w.ID, from); err != nil {
+			return false, err
+		} else if errors.Is(serr, fs.ErrNotExist) && it != nil && it.isAt(dst, dfi) {
+			return true, e.DB.MoveTree(w.ID, from, to)
+		}
 		if serr != nil || !os.SameFile(sfi, dfi) {
 			return false, nil
 		}
 		rename = os.Rename // a case-only rename on a case-insensitive file system finds src at dst
+	}
+	if err := e.hold(); err != nil {
+		return false, err
 	}
 	if serr == nil {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -702,6 +714,9 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 // (TestFolderDeletedHereAndMadeAgainByAPull), and many of them still wait for the user
 // (TestManyDeletedFilesInAFolderMadeAgainByAPull).
 func (e *Engine) makeFolder(w Workspace, rel string) error {
+	if err := e.hold(); err != nil {
+		return err
+	}
 	var absent []string
 	for d := rel; d != "."; d = path.Dir(d) {
 		if missing(filepath.Join(e.dir(w), filepath.FromSlash(d))) {
@@ -771,6 +786,22 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 			return err
 		}
 	}
+	if mine, err := e.ownMove(w, old, rel); err != nil {
+		return err
+	} else if mine {
+		it.LocalInode, it.LocalCtime = old.LocalInode, old.LocalCtime
+		return e.keep(it)
+	}
+	if old == nil {
+		r, err := e.ownFolder(w, rel)
+		if err != nil {
+			return err
+		}
+		if p, err := e.abs(w, rel); r != nil && err == nil && missing(p) {
+			it.LocalInode, it.LocalCtime = r.Inode, r.Ctime // moved or deleted here since
+			return e.keep(it)
+		}
+	}
 	if old != nil && old.State != "skipped" && old.Path != rel {
 		ok, err := e.relocate(w, old.Path, rel)
 		if err == nil && !ok {
@@ -778,6 +809,9 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 			if ok, err = e.aside(w, rel); ok {
 				ok, err = e.relocate(w, old.Path, rel)
 			}
+		}
+		if isNotHeld(err) {
+			return err
 		}
 		if !ok {
 			// Refused locally (occupied, a file open inside, no permission): the folder stays
@@ -795,6 +829,9 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 	p, err := e.abs(w, rel)
 	if err != nil {
 		return e.skip(w, it, err.Error())
+	}
+	if err := e.hold(); err != nil {
+		return err
 	}
 	absent := missing(p)
 	err = os.MkdirAll(p, 0o755)
@@ -863,6 +900,16 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		}
 		return err // announced once by retryLater
 	}
+	if mine, err := e.ownMove(w, old, rel); err != nil {
+		return err
+	} else if mine {
+		old.Path = rel
+		if p, err := e.abs(w, rel); err == nil && missing(p) && f.Digest == old.Digest {
+			it := fileItem(w, f, rel) // moved on, or deleted here: the push says so
+			it.LocalSize, it.LocalMtime, it.LocalInode, it.LocalCtime = old.LocalSize, old.LocalMtime, old.LocalInode, old.LocalCtime
+			return e.keep(it)
+		}
+	}
 	if old != nil && old.Path != rel {
 		ok, err := e.relocate(w, old.Path, rel)
 		if err == nil && !ok {
@@ -878,6 +925,15 @@ func (e *Engine) upsertFile(ctx context.Context, w Workspace, f api.File) error 
 		return e.skip(w, fileItem(w, f, rel), err.Error())
 	}
 	fi, err := os.Lstat(p)
+	if err == nil && !fi.Mode().IsRegular() || err == nil && e.sameContent(p, f.Digest) {
+		if err := e.sendAnswered(w, f.ID, rel); err != nil { // nothing happened here since
+			return err
+		}
+	} else if err == nil || errors.Is(err, fs.ErrNotExist) {
+		if mine, err := e.ownSend(w, f, rel, old); mine || err != nil {
+			return err
+		}
+	}
 	if err == nil {
 		id, ct := inode(p, fi), ctime(p, fi)
 		replaced := deleteFacts{Cause: causeReplaced, HeadBack: old != nil && old.HeadBack}
@@ -1041,13 +1097,16 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 			_, err := e.DB.AddRetry(w.ID, f) // back meanwhile; the next pass keeps it in Unsynced/
 			return err
 		}
-		if err := e.replace(w, rel, tmp.Name(), old.Digest, done); errors.Is(err, errChanged) {
+		if err := e.replace(w, rel, tmp.Name(), old.Digest, done); errors.Is(err, errChanged) && !isNotHeld(err) {
 			_, err := e.DB.AddRetry(w.ID, f)
 			return err
 		} else {
 			return err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := e.hold(); err != nil { // the download was long
 		return err
 	}
 	if err := placeNew(tmp.Name(), p); errors.Is(err, errNoSafeMove) {
@@ -1157,6 +1216,16 @@ func (e *Engine) placed(w Workspace) error {
 	return e.DB.SetUnplaced(w.ID, still)
 }
 
+// isAt reports that the file or folder at p, as fi, is the one recorded for it, moved there. A
+// move changes the ctime of a file, so only its ID counts; what changed in it, the next scan sees.
+func (it Item) isAt(p string, fi fs.FileInfo) bool {
+	id := inode(p, fi)
+	if it.LocalInode == 0 || fi.IsDir() != (it.Kind == "folder") {
+		return false
+	}
+	return it.LocalInode == id && (!fi.IsDir() || !otherFolder(it, id, birth(p, fi)))
+}
+
 // syncDir makes a new name in dir survive a power cut. The record of a download or a new folder
 // is written after it: a record without its file reads as deleted here, and would be deleted on
 // the server. Best effort: some file systems, and Windows, cannot sync a folder.
@@ -1171,6 +1240,11 @@ var syncDir = func(dir string) {
 func (e *Engine) remove(w Workspace, it Item, cause deleteCause) error {
 	if it.State == "skipped" {
 		return e.DB.DropTree(w.ID, it.Path)
+	}
+	if cause == causeFeed || cause == causeSnapshot {
+		if mine, err := e.ownTrash(w, it); mine || err != nil {
+			return err
+		}
 	}
 	if err := e.evict(w, it.Path, deleteFacts{Cause: cause}); err != nil {
 		return err

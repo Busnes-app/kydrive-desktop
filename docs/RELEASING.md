@@ -16,7 +16,7 @@ the newest release. A tag with a suffix such as `v0.4.0-test.1` becomes a pre-re
 build: it is checked against the version without its suffix, and its notes open with
 `.github/release-notes/prerelease.md` (the unsigned-build warning and install steps). First bump
 the version in `linux/CMakeLists.txt`, the newest `<release>` (version and date) in
-`linux/packaging/com.kysecurity.drive.metainfo.xml`,
+`linux/packaging/app.metainfo.xml.in`,
 `CFBundleShortVersionString` in `macos/packaging/Info.plist`, `Identity Version` (with a
 trailing `.0`) in `windows/KyDrive/Package.appxmanifest`, `Version` in
 `windows/KyDrive/KyDrive.csproj` and `version` in `core/cmd/kydrive-sync/main.go`. The release

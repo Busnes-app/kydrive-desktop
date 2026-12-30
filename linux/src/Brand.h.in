@@ -5,6 +5,13 @@
 #include <QVariantMap>
 
 #define KY_BRAND_NAME "@KY_NAME@"
+// From packaging/apps.json: the app ID (D-Bus name, desktop file, icon) the core's folder names and the two programs.
+#define KY_APP_ID "@KY_APP_ID@"
+#define KY_APP_NAME "@KY_APP_NAME@"
+#define KY_APP_DOMAIN "@KY_APP_DOMAIN@"
+#define KY_STATE "@KY_STATE@"
+#define KY_PROGRAM "@KY_PROGRAM@"
+#define KY_CORE "@KY_CORE@"
 #cmakedefine01 KY_KROTRI
 
 // The legal footer: the operator line, and the hosted service's EULA and Privacy Policy

@@ -99,9 +99,9 @@ func newAccountLinkFixture(t *testing.T) *accountLinkFixture {
 	f.core = &AccountsCore{m: m}
 	t.Cleanup(func() {
 		for _, d := range m.accounts {
-			d.db.Close()
+			d.close()
 		}
-		p.db.Close()
+		p.close()
 	})
 	return f
 }

@@ -1,4 +1,4 @@
-# The Krotri build. scripts/flatpak.sh builds this file, and the Ky (self-hosted) build from it.
+# KyDrive. scripts/flatpak.sh builds this file, and Krotri Drive, with its own IDs and folders, from it.
 app-id: com.kysecurity.drive
 runtime: org.kde.Platform
 runtime-version: "6.11"
@@ -45,7 +45,7 @@ modules:
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_INSTALL_LIBDIR=lib
       - -DBUILD_TESTING=OFF
-      - -DKY_BRAND=krotri
+      - -DKY_BRAND=ky
     sources:
       - type: dir
         path: ../../..
