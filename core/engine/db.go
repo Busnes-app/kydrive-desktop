@@ -552,22 +552,31 @@ func (d *DB) StartHeadBack(workspace string) error {
 	return err
 }
 
-// SignedInAgain is StartHeadBack for every workspace, after this computer signs in again with
-// its bindings kept. The server may have been restored from a backup meanwhile, and its head
-// may be past the cursor again, so the cursor cannot tell: the next pass takes a snapshot that
-// deletes and overwrites nothing, and a workspace the server no longer lists keeps its synced
-// copies in Unsynced/ when its access is found gone.
+// SignedInAgain is StartHeadBack for every workspace, in one transaction, after this computer
+// signs in again with its bindings kept. The server may have been restored from a backup
+// meanwhile, and its head may be past the cursor again, so the cursor cannot tell: the next pass
+// takes a snapshot that deletes and overwrites nothing, and a workspace the server no longer
+// lists keeps its synced copies in Unsynced/ when its access is found gone. All or none are
+// marked, so a crash in between never leaves one workspace to sync from its old cursor.
 func (d *DB) SignedInAgain() error {
 	ws, err := d.Workspaces()
 	if err != nil {
 		return err
 	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, w := range ws {
-		if err := d.StartHeadBack(w.ID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO config(key,value) VALUES(?,'1') ON CONFLICT(key) DO UPDATE SET value=excluded.value`, headBackKey(w.ID)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE items SET head_back=1 WHERE workspace=? AND state='synced'`, w.ID); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // EndHeadBack ends the snapshot. Copies it could not settle keep their mark.

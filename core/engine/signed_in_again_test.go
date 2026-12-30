@@ -82,3 +82,27 @@ func TestSignedInAgainStillUnchoosesAndWipes(t *testing.T) {
 		})
 	}
 }
+
+// Marking after a sign-in is all or none: a failure part way leaves no workspace marked, so
+// SignIn fails and no credential is activated with a half-marked state.
+func TestSignedInAgainMarksAllOrNone(t *testing.T) {
+	v := setup(t, map[string]string{"a.txt": "a"})
+	if _, err := v.e.DB.db.Exec(`CREATE TRIGGER fail_mark BEFORE UPDATE OF head_back ON items BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.DB.SignedInAgain(); err == nil {
+		t.Fatal("marking did not fail")
+	}
+	if got := v.e.DB.Get(headBackKey(v.ws)); got != "" {
+		t.Fatalf("workspace marked after a failed marking: %q", got)
+	}
+	if _, err := v.e.DB.db.Exec(`DROP TRIGGER fail_mark`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.DB.SignedInAgain(); err != nil {
+		t.Fatal(err)
+	}
+	if v.e.DB.Get(headBackKey(v.ws)) == "" {
+		t.Fatal("workspace not marked")
+	}
+}
