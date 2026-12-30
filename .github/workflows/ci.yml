@@ -45,8 +45,8 @@ jobs:
       - run: go vet ./...
       - name: Test
         shell: bash
-        # The race detector needs cgo, which the Windows runner lacks by default.
-        run: if [ "$RUNNER_OS" = Windows ]; then go test ./...; else go test -race ./...; fi
+        # The race detector needs cgo, which the Windows runner lacks by default. The engine tests take over 10 minutes there.
+        run: if [ "$RUNNER_OS" = Windows ]; then go test -timeout 25m ./...; else go test -race ./...; fi
 
   # Runs in parallel with core-tests so repeatable cross-builds, fuzzing and govulncheck do
   # not hold back core-other and macos-shell. Required by both core and release.
