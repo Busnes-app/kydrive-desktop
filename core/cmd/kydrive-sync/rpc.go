@@ -52,7 +52,9 @@ type WorkspaceStatus struct {
 	HeldReplaced  bool   // they are missing from, or changed in, folders that were replaced
 	HeldMissing   bool   // the workspace folder itself is missing, as when its disk is not connected
 	AccessCheck   bool   // access is being checked: nothing syncs, every file is kept
-	Unuploaded    int    // while AccessCheck: files added or edited here that have not uploaded
+	Encrypted     bool   // it, or its whole server, is encrypted: nothing syncs, every file is kept
+	Unplaced      int    // new files of the server's that this disk cannot take
+	Unuploaded    int    // while AccessCheck or Encrypted: files added or edited here that have not uploaded
 }
 
 func (c *Core) Status(_ struct{}, out *Status) error {
@@ -68,7 +70,13 @@ func (c *Core) Status(_ struct{}, out *Status) error {
 	for _, w := range ws {
 		checking, unuploaded := d.db.AccessCheck(w.ID)
 		s := WorkspaceStatus{ID: w.ID, Name: w.Name, Dir: w.Dir, HeldDeletes: w.Deletes, AccessCheck: checking, Unuploaded: unuploaded}
-		if w.Deletes > 0 {
+		var perr error
+		s.Unplaced, perr = d.db.Unplaced(w.ID)
+		sealed, unsent, serr := d.db.Encrypted(w.ID)
+		if err = errors.Join(err, perr, serr); sealed {
+			// Nothing it was asked about can be sent.
+			s.Encrypted, s.HeldDeletes, s.Unuploaded = true, 0, max(unsent, unuploaded)
+		} else if w.Deletes > 0 {
 			s.HeldQuestion, s.HeldReplaced, s.HeldMissing = w.Asked.ID, w.Asked.Folders != "", w.Asked.Root == engine.AskedGone
 		}
 		out.Workspaces = append(out.Workspaces, s)
@@ -76,16 +84,53 @@ func (c *Core) Status(_ struct{}, out *Status) error {
 	return err
 }
 
-type LinkArgs struct{ Server, Name string }
+type LinkArgs struct {
+	Server, Name string
+	// SelfHosted: Server was typed into the form for someone's own server, which refuses the
+	// hosted service's names.
+	SelfHosted bool
+}
 
-// serverOrigin accepts https, or http only on a loopback host for development.
+// origin is the server in names.
+func (in LinkArgs) origin() (string, error) {
+	if in.SelfHosted {
+		return selfHostedOrigin(in.Server)
+	}
+	return serverOrigin(in.Server)
+}
+
+// hostedDomain is Krotri's: people sign in there with a Krotri Account, never through the form
+// for self-hosted servers, so nobody learns to type that password for an address they entered.
+const hostedDomain = api.HostedDomain
+
+// selfHostedOrigin is serverOrigin for a typed address, without hostedDomain and all names
+// under it, however they are spelled. A shell sends an international name in its ASCII form;
+// another spelling is refused, since the HTTP client could still turn it into hostedDomain.
+func selfHostedOrigin(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw != "" && !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	if u, err := url.Parse(raw); err == nil {
+		host := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
+		if api.Hosted(host) {
+			return "", errors.New("this address signs in with Krotri Account; use Krotri Account instead")
+		}
+		if strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+			return "", errors.New("write the server's name in its ASCII form, which starts with xn--")
+		}
+	}
+	return serverOrigin(raw)
+}
+
+// serverOrigin accepts https, or http only on a loopback host for development (loopbackHTTP).
 func serverOrigin(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return "", errors.New("enter the " + brand.Name + " address, e.g. https://drive.example.com")
 	}
 	ip := net.ParseIP(u.Hostname())
-	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()))) {
+	if u.Scheme != "https" && !(loopbackHTTP && u.Scheme == "http" && (u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()))) {
 		return "", errors.New(brand.Name + " must be reached over https")
 	}
 	host := strings.ToLower(u.Hostname())
@@ -125,7 +170,7 @@ func deviceName(name string) string {
 		_, n := utf8.DecodeLastRuneInString(name)
 		name = name[:len(name)-n]
 	}
-	return cmp.Or(strings.TrimSpace(name), "computer")
+	return cmp.Or(strings.TrimSpace(name), brand.Device)
 }
 
 // pending is a link waiting for the browser; CancelLink and Unlink end it.
@@ -173,7 +218,7 @@ func linkErr(ctx context.Context, err error) error {
 // ten minutes or CancelLink.
 func (c *Core) Link(in LinkArgs, _ *struct{}) error {
 	d := c.d
-	server, err := serverOrigin(in.Server)
+	server, err := in.origin()
 	if err != nil {
 		return err
 	}
@@ -299,7 +344,7 @@ func (c *Core) SignIn(_ struct{}, _ *struct{}) error {
 	var pins *api.Pins
 	ctx, end, err := c.begin(func() error {
 		if server == "" || (d.state != "signed_out" && d.state != "revoked") {
-			return errors.New("this computer is not signed out")
+			return errors.New("this " + brand.Device + " is not signed out")
 		}
 		if d.credentialUnread {
 			return errCredentialUnread
@@ -363,14 +408,14 @@ func (d *daemon) sameAccount(tok api.Token) error {
 	}
 	switch was := d.db.Get("user"); {
 	case was == "":
-		return errors.New("this computer was linked before " + brand.Name + " recorded which account it syncs, so it cannot sign in again; unlink, then link it")
+		return errors.New("this " + brand.Device + " was linked before " + brand.Name + " recorded which account it syncs, so it cannot sign in again; unlink, then link it")
 	case !strings.EqualFold(tok.User, was): // the server's usernames are unique regardless of case
-		return fmt.Errorf("you signed in as %s, but this computer syncs the files of %s; sign in as %s, or unlink to use another account", tok.User, was, was)
+		return fmt.Errorf("you signed in as %s, but this "+brand.Device+" syncs the files of %s; sign in as %s, or unlink to use another account", tok.User, was, was)
 	}
 	return nil
 }
 
-var errSignInPin = errors.New(brand.Name + "'s certificate changed and the server did not vouch for the new one, so this computer cannot sign in again safely. Unlink, then link again: files stay on this computer, but you choose its workspaces again")
+var errSignInPin = errors.New(brand.Name + "'s certificate changed and the server did not vouch for the new one, so this " + brand.Device + " cannot sign in again safely. Unlink, then link again: files stay on this " + brand.Device + ", but you choose its workspaces again")
 
 // keepPin carries the pin this computer holds, rolled over if the server signed a renewal,
 // into a sign-in's credential. The identity key is write-once: a reply with another is refused.
@@ -384,9 +429,9 @@ func (d *daemon) keepPin(tok *api.Token) error {
 	case tok.Pin.Leaf != held.Leaf:
 		return errSignInPin
 	case tok.Pin.IdentityKey != "" && held.IdentityKey != "" && tok.Pin.IdentityKey != held.IdentityKey:
-		return errors.New("the server answered with a different identity key than the one this computer trusts; something may be intercepting the connection. Sign in from a network you trust, or unlink and link again")
+		return errors.New("the server answered with a different identity key than the one this " + brand.Device + " trusts; something may be intercepting the connection. Sign in from a network you trust, or unlink and link again")
 	case tok.Pin.IdentityKeyHybridID != "" && held.IdentityKeyHybridID != "" && tok.Pin.IdentityKeyHybridID != held.IdentityKeyHybridID:
-		return errors.New("the server answered with a different identity key than the one this computer trusts; something may be intercepting the connection. Sign in from a network you trust, or unlink and link again")
+		return errors.New("the server answered with a different identity key than the one this " + brand.Device + " trusts; something may be intercepting the connection. Sign in from a network you trust, or unlink and link again")
 	}
 	tok.Pin.Floor = held.Floor
 	if held.IdentityKey != "" {
@@ -469,9 +514,9 @@ func wipeUnfinished(err error) error {
 		if len(away.Folders) == 0 {
 			do = "Choose to keep the files to go on"
 		}
-		return errors.New("files from this computer's previous link are not all removed yet. " + away.Error() + ". " + do)
+		return errors.New("files from this " + brand.Device + "'s previous link are not all removed yet. " + away.Error() + ". " + do)
 	}
-	return errors.New("files from this computer's previous link are not all removed yet; close any app using them and try again: " + err.Error())
+	return errors.New("files from this " + brand.Device + "'s previous link are not all removed yet; close any app using them and try again: " + err.Error())
 }
 
 // finishRelease completes an unlink that keeps files, before a new link.
@@ -485,7 +530,7 @@ func (d *daemon) finishRelease() error {
 }
 
 func releaseUnfinished(err error) error {
-	return errors.New("files from this computer's previous link are not all back under their names yet; do this, then link again: " + err.Error())
+	return errors.New("files from this " + brand.Device + "'s previous link are not all back under their names yet; do this, then link again: " + err.Error())
 }
 
 // Unlink revokes this device on the server (best effort) and forgets the credential. Local
@@ -511,11 +556,16 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 		} else if err != nil {
 			return err
 		}
+		if name, err := d.engine().EncryptedName(); err != nil {
+			return err
+		} else if name != "" {
+			return fmt.Errorf("not unlinked: %s is encrypted, so the server may have no copy of its files that this app put here. Unlink and keep the files, and delete them yourself", name)
+		}
 	}
 	if e := d.engine(); e.API.Token != "" {
 		ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 		if err := e.API.RevokeSelf(ctx); err != nil {
-			log.Printf("unlink: the server did not revoke this computer: %v", err)
+			log.Printf("unlink: the server did not revoke this "+brand.Device+": %v", err)
 		}
 		cancel()
 	}
@@ -526,7 +576,7 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 		if err := d.engine().StartWipe(); errors.As(err, new(*engine.WipeWaits)) {
 			wiped = errors.New("unlinked. " + err.Error())
 		} else if err != nil {
-			wiped = errors.New("unlinked, but files from this computer are not all removed yet; " + brand.Name + " removes them once no app is using them, and linking waits until then: " + err.Error())
+			wiped = errors.New("unlinked, but files from this " + brand.Device + " are not all removed yet; " + brand.Name + " removes them once no app is using them, and linking waits until then: " + err.Error())
 		}
 	} else if err := d.engine().StartRelease(); err != nil {
 		wiped = errors.New("unlinked, but some files are not back under their names yet, and linking waits until then: " + err.Error())
@@ -539,25 +589,35 @@ func (c *Core) Unlink(in struct{ RemoveFiles bool }, _ *struct{}) error {
 	}
 	d.forget() // delete through the original pointer before retaining the canonical identity
 	d.state, d.lastErr = "unlinked", ""
-	return errors.Join(wiped, d.db.SetConfig(map[string]string{"server": "", "devices_url": "", "user": "", "account_id": identity}))
+	return errors.Join(wiped, d.db.Unseal(), d.db.SetConfig(map[string]string{"server": "", "devices_url": "", "user": "", "account_id": identity}))
 }
 
 type Choice struct {
 	ID, Name, Kind, Role string
 	Chosen               bool
+	Encrypted            bool // its files are readable only in the browser; not supported here
 }
 
+// Workspaces lists what can be chosen, and every chosen one, also while the server does not list it
+// (its access is being checked): Choose removes whatever a shell does not send back.
 func (c *Core) Workspaces(_ struct{}, out *[]Choice) error {
 	d := c.d
-	list, err := d.engine().API.Workspaces(c.ctx)
+	check, err := d.engine().API.Check(c.ctx, d.db)
 	if err != nil {
 		return err
 	}
 	ws, err := d.db.Workspaces()
 	*out = []Choice{}
-	for _, s := range list {
+	for _, s := range check.List {
+		_, refused := check.Plain(s.ID)
 		chosen := slices.ContainsFunc(ws, func(w engine.Workspace) bool { return w.ID == s.ID })
-		*out = append(*out, Choice{ID: s.ID, Name: s.Name, Kind: s.Kind, Role: s.Role, Chosen: chosen})
+		*out = append(*out, Choice{ID: s.ID, Name: s.Name, Kind: s.Kind, Role: s.Role, Chosen: chosen, Encrypted: refused != nil})
+	}
+	for _, w := range ws {
+		if !slices.ContainsFunc(*out, func(c Choice) bool { return c.ID == w.ID }) {
+			_, refused := check.Plain(w.ID)
+			*out = append(*out, Choice{ID: w.ID, Name: w.Name, Chosen: true, Encrypted: refused != nil})
+		}
 	}
 	return err
 }
@@ -614,6 +674,57 @@ func (c *Core) ConfirmDeletes(in struct {
 	err := d.engine().ConfirmDeletes(in.Workspace, in.Question, in.Allow)
 	unlock()
 	d.trigger(true)
+	return err
+}
+
+// FileArgs name an item of a chosen workspace by its path in it, slash-separated, and by the ID that
+// Files gave with it: another item can have the path by now. Files itself needs no Item.
+type FileArgs struct{ Workspace, Path, Item string }
+
+// Files lists a folder of a chosen workspace as it is on this device, with sync states.
+func (c *Core) Files(in FileArgs, out *engine.Listing) error {
+	list, err := c.d.engine().List(in.Workspace, in.Path)
+	*out = list
+	return err
+}
+
+// FilePath answers where a synced file is, for the shell to open or share, and whether another app
+// may be given it to edit.
+func (c *Core) FilePath(in FileArgs, out *engine.Local) error {
+	p, err := c.d.engine().File(in.Workspace, in.Path, in.Item)
+	*out = p
+	return err
+}
+
+type MoveArgs struct{ Workspace, Path, Item, To string }
+
+// MoveFile renames or moves a file or folder within its workspace.
+func (c *Core) MoveFile(in MoveArgs, _ *struct{}) error {
+	d := c.d
+	unlock := d.lockWork()
+	err := d.engine().Move(in.Workspace, in.Path, in.Item, in.To)
+	unlock()
+	d.trigger(true)
+	return err
+}
+
+// DeleteFile deletes a file or folder here; the next pass moves it to the server's trash.
+func (c *Core) DeleteFile(in FileArgs, _ *struct{}) error {
+	d := c.d
+	unlock := d.lockWork()
+	err := d.engine().Delete(c.ctx, in.Workspace, in.Path, in.Item)
+	unlock()
+	d.trigger(true)
+	return err
+}
+
+type AddArgs struct{ Workspace, Path, Source string }
+
+// AddFile copies the file at Source into the folder Path. It takes no work lock: a long copy
+// must not stop syncing, and the scan ignores it until it is complete.
+func (c *Core) AddFile(in AddArgs, _ *struct{}) error {
+	err := c.d.engine().Add(c.ctx, in.Workspace, in.Path, in.Source)
+	c.d.trigger(true)
 	return err
 }
 

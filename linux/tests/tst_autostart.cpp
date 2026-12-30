@@ -1,4 +1,5 @@
 #include "Autostart.h"
+#include "Brand.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -58,8 +59,8 @@ private slots:
         QFile f(file);
         QVERIFY(f.open(QIODevice::ReadOnly));
         const QString entry = QString::fromUtf8(f.readAll());
-        QVERIFY2(entry.contains(QStringLiteral("\nExec=\"/opt/My Apps/kydrive-desktop\"\n")), qPrintable(entry));
-        QVERIFY2(entry.contains(QStringLiteral("\nName=Krotri Drive\n")), qPrintable(entry));
+        QVERIFY2(entry.contains(QStringLiteral("\nExec=\"/opt/My Apps/kydrive-desktop\" --background\n")), qPrintable(entry));
+        QVERIFY2(entry.contains(QStringLiteral("\nName=" KY_BRAND_NAME "\n")), qPrintable(entry));
         a.setEnabled(false);
         QVERIFY(!a.enabled());
         QVERIFY(!QFile::exists(file));
@@ -78,6 +79,33 @@ private slots:
         QVERIFY(!a.enabled());
         a.setEnabled(true);
         QVERIFY(a.enabled());
+    }
+
+    // An entry this app wrote before --background gains it at the next start; a user's own stays.
+    void refreshAddsBackground()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath(QStringLiteral("com.kysecurity.drive.desktop"));
+        const auto refreshed = [&](const QByteArray& entry) {
+            QFile f(file);
+            if (!f.open(QIODevice::WriteOnly) || f.write(entry) < 0)
+                return QByteArray();
+            f.close();
+            Autostart(file, QStringLiteral("/usr/bin/kydrive-desktop"), false).refresh();
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        QVERIFY(refreshed("[Desktop Entry]\nExec=\"/usr/bin/kydrive-desktop\"\n").contains("\nExec=\"/usr/bin/kydrive-desktop\" --background\n"));
+        for (const QByteArray& kept : {QByteArray("[Desktop Entry]\nExec=env X=1 kydrive-desktop\n"), QByteArray("[Desktop Entry]\nExec=\"/usr/bin/kydrive-desktop\"\nHidden=true\n")})
+            QCOMPARE(refreshed(kept), kept);
+    }
+
+    // Without a tray, only the autostart entry may start without a window.
+    void startsHidden()
+    {
+        const QStringList tapped{QStringLiteral("kydrive-desktop")}, login{QStringLiteral("kydrive-desktop"), Autostart::backgroundArg()};
+        QVERIFY(!Autostart::startsHidden(tapped, false));
+        QVERIFY(Autostart::startsHidden(login, false));
+        QVERIFY(Autostart::startsHidden(tapped, true));
     }
 
     void failureIsReported()

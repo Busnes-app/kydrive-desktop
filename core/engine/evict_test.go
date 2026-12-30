@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 // ending are the ways a whole workspace goes without an order of the server's.
@@ -43,8 +45,8 @@ func TestEvictLeavesAnotherFolder(t *testing.T) {
 			if got := contents(t, v.path("")); !slices.Equal(got, before) {
 				t.Fatalf("in the other folder: %v, want %v", got, before)
 			}
-			if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.told("so the files in it were left on this computer") != 1 {
-				t.Fatalf("still bound: %+v, told %d times", all, v.told("so the files in it were left on this computer"))
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.told("so the files in it were left on this "+brand.Device) != 1 {
+				t.Fatalf("still bound: %+v, told %d times", all, v.told("so the files in it were left on this "+brand.Device))
 			}
 		})
 		t.Run(how+", a folder in it", func(t *testing.T) {
@@ -57,8 +59,8 @@ func TestEvictLeavesAnotherFolder(t *testing.T) {
 			if got := contents(t, v.root); !slices.Equal(got, []string{"Docs/a/1.txt=1", "Docs/a/mine.txt=mine"}) || len(contents(t, disk)) != before {
 				t.Fatalf("on disk %v, the synced one %v", got, contents(t, disk))
 			}
-			if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.told("so the files in it were left on this computer") != 1 {
-				t.Fatalf("still bound: %+v, told %d times", all, v.told("so the files in it were left on this computer"))
+			if all, _ := v.e.DB.Bindings(); len(all) != 0 || v.told("so the files in it were left on this "+brand.Device) != 1 {
+				t.Fatalf("still bound: %+v, told %d times", all, v.told("so the files in it were left on this "+brand.Device))
 			}
 		})
 	}
@@ -808,8 +810,8 @@ func TestServerRemovalLeavesAReplacedFolder(t *testing.T) {
 			if got := contents(t, v.path("a")); len(got) != len(before) || !slices.Equal(contents(t, v.path(rel)), before) {
 				t.Fatalf("on disk %v", contents(t, v.root))
 			}
-			if it, err := v.e.DB.ItemAt(v.ws, "a"); err != nil || it != nil || v.told("so the files in it were left on this computer") != 1 {
-				t.Fatalf("recorded %+v, %v, told %d times", it, err, v.told("so the files in it were left on this computer"))
+			if it, err := v.e.DB.ItemAt(v.ws, "a"); err != nil || it != nil || v.told("so the files in it were left on this "+brand.Device) != 1 {
+				t.Fatalf("recorded %+v, %v, told %d times", it, err, v.told("so the files in it were left on this "+brand.Device))
 			}
 		})
 	}

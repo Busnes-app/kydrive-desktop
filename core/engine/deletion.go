@@ -6,7 +6,9 @@ package engine
 // deleted whatever the answer: evict moves it to Unsynced/.
 //
 // Yes, and only for:
-//   - an unchoose: the user's own choice;
+//   - an unchoose: the user's own choice, unless the workspace is encrypted now, since the server
+//     then has no plain copy to download again;
+//   - a delete in the app's file browser, unless the head went back as below;
 //   - a wipe this computer recorded (the server revoked it with wipe, or the user unlinked it
 //     removing files);
 //   - a move, a removal in the feed, an item missing from a snapshot, or a synced copy replaced
@@ -18,10 +20,10 @@ package engine
 func mayDelete(f deleteFacts) bool {
 	switch f.Cause {
 	case causeUnchoose:
-		return true
+		return !f.Sealed
 	case causeWipe:
 		return f.Wipe
-	case causeMoved, causeFeed, causeSnapshot, causeReplaced:
+	case causeMoved, causeFeed, causeSnapshot, causeReplaced, causeDeleted:
 		return !f.HeadBack
 	case causeLost:
 		return f.First == listAbsent && f.Second == listAbsent && f.Probe == probeRefused &&
@@ -39,6 +41,7 @@ type deleteFacts struct {
 	Counted       bool // LostAfter plus the spread counted while lost
 	HeadBack      bool // the head is below the cursor, or the file's record says it was (Item.HeadBack)
 	Wipe          bool // a wipe is recorded (config wipe)
+	Sealed        bool // the workspace, or the whole server, is marked as encrypted
 }
 
 // deleteCause is why synced copies would go.
@@ -52,6 +55,7 @@ const (
 	causeSnapshot                    // a snapshot no longer has the item
 	causeLost                        // access to the workspace is gone
 	causeReplaced                    // the server has another version of the synced copy
+	causeDeleted                     // the user deleted it here; the next push trashes it on the server
 	causeCount
 )
 

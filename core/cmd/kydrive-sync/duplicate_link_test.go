@@ -107,7 +107,10 @@ func newAccountLinkFixture(t *testing.T) *accountLinkFixture {
 }
 
 func (f *accountLinkFixture) linkPrimary() error {
-	return f.core.Link(struct{ AccountID, Server, Name string }{"legacy", f.server.URL, "computer"}, &struct{}{})
+	return f.core.Link(struct {
+		AccountID string
+		LinkArgs
+	}{"legacy", LinkArgs{Server: f.server.URL, Name: "computer"}}, &struct{}{})
 }
 func (f *accountLinkFixture) unlinkPrimary() error {
 	return f.core.Unlink(struct {

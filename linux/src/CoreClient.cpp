@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QVersionNumber>
@@ -61,12 +62,22 @@ QString CoreClient::defaultSocketPath()
     return dir + QStringLiteral("/kydrive/sync.sock");
 }
 
+QString CoreClient::hostedServer()
+{
+#if KY_KROTRI
+    static const QRegularExpression allowed(QRegularExpression::anchoredPattern(QStringLiteral("([a-z0-9-]+\\.)*krotri\\.app")));
+    const QString domain = qEnvironmentVariable("KROTRI_DOMAIN");
+    return QStringLiteral("https://drive.") + (allowed.match(domain).hasMatch() ? domain : QStringLiteral("krotri.app"));
+#else
+    return {};
+#endif
+}
+
 void CoreClient::call(const QString& method, const QVariantMap& params, Reply done)
 {
     const qint64 id = m_nextId++;
-    const QString selected = m_accountID;
-    m_pending.insert(id, [this, selected, method, done](const QJsonValue& result, const QString& error) {
-        if (done && (selected == m_accountID || method == QStringLiteral("AddAccount"))) done(result,error);
+    m_pending.insert(id, [this, selection = m_selection, method, done](const QJsonValue& result, const QString& error) {
+        if (done && (selection == m_selection || method == QStringLiteral("AddAccount"))) done(result, error);
     });
     QVariantMap scoped = params;
     if (method != QStringLiteral("Accounts") && method != QStringLiteral("AddAccount"))
@@ -136,7 +147,18 @@ void CoreClient::refresh()
         emit accountsChanged();
         if (!m_linking) {
             bool found = false;
-            for (const auto& account : m_accounts) if (account.toMap().value(QStringLiteral("ID")).toString() == m_accountID) found = true;
+            for (const auto& entry : m_accounts) {
+                const QVariantMap account = entry.toMap();
+                if (account.value(QStringLiteral("ID")).toString() != m_accountID)
+                    continue;
+                found = true;
+                const QString owner = account.value(QStringLiteral("Server")).toString() + QLatin1Char('\n') + account.value(QStringLiteral("User")).toString()
+                    + QLatin1Char('\n') + account.value(QStringLiteral("OrgID")).toString();
+                if (const QString before = std::exchange(m_owner, owner); !before.isEmpty() && before != owner) {
+                    selectAccount(m_accountID);
+                    return;
+                }
+            }
             if (!found) {
                 const QString next = m_accounts.isEmpty() ? QString() : m_accounts.first().toMap().value(QStringLiteral("ID")).toString();
                 if (next != m_accountID) selectAccount(next);
@@ -247,9 +269,21 @@ void CoreClient::loadWorkspaces()
          }));
 }
 
-void CoreClient::link(const QString& server, const QString& name)
+QString CoreClient::asciiAddress(const QString& typed)
 {
-    waitForBrowser(QStringLiteral("Link"), {{QStringLiteral("Server"), server}, {QStringLiteral("Name"), name}});
+    const QString trimmed = typed.trimmed();
+    const QUrl url(trimmed.contains(QLatin1String("://")) ? trimmed : QStringLiteral("https://") + trimmed);
+    return url.isValid() && !url.host().isEmpty() ? url.toString(QUrl::FullyEncoded) : trimmed;
+}
+
+static QVariantMap linkParams(const QString& server, const QString& name, bool selfHosted)
+{
+    return {{QStringLiteral("Server"), selfHosted ? CoreClient::asciiAddress(server) : server}, {QStringLiteral("Name"), name}, {QStringLiteral("SelfHosted"), selfHosted}};
+}
+
+void CoreClient::link(const QString& server, const QString& name, bool selfHosted)
+{
+    waitForBrowser(QStringLiteral("Link"), linkParams(server, name, selfHosted));
 }
 
 void CoreClient::signIn()
@@ -324,15 +358,19 @@ void CoreClient::openInBrowser()
 void CoreClient::selectAccount(const QString& id)
 {
     if (m_linking) return;
+    ++m_selection;
     m_accountID = id;
+    m_owner.clear();
     m_workspaces.clear(); m_conflicts.clear(); m_status.clear();
     m_lastActivity = -1;
+    setError({});
+    emit accountChanged();
     emit workspacesChanged(); emit conflictsChanged(); emit statusChanged(); emit accountsChanged();
     refresh();
     if (!id.isEmpty()) loadWorkspaces();
 }
 
-void CoreClient::addAccount(const QString& server, const QString& name)
+void CoreClient::addAccount(const QString& server, const QString& name, bool selfHosted)
 {
-    waitForBrowser(QStringLiteral("AddAccount"), {{QStringLiteral("Server"), server}, {QStringLiteral("Name"), name}});
+    waitForBrowser(QStringLiteral("AddAccount"), linkParams(server, name, selfHosted));
 }

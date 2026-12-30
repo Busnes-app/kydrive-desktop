@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kydrive-desktop/core/api"
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 var fewFiles = map[string]string{"a/1.txt": "1", "a/2.txt": "2", "b.txt": "b", "c/3.txt": "3", "d.txt": "d"}
@@ -1166,6 +1167,7 @@ func TestConfirmedFolderWithAnItemNotAssessed(t *testing.T) {
 							t.Helper()
 							if restart {
 								v.reopen()
+								v.check()
 							}
 							w, err := v.e.workspace(v.ws)
 							if err == nil {
@@ -1265,7 +1267,7 @@ func (v *env) notAssessed(rel, why string) func() {
 // An open question is asked anew when it is about other items, as many or not, or another folder,
 // and not because another file is being written.
 func TestQuestionIsAskedAnewForOthers(t *testing.T) {
-	const warning = "on this computer"
+	const warning = "on this " + brand.Device
 	v := setup(t, fewFiles)
 	v.swapped("a", map[string]string{"2.txt": "2"})
 	v.sync()
@@ -1946,7 +1948,7 @@ func TestServerMovesAFolderOutOfAReplacedFolder(t *testing.T) {
 	for _, snapshot := range []bool{false, true} {
 		v := setup(t, with(fewFiles, "a/sub/4.txt", "4"))
 		v.swapped("a", map[string]string{"1.txt": "1", "2.txt": "2"})
-		if _, err := v.e.API.MoveFolder(context.Background(), v.r.ID(t, v.ws, "a/sub"), "", "sub"); err != nil {
+		if _, err := v.e.plain[v.ws].MoveFolder(context.Background(), v.r.ID(t, v.ws, "a/sub"), "", "sub"); err != nil {
 			t.Fatal(err)
 		}
 		if snapshot {

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Busnes-app/kydrive-desktop/core/brand"
 )
 
 // The record of an aside that moved with its folder goes only once the file is in Unsynced/, and no
@@ -109,7 +111,7 @@ func TestEvictWithoutRecordedFolderIDLeavesReplacement(t *testing.T) {
 				if all, err := v.e.DB.Bindings(); err != nil || len(all) != 0 {
 					t.Fatalf("still bound: %+v, %v", all, err)
 				}
-				if v.told("so the files in it were left on this computer") != 1 || v.told("Its synced files were removed") != 0 {
+				if v.told("so the files in it were left on this "+brand.Device) != 1 || v.told("Its synced files were removed") != 0 {
 					t.Error("the person was not told, or told that the files went")
 				}
 			})

@@ -17,7 +17,7 @@ public sealed record DriveAccount(string ID, string Server, string User, string 
 
 // HeldQuestion names the held deletes; ConfirmDeletes sends it back.
 // AccessCheck: paused while access is checked, every file kept; Unuploaded: edits waiting.
-public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0, string? HeldQuestion = null, bool HeldReplaced = false, bool HeldMissing = false)
+public sealed record WorkspaceStatus(string ID, string Name, string Dir, int HeldDeletes, bool AccessCheck = false, int Unuploaded = 0, string? HeldQuestion = null, bool HeldReplaced = false, bool HeldMissing = false, bool Encrypted = false, int Unplaced = 0)
 {
     // HeldReplaced: they are missing from, or changed in, folders that were replaced.
     // HeldMissing: the workspace folder itself is missing.
@@ -34,6 +34,21 @@ public sealed record WorkspaceStatus(string ID, string Name, string Dir, int Hel
             0 => "",
             1 => " 1 file added or edited here has not uploaded.",
             var n => $" {n} files added or edited here have not uploaded.",
+        };
+
+    // Encrypted: nothing of it syncs, every file stays. Unplaced: new files this disk cannot take.
+    public string StaysText() => Encrypted
+        ? $"{Name} is encrypted, and this app cannot sync encrypted files yet. Its files stay on this computer; nothing is sent or received." + Unuploaded switch
+        {
+            0 => "",
+            1 => " 1 file added or edited here has not uploaded.",
+            var n => $" {n} files added or edited here have not uploaded.",
+        }
+        : Unplaced switch
+        {
+            0 => "",
+            1 => $"1 new file of {Name} is not here: this disk cannot store new files safely. Move the sync folder to another disk to get it.",
+            var n => $"{n} new files of {Name} are not here: this disk cannot store new files safely. Move the sync folder to another disk to get them.",
         };
 }
 

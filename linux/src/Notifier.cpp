@@ -1,0 +1,45 @@
+#include "Notifier.h"
+
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QVariantMap>
+
+#include <utility>
+
+static QDBusMessage call(const QString& method, const QVariantList& arguments)
+{
+    QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+                                                    QStringLiteral("org.freedesktop.Notifications"), method);
+    m.setArguments(arguments);
+    return m;
+}
+
+static void close(uint id)
+{
+    QDBusConnection::sessionBus().send(call(QStringLiteral("CloseNotification"), {id}));
+}
+
+void Notifier::show(const QString& title, const QString& body)
+{
+    const QVariantMap hints{{QStringLiteral("desktop-entry"), QStringLiteral("com.kysecurity.drive")}};
+    auto* watcher = new QDBusPendingCallWatcher(
+        QDBusConnection::sessionBus().asyncCall(call(QStringLiteral("Notify"), {title, 0u, QStringLiteral("dialog-warning"), title, body, QStringList(), hints, -1})), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, cleared = m_cleared](QDBusPendingCallWatcher* w) {
+        w->deleteLater();
+        const QDBusPendingReply<uint> reply = *w;
+        if (reply.isError())
+            return;
+        if (cleared != m_cleared)
+            return close(reply.value());
+        m_shown << reply.value();
+    });
+}
+
+void Notifier::clear()
+{
+    ++m_cleared;
+    for (const uint id : std::exchange(m_shown, {}))
+        close(id);
+}

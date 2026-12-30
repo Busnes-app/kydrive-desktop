@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -314,7 +315,7 @@ func (r *remover) entry(dir *os.Root, name, rel string) error {
 		}
 		if other {
 			r.e.leftFolder = true
-			r.e.warn("%s couldn't be sure that %s is the folder it synced, so the files in it were left on this computer", brand.Name, path.Join(r.w.Dir, rel))
+			r.e.warn("%s couldn't be sure that %s is the folder it synced, so the files in it were left on this %s", brand.Name, path.Join(r.w.Dir, rel), brand.Device)
 			r.keep(rel)
 		}
 		return err
@@ -373,6 +374,30 @@ func (r *remover) other(sub *os.Root, rel string) (bool, error) {
 	return err == nil && !ok, err
 }
 
+// madeTemp is the name os.CreateTemp gives a download, and the one beside it (replace, canPlace). Such
+// a name alone says nothing of whose it is.
+var madeTemp = regexp.MustCompile(`^\.kydrive-([0-9]+)(-probe)?\.tmp$`)
+
+// temp takes away the file name in the open folder dir if it is empty, or is the download recorded under
+// that name (ownTemp) and still holds what the server sent. What was cut short, or changed, or is of
+// anybody else cannot be proven to be a copy: it is not the same, and stays.
+func (r *remover) temp(dir *os.Root, name, rel, why string) (same bool, err error) {
+	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() {
+		return false, nil
+	} else if fi.Size() == 0 {
+		return r.discard(dir, name, rel, emptyDigest, why)
+	}
+	made := strings.Replace(name, "-probe.tmp", ".tmp", 1)
+	id, digest, _ := strings.Cut(r.e.DB.Get(tempKey(r.w.ID, made)), "/")
+	if !certain(id) || digest == "" || fileID(dir, name) != id {
+		return false, nil
+	}
+	return r.discard(dir, name, rel, digest, why)
+}
+
+// emptyDigest is the SHA-256 of no bytes.
+const emptyDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
 // file takes away the file name in the open folder dir, at rel.
 func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	e, w := r.e, r.w
@@ -385,8 +410,19 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 			return nil // what stands between an aside and its record stays (forget says so)
 		}
 	}
-	if strings.HasPrefix(name, ".kydrive-") && strings.HasSuffix(name, ".tmp") || osJunk(name) {
+	if osJunk(name) {
 		return dir.Remove(name)
+	}
+	if madeTemp.MatchString(name) {
+		same, err := r.temp(dir, name, rel, r.why)
+		if !same {
+			// Its name was hidden, so it never stays, and the person is told the new one.
+			err = e.keepAside(r.root, dir, w, name, rel, r.why, notACopy, true)
+		}
+		if err != nil {
+			return err
+		}
+		return r.e.DB.dropTemp(r.w.ID, strings.Replace(name, "-probe.tmp", ".tmp", 1))
 	}
 	// Each file's record goes with it, so a removal cut short leaves no record of a file that is
 	// gone, which the next push would read as a local delete.
@@ -426,26 +462,153 @@ func (r *remover) file(dir *os.Root, name, rel string, fi fs.FileInfo) error {
 	// Hashed too: an edit written in place that kept the size and mtime is kept.
 	if same, derr := r.discard(dir, aside, rel, it.Digest, why); same {
 		err = derr
-	} else if err = r.unsynced(dir, aside, rel, why); err != nil && putBack(dir, aside, name) == nil {
+	} else if err = e.keepAside(r.root, dir, w, aside, rel, why, whileRemoved, !free(dir, name)); err != nil && putBack(dir, aside, name) == nil {
 		// Not kept: back under its own name, where the user left it.
 		return errors.Join(err, e.DB.DropAside(w.ID, ar))
 	}
 	if err != nil {
 		return err
 	}
-	return errors.Join(e.DB.DropTree(w.ID, rel), e.DB.DropAside(w.ID, ar))
+	return errors.Join(r.forget(rel), e.DB.DropAside(w.ID, ar))
+}
+
+// errChanged is a synced copy that was edited, or replaced, before a download took its place.
+var errChanged = errors.New("changed meanwhile")
+
+// testBeforeReplace, set only by tests, runs once the copy a download replaces was read and found
+// unchanged.
+var testBeforeReplace func()
+
+// replace puts tmp, a finished download beside the synced copy at rel, in its place, and has done
+// record it. The copy is moved aside first, under a recorded name (see file), and tmp gets the free
+// name without replacing anything: a save that lands at any moment is under the name, back under it,
+// or in Unsynced/. It is errChanged if there was one before tmp had the name, which then has not. A
+// disk that can give no name in one step has nothing better than a plain rename right after a look.
+func (e *Engine) replace(w Workspace, rel, tmp, digest string, done func() error) error {
+	root, top, err := e.openFolder(w)
+	defer func() { closeAll(root, top) }()
+	if err != nil {
+		return err
+	}
+	dir, err := down(top, path.Dir(rel), nil)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	name, p := path.Base(rel), filepath.Join(filepath.Dir(tmp), path.Base(rel))
+	fi, err := dir.Lstat(name)
+	id := fileID(dir, name)
+	if err != nil || !fi.Mode().IsRegular() || !e.sameAt(dir, name, digest) {
+		return errChanged
+	}
+	if testBeforeReplace != nil {
+		testBeforeReplace()
+	}
+	// same: the file at n is the one that was read, as it was then.
+	same := func(n string) bool {
+		now, err := dir.Lstat(n)
+		return err == nil && now.Mode().IsRegular() && now.Size() == fi.Size() && now.ModTime().Equal(fi.ModTime()) && fileID(dir, n) == id
+	}
+	ready := strings.TrimSuffix(tmp, ".tmp") + "-probe.tmp"
+	defer os.Remove(ready)
+	if err := placeNew(tmp, ready); errors.Is(err, errNoSafeMove) {
+		if !same(name) {
+			return errChanged
+		}
+		if err := os.Rename(tmp, p); err != nil {
+			return err
+		}
+		return done()
+	} else if err != nil {
+		return err
+	}
+	// Not canceled with the pass: it ends as one.
+	r := &remover{e: &Engine{DB: e.DB, Root: e.Root}, w: w, root: root}
+	aside := fmt.Sprintf("%s%d", asidePrefix, time.Now().UnixNano())
+	ar := path.Join(path.Dir(rel), aside)
+	if err := e.DB.Set(replacedKey(w.ID, ar), digest); err != nil {
+		return err
+	}
+	if err := e.DB.PutAside(w.ID, ar, rel, markRoot(root), id); err != nil {
+		return errors.Join(err, e.DB.DropAside(w.ID, ar))
+	}
+	defer e.unmarkRoot(root)
+	if err := dir.Rename(name, aside); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = errChanged // deleted meanwhile
+		}
+		return errors.Join(err, e.DB.DropAside(w.ID, ar))
+	}
+	if testAfterAside != nil {
+		testAfterAside()
+	}
+	err = errChanged
+	if same(aside) {
+		if err = placeNew(ready, p); err == nil {
+			err = done()
+			// Read again: a program that had it open can have written to it since.
+			if same, derr := r.discard(dir, aside, rel, digest, neverWhy); same {
+				return errors.Join(err, derr, e.DB.DropAside(w.ID, ar))
+			}
+		} else if errors.Is(err, fs.ErrExist) {
+			err = errChanged // saved under the free name
+		}
+	}
+	// Still aside: back under its name, or in Unsynced/ if another has that.
+	if berr := giveBack(dir, aside, name); berr != nil {
+		if errors.Is(berr, fs.ErrExist) {
+			if same, derr := r.discard(dir, aside, rel, digest, neverWhy); same {
+				return errors.Join(err, derr, e.DB.DropAside(w.ID, ar))
+			}
+			berr = e.keepAside(root, dir, w, aside, rel, neverWhy, whileReplaced, true)
+		}
+		if berr != nil {
+			return errors.Join(err, berr) // still recorded: recoverAsides, or held, goes on
+		}
+	}
+	return errors.Join(err, e.DB.DropAside(w.ID, ar))
+}
+
+// linkIn makes a hard link in an open folder; tests take it away.
+var linkIn = (*os.Root).Link
+
+// giveBack is putBack, on a disk without its rename by a link: the aside's name is only this app's.
+func giveBack(dir *os.Root, aside, name string) error {
+	err := putBack(dir, aside, name)
+	if errors.Is(err, errNoSafeMove) {
+		if err = linkIn(dir, aside, name); err == nil {
+			err = dir.Remove(aside)
+		}
+	}
+	return err
+}
+
+// sameAt is sameContent of the file name in the open folder dir.
+func (e *Engine) sameAt(dir *os.Root, name, digest string) bool {
+	f, err := dir.Open(name)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return e.sameBytes(f, digest)
 }
 
 // testBeforeDiscard and testAfterDiscard, set only by tests, run right before and after a checked
 // copy is deleted (a program that has it open writes).
 var testBeforeDiscard, testAfterDiscard func()
 
-// discard deletes the aside name in the open folder dir if its content is that of digest. A program
+// testStaged, set only by tests, runs once the file to delete has its last name.
+var testStaged func()
+
+// discard deletes the file name in the open folder dir if its content is that of digest. It is moved to
+// a fresh name first, recorded like any aside, and only the file that was read is deleted there: one
+// that a program put under name since goes back, or to Unsynced/ if name is taken again. A program
 // that has the file open can still write to it until it is gone: what it wrote since the check is read
 // from the deleted file, which stays open here, and kept in Unsynced/ as rel. If that cannot take it,
 // it is written back as name, still recorded, and not reported the same. Only a disk too full for a
 // second copy can keep neither: to demand the room first would leave no way to free it.
 func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same bool, err error) {
+	db, id := r.e.DB, r.w.ID
 	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() {
 		return false, nil
 	}
@@ -460,7 +623,32 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 	if testBeforeDiscard != nil {
 		testBeforeDiscard()
 	}
-	if err := dir.Remove(name); err != nil {
+	last := asidePrefix + crand.Text()
+	in := path.Dir(rel)
+	lr := path.Join(in, last)
+	if was := db.Get(replacedKey(id, path.Join(in, name))); was != "" {
+		if err := db.Set(replacedKey(id, lr), was); err != nil {
+			return true, err
+		}
+	}
+	if err := db.PutAside(id, lr, rel, markRoot(r.root), fileID(dir, name)); err != nil {
+		return true, errors.Join(err, db.DropAside(id, lr))
+	}
+	if err := dir.Rename(name, last); err != nil {
+		return true, errors.Join(err, db.DropAside(id, lr))
+	}
+	if testStaged != nil {
+		testStaged()
+	}
+	_, err = f.Seek(0, io.SeekStart)
+	if err != nil || !r.e.sameBytes(f, digest) || !isOpen(dir, last, f) {
+		if err := r.unstage(dir, last, name, rel, why); err != nil {
+			return true, err // still recorded
+		}
+		// Free: it is in Unsynced/, and nothing came here since, so name is done with.
+		return free(dir, name), db.DropAside(id, lr)
+	}
+	if err := dir.Remove(last); err != nil {
 		return true, err
 	}
 	if testAfterDiscard != nil {
@@ -473,19 +661,116 @@ func (r *remover) discard(dir *os.Root, name, rel, digest, why string) (same boo
 		_, err = io.Copy(h, f)
 	}
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
-		err = r.e.toUnsynced(r.root, r.w, rel, why, func(to *os.Root, base string) error { return copyNew(f, to, base) })
+		var at string
+		if at, err = r.e.toUnsynced(r.root, r.w, inSight(rel, f), why, func(to *os.Root, base string) error { return copyNew(f, to, base) }); at != "" {
+			r.e.tellKept(r.w, rel, whileRemoved, at)
+		}
 		if err != nil && copyNew(f, dir, name) == nil {
-			return false, nil
+			return false, db.DropAside(id, lr)
 		}
 	}
 	if err != nil {
-		return true, fmt.Errorf("%s changed while it was being removed, or could not be read again, and the change could not be kept: %w", path.Join(r.w.Dir, rel), err)
+		err = fmt.Errorf("%s changed while it was being removed, or could not be read again, and the change could not be kept: %w", path.Join(r.w.Dir, rel), err)
 	}
-	return true, nil
+	return true, errors.Join(err, db.DropAside(id, lr))
 }
 
-// copyNew writes the content of f to the new file base in the open folder to.
+func free(dir *os.Root, name string) bool {
+	_, err := dir.Lstat(name)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// isOpen reports that the file name in the open folder dir is the open file f.
+func isOpen(dir *os.Root, name string, f *os.File) bool {
+	a, err := dir.Lstat(name)
+	b, ferr := f.Stat()
+	return err == nil && ferr == nil && os.SameFile(a, b)
+}
+
+// unstage gives the file last, which discard does not delete, its name back, never replacing what is
+// there: then it goes to Unsynced/ (keepAside). What cannot go there either stays, recorded, as last.
+func (r *remover) unstage(dir *os.Root, last, name, rel, why string) error {
+	if giveBack(dir, last, name) == nil {
+		return nil
+	}
+	return r.e.keepAside(r.root, dir, r.w, last, rel, why, whileRemoved, true)
+}
+
+const (
+	whileRemoved  = "saved while it was being removed"
+	whileReplaced = "saved while a newer version took its place"
+	afterACrash   = "interrupted while being removed"
+	notACopy      = "a hidden file that is no copy of one on the server"
+)
+
+// keepAside moves an aside (or a hidden temp file) in the open folder dir that is the user's and has no
+// way back to its name to
+// Unsynced/ as rel, lists it with why and tells the person where it is; how says what happened. A disk
+// without a safe move refuses that. With must it is then renamed to a random name there that a person
+// sees: this app alone knows the name it has, and nobody else picks the new one.
+func (e *Engine) keepAside(root, dir *os.Root, w Workspace, aside, rel, why, how string, must bool) error {
+	at, err := e.unsyncedAt(root, dir, w, aside, rel, why)
+	if must && errors.Is(err, errNoSafeMove) {
+		to := seenRel(dir, aside, rel)
+		stem, ext := splitName(path.Base(to))
+		to = path.Join(path.Dir(to), fitName(stem, " (kept "+crand.Text()[:12]+")", ext))
+		at, err = e.toUnsynced(root, w, to, why, func(in *os.Root, base string) error { return renameRandom(dir, aside, in, base) })
+	}
+	if at != "" {
+		e.tellKept(w, rel, how, at)
+	}
+	return err
+}
+
+// tellKept is the notice, in every shell, that the file at rel was kept at at.
+func (e *Engine) tellKept(w Workspace, rel, how, at string) {
+	e.warn("%s, %s, was kept as %s", path.Join(w.Dir, rel), how, at)
+}
+
+// inSight is rel, or, if that is the name of a hidden temp file (madeTemp), one in its folder that a
+// person sees, with the extension of the content of f.
+func inSight(rel string, f io.ReaderAt) string {
+	n := madeTemp.FindStringSubmatch(path.Base(rel))
+	if n == nil {
+		return rel
+	}
+	return path.Join(path.Dir(rel), "recovered-"+n[1]+sniff(io.NewSectionReader(f, 0, 512)))
+}
+
+// seenRel is inSight of the file name in the open folder dir.
+func seenRel(dir *os.Root, name, rel string) string {
+	if fi, err := dir.Lstat(name); err != nil || !fi.Mode().IsRegular() || !madeTemp.MatchString(path.Base(rel)) {
+		return rel
+	}
+	f, err := dir.Open(name)
+	if err != nil {
+		return inSight(rel, strings.NewReader(""))
+	}
+	defer f.Close()
+	return inSight(rel, f)
+}
+
+// copyNew writes the content of f to the new file base in the open folder to, which has that name
+// only once it is whole. A disk that can do that neither by a rename nor by a link gets it written
+// under the name at once: it is kept in Unsynced/ or as an aside, which nothing uploads, and f is
+// the last there is of it.
 func copyNew(f *os.File, to *os.Root, base string) error {
+	tmp := ".kydrive-" + crand.Text() + ".tmp"
+	if err := writeNew(f, to, tmp); err != nil {
+		return err
+	}
+	defer to.Remove(tmp)
+	err := renameNewTo(to, tmp, to, base)
+	if !errors.Is(err, errNoSafeMove) {
+		return err
+	}
+	if err = linkIn(to, tmp, base); err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return writeNew(f, to, base)
+}
+
+func writeNew(f *os.File, to *os.Root, base string) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -503,6 +788,15 @@ func copyNew(f *os.File, to *os.Root, base string) error {
 func (r *remover) unsynced(dir *os.Root, name, rel, why string) error {
 	if err := r.e.unsynced(r.root, dir, r.w, name, rel, why); err != nil {
 		return err
+	}
+	return r.forget(rel)
+}
+
+// forget drops the records of what was taken away at rel. After the user's own delete they stay:
+// the next push must read them as a local delete.
+func (r *remover) forget(rel string) error {
+	if r.facts.Cause == causeDeleted {
+		return nil
 	}
 	return r.e.DB.DropTree(r.w.ID, rel)
 }
@@ -648,18 +942,25 @@ func (e *Engine) untouched(dir *os.Root, name string, it Item) bool {
 }
 
 // unsynced moves the file name in the open folder dir to Unsynced/<workspace folder>/rel, in the
-// open sync folder root, and lists it with why.
+// open sync folder root, and lists it with why. A hidden temp file gets a name a person sees.
 func (e *Engine) unsynced(root, dir *os.Root, w Workspace, name, rel, why string) error {
-	return e.toUnsynced(root, w, rel, why, func(to *os.Root, base string) error { return renameNewTo(dir, name, to, base) })
+	_, err := e.unsyncedAt(root, dir, w, name, rel, why)
+	return err
+}
+
+// unsyncedAt is unsynced and says where the file is now, "" if it was not moved.
+func (e *Engine) unsyncedAt(root, dir *os.Root, w Workspace, name, rel, why string) (string, error) {
+	return e.toUnsynced(root, w, seenRel(dir, name, rel), why, func(to *os.Root, base string) error { return renameNewTo(dir, name, to, base) })
 }
 
 // toUnsynced has put make a file at Unsynced/<workspace folder>/rel, or at the next free name there,
-// in the open sync folder root, and lists it with why. put never replaces one (fs.ErrExist).
-func (e *Engine) toUnsynced(root *os.Root, w Workspace, rel, why string, put func(to *os.Root, base string) error) error {
+// in the open sync folder root, and lists it with why. put never replaces one (fs.ErrExist). It says where
+// the file is, also when it could not be listed.
+func (e *Engine) toUnsynced(root *os.Root, w Workspace, rel, why string, put func(to *os.Root, base string) error) (string, error) {
 	dst := path.Join(Unsynced, w.Dir, rel)
 	to, err := e.openUnsynced(root, path.Dir(dst))
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer to.Close()
 	base := path.Base(dst)
@@ -668,9 +969,10 @@ func (e *Engine) toUnsynced(root *os.Root, w Workspace, rel, why string, put fun
 		if err := put(to, base); errors.Is(err, fs.ErrExist) {
 			base = fitName(stem, fmt.Sprintf(" (%d)", i), ext)
 		} else if err != nil {
-			return err
+			return "", err
 		} else {
-			return e.DB.AddIssue(w.ID, path.Join(path.Dir(dst), base), "unsynced", why)
+			at := path.Join(path.Dir(dst), base)
+			return at, e.DB.AddIssue(w.ID, at, "unsynced", why)
 		}
 	}
 }
@@ -721,8 +1023,8 @@ func (e *Engine) elsewhere(w Workspace, r string) error {
 
 // recoverAsides puts back what a crash left moved aside: at its own path if that is free (the
 // interrupted evict runs again if it is still due), else in Unsynced/ under its own name. One
-// it cannot reach (its folder linked away), that is no file now, or that this disk cannot move
-// safely (held) keeps its record and is no error here; forget reports it. While the sync root
+// it cannot reach (its folder linked away), that is no file now, or that this disk cannot give
+// its free path back safely (held) keeps its record and is no error here; forget reports it. While the sync root
 // is not the one it was left in (rootHere), every record stays and that is an error. So does one
 // not found while the workspace folder, or a folder it was in, is not the synced one, as when
 // another took its place; one that cannot be told apart from it keeps the record too, with a
@@ -854,22 +1156,39 @@ func (e *Engine) recoverAside(root, dir *os.Root, w Workspace, ar, r string, onl
 		return nil
 	case !gone && !known && !e.sameAside(w, ar, fileID(in, path.Base(ar)), !other && here()):
 		return e.elsewhere(w, r) // a copy of the one left aside, which can hold a newer edit
+	case e.wasReplaced(root, in, w, ar, r):
 	case putBack(in, path.Base(ar), path.Base(r)) == nil:
 		e.warn("%s was put back after an interrupted removal", r)
 		err = e.DB.DropIssue(w.ID, path.Join(w.Dir, r), asideGoneWhy(ar))
 	default:
-		if err := e.unsynced(root, in, w, path.Base(ar), r, neverWhy); errors.Is(err, errNoSafeMove) {
+		// With r free it is held instead: moved away, r would look deleted here.
+		if err := e.keepAside(root, in, w, path.Base(ar), r, neverWhy, afterACrash, !free(in, path.Base(r))); errors.Is(err, errNoSafeMove) {
 			return nil
 		} else if err != nil {
 			return err
 		}
-		e.warn("%s, interrupted while being removed, was kept in %s", r, Unsynced)
 		err = e.DB.DropIssue(w.ID, path.Join(w.Dir, r), asideGoneWhy(ar))
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return e.DB.DropAside(w.ID, ar)
+}
+
+// wasReplaced removes the aside at ar in the open folder in if it is still the synced copy that a
+// download replaced, and the download, or whatever came after it, is at r or recorded there.
+func (e *Engine) wasReplaced(root, in *os.Root, w Workspace, ar, r string) bool {
+	digest := e.DB.Get(replacedKey(w.ID, ar))
+	if digest == "" {
+		return false
+	}
+	if _, err := in.Lstat(path.Base(r)); err != nil {
+		if it, err := e.DB.ItemAt(w.ID, r); err != nil || it == nil || it.Digest == digest {
+			return false
+		}
+	}
+	same, err := (&remover{e: e, w: w, root: root}).discard(in, path.Base(ar), r, digest, neverWhy)
+	return same && err == nil
 }
 
 // sameAside reports that the file with this ID is the one recorded at ar, wherever its folder is now.

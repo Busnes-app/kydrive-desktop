@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 
 #include <optional>
@@ -22,8 +23,15 @@ public:
 
     bool enabled() const;
     Q_INVOKABLE void setEnabled(bool on);
-    // At start: the Flatpak checks its last answer with the portal again.
+    // At start: the Flatpak checks its last answer with the portal again; a native entry from
+    // before --background gains it.
     void refresh();
+
+    // The autostart entry's argument: start without a window.
+    static QString backgroundArg() { return QStringLiteral("--background"); }
+    // Whether a start waits out of sight for the core's answer. Without a tray only the
+    // autostart entry does; the user who tapped the icon must see a window.
+    static bool startsHidden(const QStringList& args, bool tray) { return tray || args.contains(backgroundArg()); }
 
 signals:
     void enabledChanged();

@@ -56,6 +56,11 @@ void Autostart::refresh()
     if (m_flatpak && enabled()) {
         m_quiet = true;
         setEnabled(true);
+    } else if (!m_flatpak && enabled()) {
+        // Only the entry this app wrote itself; one the user edited is theirs.
+        QFile f(m_file);
+        if (f.open(QIODevice::ReadOnly) && QString::fromUtf8(f.readAll()).contains(QStringLiteral("\nExec=%1\n").arg(quoted(m_exec))))
+            setEnabled(true);
     }
 }
 
@@ -81,7 +86,7 @@ void Autostart::setEnabled(bool on)
         msg << QString() << QVariantMap{{QStringLiteral("handle_token"), token},
                                         {QStringLiteral("reason"), tr("Keep your KyDrive folder in sync after you sign in.")},
                                         {QStringLiteral("autostart"), on},
-                                        {QStringLiteral("commandline"), QStringList{QStringLiteral("kydrive-desktop")}}};
+                                        {QStringLiteral("commandline"), QStringList{QStringLiteral("kydrive-desktop"), QStringLiteral("--background")}}};
         if (const QDBusMessage reply = bus.call(msg); reply.type() == QDBusMessage::ErrorMessage) {
             bus.disconnect(QStringLiteral("org.freedesktop.portal.Desktop"), m_request, QStringLiteral("org.freedesktop.portal.Request"),
                            QStringLiteral("Response"), this, SLOT(portalResponse(uint, QVariantMap)));
@@ -98,7 +103,7 @@ void Autostart::setEnabled(bool on)
         QDir().mkpath(QFileInfo(m_file).absolutePath());
         QSaveFile f(m_file);
         ok = f.open(QIODevice::WriteOnly)
-            && f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=%2\nExec=%1\nIcon=com.kysecurity.drive\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
+            && f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=%2\nExec=%1 --background\nIcon=com.kysecurity.drive\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
                            .arg(quoted(m_exec), QStringLiteral(KY_BRAND_NAME)).toUtf8()) > 0
             && f.commit();
     } else if (QFileInfo::exists(m_file)) {

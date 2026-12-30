@@ -27,14 +27,22 @@ Rectangle {
         spacing: 12
         RowLayout {
             spacing: 10
-            Kirigami.Icon {
+            // An exclamation mark on the status colour: Breeze's status icons mask to a blank shape.
+            Rectangle {
                 Layout.alignment: Qt.AlignTop
-                Layout.topMargin: 2
-                implicitWidth: 16
-                implicitHeight: 16
-                source: banner.kind === "warning" ? "dialog-warning-symbolic" : "dialog-error-symbolic"
-                isMask: true
+                Layout.topMargin: 1
+                implicitWidth: 18
+                implicitHeight: 18
+                radius: 9
                 color: banner.tone
+                Controls.Label {
+                    anchors.centerIn: parent
+                    text: "!"
+                    font.pixelSize: 13
+                    font.weight: Font.Bold
+                    color: banner.theme.panel
+                    Accessible.ignored: true
+                }
             }
             Controls.Label {
                 Layout.fillWidth: true
@@ -45,11 +53,13 @@ Rectangle {
                 color: banner.theme.inkStrong
             }
         }
-        RowLayout {
+        GridLayout {
             id: row
             visible: children.length > 0
-            Layout.leftMargin: 26
-            spacing: 8
+            Layout.leftMargin: banner.theme.compact ? 0 : 26
+            columns: banner.theme.compact ? 1 : -1
+            columnSpacing: 8
+            rowSpacing: 8
         }
     }
 }

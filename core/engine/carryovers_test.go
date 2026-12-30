@@ -384,9 +384,13 @@ func moveAcrossWorkspaces(t *testing.T, v *env, from, dest, name string) {
 		r.must(t, "PUT", grant, map[string]string{"role": "editor"}, nil)
 		return
 	}
-	if _, err := v.e.API.MoveFile(context.Background(), id, 1, dest, "", name); err != nil {
-		t.Fatal(err)
-	}
+	f := v.r.(*fake)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	it := f.items[id]
+	it.ws, it.parent, it.name = dest, "", name
+	f.record(v.ws, "file", id)
+	f.record(dest, "file", id)
 }
 
 func TestCarryoverBrokenFilesKeepOtherWorkMoving(t *testing.T) {

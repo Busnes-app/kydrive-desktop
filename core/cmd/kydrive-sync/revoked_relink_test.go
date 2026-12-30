@@ -64,7 +64,10 @@ func TestRevokedSelectedAccountRelinksWithoutLosingBindings(t *testing.T) {
 			if d.state != "revoked" || d.token != "" || len(f.core.m.list()) != 2 {
 				t.Fatal("fixture did not retain a server-revoked account")
 			}
-			if err := f.core.Link(struct{ AccountID, Server, Name string }{selector, f.server.URL, "computer"}, &struct{}{}); err != nil {
+			if err := f.core.Link(struct {
+				AccountID string
+				LinkArgs
+			}{selector, LinkArgs{Server: f.server.URL, Name: "computer"}}, &struct{}{}); err != nil {
 				t.Fatal("selected revoked account could not relink", err)
 			}
 			ws, err := d.db.Workspaces()
@@ -137,7 +140,10 @@ func TestRevokedSelectedAccountRelinksWithoutLosingBindings(t *testing.T) {
 			opened := 0
 			d.open = func(raw string) error { opened++; return open(raw) }
 			linkSelected := func(server string) error {
-				return f.core.Link(struct{ AccountID, Server, Name string }{selector, server, "computer"}, &struct{}{})
+				return f.core.Link(struct {
+					AccountID string
+					LinkArgs
+				}{selector, LinkArgs{Server: server, Name: "computer"}}, &struct{}{})
 			}
 			beforeIssue := f.issued.Load()
 			if err := linkSelected("https://127.0.0.1:1"); err == nil || opened != 0 || f.issued.Load() != beforeIssue {

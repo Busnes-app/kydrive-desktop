@@ -107,7 +107,7 @@ func startServerAt(t *testing.T, bin string, front *tlsFront) *real {
 			res.Body.Close()
 			break
 		}
-		if i == 100 {
+		if i == 600 { // a minute: a busy disk can take more than ten seconds
 			t.Fatalf("server did not start: %v", err)
 		}
 		time.Sleep(100 * time.Millisecond)

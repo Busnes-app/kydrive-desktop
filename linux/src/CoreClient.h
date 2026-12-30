@@ -17,13 +17,14 @@ class CoreClient : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
-    Q_PROPERTY(QString accountID READ accountID NOTIFY accountsChanged)
+    Q_PROPERTY(QString accountID READ accountID NOTIFY accountChanged)
     Q_PROPERTY(QVariantMap status READ status NOTIFY statusChanged)
     Q_PROPERTY(QVariantList workspaces READ workspaces NOTIFY workspacesChanged)
     Q_PROPERTY(QVariantList conflicts READ conflicts NOTIFY conflictsChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(bool linking READ linking NOTIFY linkingChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(QString hostedServer READ hostedServer CONSTANT)
 
 public:
     using Reply = std::function<void(const QJsonValue& result, const QString& error)>;
@@ -34,10 +35,21 @@ public:
 
     static QString defaultSocketPath();
 
+    // A typed address with its server name in ASCII (an international name as xn--…), the form
+    // the core checks. Anything that is no address is returned as it is, for the core to refuse.
+    static QString asciiAddress(const QString& typed);
+
+    // The Krotri build's Drive server; empty in the Ky build, which asks for an address.
+    // KROTRI_DOMAIN moves it within krotri.app for tests (staging.krotri.app); anything else
+    // is ignored, so it cannot send a sign-in elsewhere.
+    static QString hostedServer();
+
     QVariantList accounts() const { return m_accounts; }
     QString accountID() const { return m_accountID; }
     Q_INVOKABLE void selectAccount(const QString& id);
-    Q_INVOKABLE void addAccount(const QString& server, const QString& name);
+    // selfHosted: the server was typed into the form for someone's own server, where the core
+    // refuses Krotri's names.
+    Q_INVOKABLE void addAccount(const QString& server, const QString& name, bool selfHosted = false);
     QVariantMap status() const { return m_status; }
     QVariantList workspaces() const { return m_workspaces; }
     QVariantList conflicts() const { return m_conflicts; }
@@ -50,7 +62,8 @@ public:
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void loadWorkspaces();
-    Q_INVOKABLE void link(const QString& server, const QString& name);
+    Q_INVOKABLE void link(const QString& server, const QString& name, bool selfHosted = false);
+    Q_INVOKABLE void clearError() { setError({}); }
     Q_INVOKABLE void signIn();
     Q_INVOKABLE void cancelLink();
     Q_INVOKABLE void unlink(bool removeFiles);
@@ -63,6 +76,7 @@ public:
 
 signals:
     void accountsChanged();
+    void accountChanged(); // another account is selected, or another person's has its place
     void statusChanged();
     void workspacesChanged();
     void conflictsChanged();
@@ -98,6 +112,8 @@ private:
     bool m_linking = false;
     QVariantList m_accounts;
     QString m_accountID;
+    QString m_owner; // whose account m_accountID is; the first one's ID outlives it
+    int m_selection = 0; // counts selections, so a late answer for an earlier one is dropped
     QVariantMap m_status;
     QVariantList m_workspaces;
     QVariantList m_conflicts;

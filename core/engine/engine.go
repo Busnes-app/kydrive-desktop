@@ -33,11 +33,11 @@ import (
 )
 
 var (
-	ErrRevoked   = errors.New("this computer's link was revoked")
-	ErrSignedOut = errors.New(brand.Name + " no longer accepts this computer's credentials")
+	ErrRevoked   = errors.New("this " + brand.Device + "'s link was revoked")
+	ErrSignedOut = errors.New(brand.Name + " no longer accepts this " + brand.Device + "'s credentials")
 	// ErrOrgNotActive ends nothing: every file and the link stay, and syncing goes on by itself.
-	ErrOrgNotActive    = errors.New(brand.Name + " is not active for your organization. Your files stay on this computer, and syncing goes on by itself when it is active again")
-	ErrWipeUnconfirmed = errors.New("the server said that this computer's synced files are to be removed, but did not confirm it. Syncing has stopped, every file stays, and " + brand.Name + " asks again")
+	ErrOrgNotActive    = errors.New(brand.Name + " is not active for your organization. Your files stay on this " + brand.Device + ", and syncing goes on by itself when it is active again")
+	ErrWipeUnconfirmed = errors.New("the server said that this " + brand.Device + "'s synced files are to be removed, but did not confirm it. Syncing has stopped, every file stays, and " + brand.Name + " asks again")
 )
 
 // Unsynced is the folder under the root that keeps edits the server never received.
@@ -59,6 +59,9 @@ type Engine struct {
 	// Clock is monotonic time, for the lost-access count; nil counts from the process start.
 	Clock func() time.Duration
 
+	// plain holds, by ID, the workspaces this pass has checked for encryption (sync): every
+	// request about files goes through one of them.
+	plain map[string]*api.Plain
 	// Unsettled is set by a pass that skipped a file still being written.
 	Unsettled bool
 	// leftFolder is set by an evict of a whole workspace that left a folder not known to be the synced one.
@@ -115,13 +118,23 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 		return err
 	}
 	e.Context = ctx
-	list, err := e.API.Workspaces(ctx)
+	check, err := e.API.Check(ctx, e.DB)
 	if err != nil {
 		return e.fail(err)
 	}
+	list := check.List
 	current, err := e.DB.Workspaces()
 	if err != nil {
 		return err
+	}
+	// Refused before anything changes. One that syncs already may stay chosen: sealed keeps it.
+	for _, s := range list {
+		if !slices.Contains(ids, s.ID) || slices.ContainsFunc(current, func(w Workspace) bool { return w.ID == s.ID }) {
+			continue
+		}
+		if _, err := check.Plain(s.ID); err != nil {
+			return fmt.Errorf("%s was not chosen: %w", s.Name, err)
+		}
 	}
 	// A leaving workspace chosen again keeps its folder and binding.
 	leaving, err := e.DB.Leaving()
@@ -136,6 +149,14 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 			current = append(current, w)
 		}
 	}
+	// Noted before anything goes: a removal cut short goes on, and nothing comes back.
+	for _, w := range current {
+		if !slices.Contains(ids, w.ID) {
+			if err := e.DB.SetLeaving(w.ID, causeUnchoose); err != nil {
+				return err
+			}
+		}
+	}
 	taken := []string{Unsynced}
 	for _, w := range current {
 		if !slices.Contains(ids, w.ID) {
@@ -143,7 +164,7 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 				if e.canceled() != nil {
 					return e.canceled()
 				}
-				e.warn("%s is not removed from this computer yet; %s tries again: %v", w.Name, brand.Name, err)
+				e.warn("%s is not removed from this %s yet; %s tries again: %v", w.Name, brand.Device, brand.Name, err)
 			}
 		}
 	}
@@ -186,6 +207,9 @@ func (e *Engine) Choose(ctx context.Context, ids []string) error {
 		}
 		taken = append(taken, dir)
 		if err := e.DB.PutWorkspace(Workspace{ID: s.ID, Name: s.Name, Dir: dir, Cursor: -1}); err != nil {
+			return err
+		}
+		if err := e.DB.setReader(s.ID, s.Role == "reader"); err != nil {
 			return err
 		}
 	}
@@ -304,10 +328,12 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		return err
 	}
 	e.Context = ctx
-	list, err := e.API.Workspaces(ctx)
+	check, err := e.API.Check(ctx, e.DB)
 	if err != nil {
 		return err
 	}
+	list := check.List
+	e.plain = map[string]*api.Plain{}
 	// Upgrade a previously linked computer using its existing device credential. Keep
 	// the old refusal when an older server has no account route; other errors fail closed.
 	if e.DB.Get("identity_checked") == "" {
@@ -362,6 +388,11 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			continue
 		}
 		i := slices.IndexFunc(list, func(s api.Workspace) bool { return s.ID == w.ID })
+		if i >= 0 {
+			if err := e.DB.setReader(w.ID, list[i].Role == "reader"); err != nil {
+				return err
+			}
+		}
 		if _, marked := e.DB.lostMark(w.ID); i < 0 || marked {
 			// Left out of the list, or suspected lost: access is checked before anything syncs.
 			// A file that cannot go yet keeps the binding for the next pass, not the others.
@@ -376,6 +407,14 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 				continue
 			}
 		}
+		if e.plain[w.ID], err = check.Plain(w.ID); api.IsEncrypted(err) {
+			if err := e.sealed(w, local); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+			}
+			continue
+		} else if err != nil {
+			return err
+		}
 		// The workspace folder moved elsewhere with a link (a Windows junction) left in its place:
 		// nothing syncs through it, or what the scan cannot see would be trashed.
 		if fi, err := os.Lstat(e.dir(w)); err == nil && fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
@@ -389,7 +428,9 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			if !local {
 				continue
 			}
-			if err := e.deletes(ctx, w, nil, true, &waits{}); err != nil {
+			if err := e.deletes(ctx, w, nil, true, &waits{}); api.IsEncrypted(err) {
+				continue // found just now: the next pass says so, as below
+			} else if err != nil {
 				return err
 			}
 			if w, err = e.workspace(w.ID); err != nil {
@@ -419,6 +460,12 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		}
 		w.reader = list[i].Role == "reader"
 		err := e.pull(ctx, w, list[i].Head)
+		if api.IsEncrypted(err) { // since this pass began
+			if err := e.sealed(w, local); err != nil {
+				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
+			}
+			continue
+		}
 		if refused(err) {
 			if err := e.suspect(w, again, true); err != nil {
 				failed = errors.Join(failed, fmt.Errorf("%s: %w", w.Name, err))
@@ -426,6 +473,9 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 			continue
 		}
 		if err != nil {
+			return err
+		}
+		if err := e.placed(w); err != nil {
 			return err
 		}
 		if !local {
@@ -441,7 +491,11 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 		if w, err := e.workspace(w.ID); err != nil {
 			return err
 		} else if w.ID != "" {
-			if err := e.push(ctx, w); err != nil {
+			err := e.push(ctx, w)
+			if api.IsEncrypted(err) {
+				err = e.sealed(w, local)
+			}
+			if err != nil {
 				if ctx.Err() != nil || api.Status(err) != 0 || errors.As(err, new(*url.Error)) {
 					return err
 				}
@@ -452,6 +506,47 @@ func (e *Engine) sync(ctx context.Context, local bool) error {
 	}
 	e.settled()
 	return failed
+}
+
+const sealedWhy = "stays on this " + brand.Device + ": its workspace is encrypted, and this app cannot send files there yet. To use the file elsewhere, copy it out of this folder"
+
+// sealed is the pass of a workspace that was chosen and is encrypted now, or whose server is: no
+// request about its files is made and nothing on the disk changes. What was added or edited here
+// is counted and listed until this app can sync it, or it is copied elsewhere and removed.
+func (e *Engine) sealed(w Workspace, local bool) error {
+	first := e.DB.Get(keptKey(w.ID)) == ""
+	if !local && !first {
+		return nil
+	}
+	waiting, err := e.held(w)
+	if err != nil {
+		return err
+	}
+	n := 0
+	if err := e.edits(w, func(rel string) error { n++; waiting[rel] = sealedWhy; return nil }); err != nil {
+		return err
+	}
+	if _, err := e.DB.SetWaiting(w.ID, waiting); err != nil {
+		return err
+	}
+	if err := e.DB.Set(keptKey(w.ID), strconv.Itoa(n)); err != nil {
+		return err
+	}
+	if first {
+		e.warn("%s is encrypted now, and this app cannot sync encrypted files yet. Its files stay on this %s, and nothing is sent or received. Added or edited here and not sent: %d", w.Name, brand.Device, n)
+	}
+	return nil
+}
+
+// EncryptedName names a workspace here that is encrypted now, "" if none is.
+func (e *Engine) EncryptedName() (string, error) {
+	ws, err := e.DB.Bindings()
+	for _, w := range ws {
+		if on, serr := e.DB.sealedNow(w.ID); on || serr != nil {
+			return w.Name, serr
+		}
+	}
+	return "", err
 }
 
 // edits calls each with every file added or edited here since the last sync.
@@ -605,7 +700,7 @@ func (e *Engine) fail(err error) error {
 			return errors.Join(ErrRevoked, werr)
 		}
 	} else {
-		e.warn("This computer was revoked; syncing stopped and files were kept")
+		e.warn("This " + brand.Device + " was revoked; syncing stopped and files were kept")
 	}
 	return ErrRevoked
 }
@@ -737,7 +832,7 @@ func (e *Engine) ResumeWipe() error {
 		}
 		return e.KeepFiles()
 	}
-	e.warn("This computer's synced files were removed; unuploaded edits are in %s", Unsynced)
+	e.warn("This "+brand.Device+"'s synced files were removed; unuploaded edits are in %s", Unsynced)
 	return e.DB.SetConfig(map[string]string{wipeKey: "", waitKey: ""})
 }
 
@@ -752,7 +847,7 @@ func (e *Engine) dropOldWipe() error {
 	if err := e.DB.SetConfig(map[string]string{wipeKey: "", waitKey: "", releaseKey: "1"}); err != nil {
 		return err
 	}
-	e.warn("An earlier version of %s had begun to remove this computer's synced files. That was never confirmed, so the files that are left stay where they are", brand.Name)
+	e.warn("An earlier version of %s had begun to remove this %s's synced files. That was never confirmed, so the files that are left stay where they are", brand.Name, brand.Device)
 	return e.ResumeRelease()
 }
 
@@ -978,12 +1073,12 @@ func (e *Engine) checkAccess(ctx context.Context, w Workspace, listed bool, agai
 // never itself an answer.
 func (e *Engine) probe(ctx context.Context, w Workspace) (probeAnswer, error) {
 	if w.Cursor >= 0 {
-		_, err := e.API.Changes(ctx, w.ID, w.Cursor)
+		err := e.API.Probe(ctx, w.ID, w.Cursor)
 		if !cursorExpired(err) {
 			return answerOf(err), err
 		}
 	}
-	_, err := e.API.Snapshot(ctx, w.ID, "")
+	err := e.API.Probe(ctx, w.ID, -1)
 	return answerOf(err), err
 }
 
@@ -997,7 +1092,7 @@ func answerOf(err error) probeAnswer {
 	return probeOther
 }
 
-var errOtherAccount = errors.New(brand.Name + " named a different account than this computer's; its files are kept")
+var errOtherAccount = errors.New(brand.Name + " named a different account than this " + brand.Device + "'s; its files are kept")
 
 // identity asks the server which account this computer is signed in as and compares it with
 // the recorded one: the hosted issuer, sub and org, or (none recorded) the local user ID.
@@ -1005,7 +1100,7 @@ var errOtherAccount = errors.New(brand.Name + " named a different account than t
 func (e *Engine) identity(ctx context.Context) (identity, error) {
 	a, err := e.API.DeviceAccount(ctx)
 	if err != nil {
-		return identityUnknown, fmt.Errorf("%s could not confirm this computer's account, so its files are kept: %w", brand.Name, err)
+		return identityUnknown, fmt.Errorf("%s could not confirm this "+brand.Device+"'s account, so its files are kept: %w", brand.Name, err)
 	}
 	issuer, uid := e.DB.Get("issuer"), e.DB.Get("user_id")
 	switch {
@@ -1034,7 +1129,7 @@ func (e *Engine) identity(ctx context.Context) (identity, error) {
 	if err := e.DB.SetConfig(learn); err != nil {
 		return identityUnknown, err
 	}
-	return identityUnknown, errors.New(brand.Name + " has not confirmed this computer's account before; its files are kept until it does")
+	return identityUnknown, errors.New(brand.Name + " has not confirmed this " + brand.Device + "'s account before; its files are kept until it does")
 }
 
 // unuploaded counts files added or edited here since the last sync, for the status.
@@ -1108,6 +1203,9 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 		}
 	}
 	r := &remover{e: e, w: w, root: root, facts: f, why: neverWhy, whole: rel == ""}
+	if f.Cause == causeUnchoose && f.Sealed {
+		r.why = sealedKeptWhy
+	}
 	if r.asides, err = e.DB.Asides(w.ID); err != nil {
 		return err
 	}
@@ -1188,7 +1286,7 @@ func (e *Engine) evict(w Workspace, rel string, f deleteFacts) error {
 	if err := e.canceled(); err != nil {
 		return err
 	}
-	return e.DB.DropTree(w.ID, rel)
+	return r.forget(rel)
 }
 
 // evictFile takes the one file at rel away as evict does, with why for Unsynced/.
@@ -1210,7 +1308,9 @@ func (e *Engine) evictFile(w Workspace, rel string, f deleteFacts, why string) e
 const (
 	neverWhy    = "never uploaded; kept here"
 	headBackWhy = "not on the server since it went back to an earlier state; kept here"
-	differsWhy  = "differs from the server's copy since it went back to an earlier state; kept here"
+	// The server takes no plain file there, and can have had to drop those it had.
+	sealedKeptWhy = "its workspace is encrypted, so the server may have no copy; kept here"
+	differsWhy    = "differs from the server's copy since it went back to an earlier state; kept here"
 )
 
 // errNoSafeMove: the file system has no rename that refuses an existing destination (renameNew).
@@ -1219,7 +1319,8 @@ var errNoSafeMove = errors.New("no safe move on this file system")
 // held says, by real path, what the person can do about each recorded aside that is still there
 // after recoverAsides: on a disk without a safe move it keeps its hidden name and every byte.
 // Its real path is not a local delete, and nothing else in the workspace waits for it. A file
-// at the real path meanwhile (the server's newer version, a new save) is an ordinary one.
+// at the real path meanwhile (the server's newer version, a new save) is an ordinary one, and the next
+// pass then moves the aside to Unsynced/ (keepAside).
 func (e *Engine) held(w Workspace) (map[string]string, error) {
 	asides, err := e.DB.Asides(w.ID)
 	if err != nil {
@@ -1278,6 +1379,10 @@ func sniffExt(dir *os.Root, name string) string {
 		return ""
 	}
 	defer f.Close()
+	return sniff(f)
+}
+
+func sniff(f io.Reader) string {
 	b := make([]byte, 512)
 	n, _ := io.ReadFull(f, b)
 	t, _, _ := strings.Cut(http.DetectContentType(b[:n]), ";")
@@ -1458,7 +1563,11 @@ func (e *Engine) unbind(w Workspace) error {
 // leaving with its cause, and each pass tries again. Such a retry has no facts but the cause,
 // so after lost access it deletes no synced copy: what is left goes to Unsynced/.
 func (e *Engine) leave(w Workspace, cause deleteCause) error {
-	err := e.evict(w, "", deleteFacts{Cause: cause})
+	sealed, err := e.DB.sealedNow(w.ID)
+	if err != nil {
+		return err
+	}
+	err = e.evict(w, "", deleteFacts{Cause: cause, Sealed: sealed})
 	if c := e.canceled(); err != nil && c != nil {
 		return c
 	}
@@ -1600,6 +1709,25 @@ func freePath(p string) (string, error) {
 	}
 }
 
+// moveFree moves src to dst with move, which replaces nothing, or to the first name freePath finds free, and returns that name.
+// Whatever takes the name meanwhile is not replaced: the next one is tried.
+func moveFree(src, dst string, move func(src, dst string) error) (string, error) {
+	var err error
+	for range 100 {
+		p, ferr := freePath(dst)
+		if ferr != nil {
+			return "", ferr
+		}
+		if err = move(src, p); err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			break
+		}
+	}
+	return "", err
+}
+
 // conflict renames the local file at rel to a conflict copy, which the next push uploads as
 // a new file, and lists it.
 func (e *Engine) conflict(w Workspace, rel string) error {
@@ -1618,11 +1746,8 @@ func (e *Engine) conflict(w Workspace, rel string) error {
 	if err != nil {
 		return err
 	}
-	dst, err := freePath(filepath.Join(filepath.Dir(src), name))
+	dst, err := moveFree(src, filepath.Join(filepath.Dir(src), name), renameNew)
 	if err != nil {
-		return err
-	}
-	if err := os.Rename(src, dst); err != nil {
 		return err
 	}
 	r, _ := filepath.Rel(e.dir(w), dst)
@@ -1640,12 +1765,12 @@ func (e *Engine) canceled() error {
 }
 
 type cancelReader struct {
-	e *Engine
-	r io.Reader
+	canceled func() error
+	r        io.Reader
 }
 
 func (r cancelReader) Read(p []byte) (int, error) {
-	if err := r.e.canceled(); err != nil {
+	if err := r.canceled(); err != nil {
 		return 0, err
 	}
 	return r.r.Read(p)
@@ -1662,7 +1787,7 @@ func (e *Engine) sameContent(p, digest string) bool {
 
 func (e *Engine) sameBytes(r io.Reader, digest string) bool {
 	h := sha256.New()
-	if _, err := io.Copy(h, cancelReader{e, r}); err != nil {
+	if _, err := io.Copy(h, cancelReader{e.canceled, r}); err != nil {
 		return false
 	}
 	return hex.EncodeToString(h.Sum(nil)) == digest

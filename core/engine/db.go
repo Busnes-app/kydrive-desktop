@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -175,10 +176,11 @@ func (d *DB) SetLeaving(workspace string, cause deleteCause) error {
 	if name == "" {
 		return fmt.Errorf("no workspace leaves because of cause %d", cause)
 	}
-	if err := d.ClearLeaving(workspace); err != nil {
+	if err := d.Set(leavingKey(workspace), name); err != nil {
 		return err
 	}
-	return d.Set(leavingKey(workspace), name)
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, lostKey(workspace))
+	return err
 }
 
 // ClearLeaving removes workspace's marks: it is chosen again, or gone.
@@ -318,28 +320,37 @@ func (d *DB) AskedItems(workspace string) (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// DropWorkspace forgets a workspace and every item in it, but no aside: only Engine.forget
-// calls it, once none is left.
+// DropWorkspace forgets a workspace and every item in it, all at once or not at all, but no
+// aside: only Engine.forget calls it, once none is left.
 func (d *DB) DropWorkspace(id string) error {
-	for _, q := range []string{`DELETE FROM items WHERE workspace=?`, `DELETE FROM retries WHERE workspace=?`} {
-		if _, err := d.db.Exec(q, id); err != nil {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	left := leftKey(id, "")
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`DELETE FROM items WHERE workspace=?`, []any{id}},
+		{`DELETE FROM retries WHERE workspace=?`, []any{id}},
+		{`DELETE FROM questions WHERE workspace=?`, []any{id}},
+		{`DELETE FROM question_items WHERE workspace=?`, []any{id}},
+		{`DELETE FROM issues WHERE workspace=? AND kind IN ('waiting',?)`, []any{id, unplacedKind}},
+		// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected
+		// lost access and an unfinished head-back snapshot go with the binding: a
+		// later choice starts afresh.
+		{`DELETE FROM config WHERE key IN (?,?,?,?,?,?,?)`, []any{folderKey(id), madeKey(id), readerKey(id), keptKey(id), leavingKey(id), lostKey(id), headBackKey(id)}},
+		{`DELETE FROM config WHERE key=? OR substr(key,1,length(?)+1)=?||'/'`, []any{left, left, left}},
+		{`DELETE FROM config WHERE substr(key,1,length(?))=?`, []any{tempKey(id, ""), tempKey(id, "")}},
+		{`DELETE FROM workspaces WHERE id=?`, []any{id}},
+	} {
+		if _, err := tx.Exec(q.sql, q.args...); err != nil {
 			return err
 		}
 	}
-	if err := d.EndAsked(id); err != nil {
-		return err
-	}
-	// Which folder it was synced in, which in it a wipe left, a mark of leaving or of suspected lost access and an unfinished head-back snapshot go with
-	// the binding: a later choice starts afresh.
-	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, folderKey(id), madeKey(id))
-	if err := errors.Join(err, d.DropLeft(id, ""), d.ClearLeaving(id), d.EndHeadBack(id)); err != nil {
-		return err
-	}
-	if _, err := d.SetWaiting(id, nil); err != nil {
-		return err
-	}
-	_, err = d.db.Exec(`DELETE FROM workspaces WHERE id=?`, id)
-	return err
+	return tx.Commit()
 }
 
 // folderKey holds, in config, the ID (folderID) of the folder in which workspace's records
@@ -405,11 +416,23 @@ func (d *DB) asideCount() (n int, err error) {
 	return n, err
 }
 
-// DropAside forgets the aside recorded at rel.
-func (d *DB) DropAside(workspace, rel string) error {
-	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, asideKey(workspace, rel))
+// tempKey is the record of a temp file a download is in, by its name, which is random: its folder can move.
+func tempKey(workspace, name string) string { return "temp:" + workspace + ":" + name }
+
+func (d *DB) dropTemp(workspace, name string) error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, tempKey(workspace, name))
 	return err
 }
+
+// DropAside forgets the aside recorded at rel.
+func (d *DB) DropAside(workspace, rel string) error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE key IN (?,?)`, asideKey(workspace, rel), replacedKey(workspace, rel))
+	return err
+}
+
+// replacedKey names the content of the synced copy that a download replaces, while that is aside at
+// rel: the server has it, so once the download has the name it is not kept.
+func replacedKey(workspace, rel string) string { return "replaced:" + workspace + ":" + rel }
 
 const itemCols = `id,workspace,kind,parent,name,revision,digest,size,mtime,path,local_size,local_mtime,local_inode,local_ctime,state,head_back`
 
@@ -457,6 +480,60 @@ func (d *DB) PutItem(i Item) error {
 	_, err := d.db.Exec(`INSERT OR REPLACE INTO items(`+itemCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		i.ID, i.Workspace, i.Kind, i.Parent, i.Name, i.Revision, i.Digest, i.Size, i.Mtime, i.Path, i.LocalSize, i.LocalMtime, i.LocalInode, i.LocalCtime, i.State, i.HeadBack)
 	return err
+}
+
+// readerKey says, in config, whether this account only reads workspace, as last listed: "1", or
+// "0" if it may change it. Before any list has said so it is missing, and not known.
+func readerKey(workspace string) string { return "reader:" + workspace }
+
+func (d *DB) setReader(workspace string, on bool) error {
+	v := "0"
+	if on {
+		v = "1"
+	}
+	if d.Get(readerKey(workspace)) == v {
+		return nil
+	}
+	return d.Set(readerKey(workspace), v)
+}
+
+// sealedPrefix marks, in config, what is encrypted (api.Marks). A mark outlives the binding of
+// its workspace: only the end of the link takes it back (Unseal).
+const sealedPrefix = "sealed:"
+
+func (d *DB) Sealed(id string) (on bool, err error) {
+	err = d.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM config WHERE key=?)`, sealedPrefix+id).Scan(&on)
+	return on, err
+}
+
+func (d *DB) Seal(id string) error { return d.Set(sealedPrefix+id, "1") }
+
+// Unseal forgets every mark, at the end of a link.
+func (d *DB) Unseal() error {
+	_, err := d.db.Exec(`DELETE FROM config WHERE substr(key,1,?)=?`, len(sealedPrefix), sealedPrefix)
+	return err
+}
+
+// sealedNow reports that workspace, or the whole server, is marked.
+func (d *DB) sealedNow(workspace string) (bool, error) {
+	if on, err := d.Sealed(api.WholeServer); on || err != nil {
+		return on, err
+	}
+	return d.Sealed(workspace)
+}
+
+// keptKey holds, in config, how many files added or edited here stay here because workspace is
+// encrypted; it is there once the user was told (Engine.sealed).
+func keptKey(workspace string) string { return "kept:" + workspace }
+
+// Encrypted reports whether nothing of workspace syncs because it is encrypted, and how many
+// files added or edited here stay here (as of its last full pass).
+func (d *DB) Encrypted(workspace string) (on bool, unsent int, err error) {
+	on, err = d.sealedNow(workspace)
+	if on {
+		unsent, _ = strconv.Atoi(d.Get(keptKey(workspace)))
+	}
+	return on, unsent, err
 }
 
 // headBackKey marks, in config, a head-back snapshot that has not finished.
@@ -574,6 +651,26 @@ func (d *DB) AddIssue(workspace, path, kind, detail string) error {
 // DropIssue takes an issue that is settled off the list.
 func (d *DB) DropIssue(workspace, path, detail string) error {
 	_, err := d.db.Exec(`DELETE FROM issues WHERE workspace=? AND path=? AND detail=?`, workspace, path, detail)
+	return err
+}
+
+// unplacedKind lists a new file of the server's that this disk cannot take (Engine.unplaced).
+const unplacedKind = "unplaced"
+
+// Unplaced counts those of workspace.
+func (d *DB) Unplaced(workspace string) (n int, err error) {
+	err = d.db.QueryRow(`SELECT count(*) FROM issues WHERE workspace=? AND kind=?`, workspace, unplacedKind).Scan(&n)
+	return n, err
+}
+
+// SetUnplaced takes the listed ones that are not in still, by path, off the list.
+func (d *DB) SetUnplaced(workspace string, still map[string]bool) error {
+	issues, err := d.Issues()
+	for _, i := range issues {
+		if i.Workspace == workspace && i.Kind == unplacedKind && !still[i.Path] {
+			err = errors.Join(err, d.DropIssue(workspace, i.Path, i.Detail))
+		}
+	}
 	return err
 }
 

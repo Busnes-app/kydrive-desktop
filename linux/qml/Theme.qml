@@ -26,6 +26,10 @@ QtObject {
     readonly property int radius: 10
     readonly property int controlRadius: 8
 
+    // A phone or tablet: controls take a touch height (Main.qml decides).
+    property bool compact: false
+    readonly property int controlHeight: compact ? 44 : 36
+
     // Kirigami paints from the platform palette unless told otherwise.
     function paint(theme, background) {
         theme.inherit = false

@@ -35,10 +35,18 @@ func (n entry) dir() bool { return n.fi.IsDir() }
 // scan lists the workspace folder's folders and regular files, parents first, skipping
 // ignored names and symlinks.
 func (e *Engine) scan(w Workspace) ([]entry, error) {
+	out, leftovers, err := e.scanUnder(w, e.dir(w))
+	if err != nil {
+		return out, err
+	}
+	return out, e.scanAsides(w, out, leftovers)
+}
+
+// scanUnder only reads the folder top of the workspace; top itself is not listed. leftovers
+// reports a file named like an aside that has no record.
+func (e *Engine) scanUnder(w Workspace, top string) (out []entry, leftovers bool, err error) {
 	root := e.dir(w)
-	var out []entry
-	leftovers := false
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
 		if err := e.canceled(); err != nil {
 			return err
 		}
@@ -51,7 +59,7 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		if err != nil {
 			return err
 		}
-		if p == root {
+		if p == top {
 			return nil
 		}
 		if strings.HasPrefix(d.Name(), asidePrefix) && d.Type().IsRegular() {
@@ -83,30 +91,32 @@ func (e *Engine) scan(w Workspace) ([]entry, error) {
 		out = append(out, n)
 		return nil
 	})
-	if err != nil {
-		return out, err
-	}
+	return out, leftovers, err
+}
+
+// scanAsides settles what a scan that found out says about asides.
+func (e *Engine) scanAsides(w Workspace, out []entry, leftovers bool) error {
 	moved, err := e.asidesAway(w)
 	if err != nil {
-		return out, err
+		return err
 	}
 	found := e.found(w, moved)
 	if leftovers {
 		// What could not be read here waits for a later pass, and at the latest for forget.
 		if err := e.keepLeftovers(w, found); err != nil && !errors.Is(err, errUnread) {
-			return out, err // the record stays: nothing else says where the edit is
+			return err // the record stays: nothing else says where the edit is
 		}
 	}
 	if len(moved) > 0 { // or the user has given it a name since
 		for _, n := range out {
 			if !n.dir() {
 				if err := found(folderID(n.inode, birth(n.p, n.fi))); err != nil {
-					return out, err
+					return err
 				}
 			}
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // found forgets the asides among moved (asidesAway) that are the file with this ID now, moved there with
@@ -361,7 +371,7 @@ func (e *Engine) itemErr(w Workspace, rel string, err error) error {
 		e.Memory.clear(key)
 		return nil
 	}
-	if api.Status(err) == 401 || api.OrgNotActive(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
+	if api.Status(err) == 401 || api.OrgNotActive(err) || api.IsEncrypted(err) || errors.As(err, new(*url.Error)) || errors.Is(err, errAway) {
 		return err
 	}
 	if errors.Is(err, errSwapped) {
@@ -415,7 +425,7 @@ func (e *Engine) addFolder(ctx context.Context, w Workspace, n entry) error {
 	if !ok || err != nil {
 		return err
 	}
-	f, err := e.API.AddFolder(ctx, w.ID, pid, path.Base(n.rel))
+	f, err := e.plain[w.ID].AddFolder(ctx, pid, path.Base(n.rel))
 	if api.Status(err) == 409 {
 		return nil // the server has one; the next pull adopts this folder
 	}
@@ -470,7 +480,7 @@ func (e *Engine) upload(ctx context.Context, w Workspace, see *sight, n entry, i
 		return errSwapped // not what the user was asked about: the next pass compares it anew
 	}
 	u.Size, u.Mtime = fi.Size(), fi.ModTime()
-	sf, err := e.API.Upload(ctx, w.ID, u, f)
+	sf, err := e.plain[w.ID].Upload(ctx, u, f)
 	f.Close()
 	if api.Status(err) == 409 {
 		if it != nil {
@@ -524,10 +534,10 @@ func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
 	}
 	name := path.Base(n.rel)
 	if m.Kind == "folder" {
-		_, err = e.API.MoveFolder(ctx, m.ID, pid, name)
+		_, err = e.plain[w.ID].MoveFolder(ctx, m.ID, pid, name)
 	} else {
 		var f api.File
-		f, err = e.API.MoveFile(ctx, m.ID, m.Revision, w.ID, pid, name)
+		f, err = e.plain[w.ID].MoveFile(ctx, m.ID, m.Revision, pid, name)
 		m.Revision = f.Revision
 	}
 	if err != nil {
@@ -537,6 +547,9 @@ func (e *Engine) move(ctx context.Context, w Workspace, n entry, m Item) error {
 		return err
 	}
 	m.Path, m.Parent, m.Name = n.rel, pid, name
+	if m.Kind == "file" {
+		e.sameCopy(&m, n) // the rename gave it a new change time; an edit is left for the next pass
+	}
 	return e.DB.PutItem(m)
 }
 
@@ -713,15 +726,15 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 		const connect = "If it is on a disk that is not connected, connect it."
 		switch {
 		case len(changed) > 0:
-			e.warn("%d items of %s are missing or changed on this computer, and its folder, or one in it, is not the one that was synced. %s Confirm only to use what is here: %s then deletes what is missing and takes over what changed", len(all), w.Name, connect, brand.Name)
+			e.warn("%d items of %s are missing or changed on this "+brand.Device+", and its folder, or one in it, is not the one that was synced. %s Confirm only to use what is here: %s then deletes what is missing and takes over what changed", len(all), w.Name, connect, brand.Name)
 		case elsewhere && (see.id == "" || see.root == ""):
-			e.warn("%d items of %s are missing on this computer, and %s cannot tell whether its folder is the one that was synced. %s Confirm only to delete them from %s too", count, w.Name, brand.Name, connect, brand.Name)
+			e.warn("%d items of %s are missing on this "+brand.Device+", and %s cannot tell whether its folder is the one that was synced. %s Confirm only to delete them from %s too", count, w.Name, brand.Name, connect, brand.Name)
 		case elsewhere:
-			e.warn("%d items of %s are missing on this computer, and its folder, or one in it, is not the one that was synced. %s Confirm only to delete them from %s too", count, w.Name, connect, brand.Name)
+			e.warn("%d items of %s are missing on this "+brand.Device+", and its folder, or one in it, is not the one that was synced. %s Confirm only to delete them from %s too", count, w.Name, connect, brand.Name)
 		case folderGone:
-			e.warn("The folder of %s is missing on this computer, with %d items. %s Confirm only to delete them from %s too", w.Name, count, connect, brand.Name)
+			e.warn("The folder of %s is missing on this "+brand.Device+", with %d items. %s Confirm only to delete them from %s too", w.Name, count, connect, brand.Name)
 		default:
-			e.warn("%d items were deleted from %s on this computer. Confirm to delete them from %s too", count, w.Name, brand.Name)
+			e.warn("%d items were deleted from %s on this "+brand.Device+". Confirm to delete them from %s too", count, w.Name, brand.Name)
 		}
 		asked := map[string]string{}
 		for _, it := range all {
@@ -757,9 +770,9 @@ func (e *Engine) deletes(ctx context.Context, w Workspace, entries []entry, fold
 			return nil
 		}
 		if it.Kind == "folder" {
-			err = e.API.TrashFolder(ctx, it.ID, w.Cursor)
+			err = e.plain[w.ID].TrashFolder(ctx, it.ID, w.Cursor)
 		} else {
-			err = e.API.TrashFile(ctx, it.ID, it.Revision)
+			err = e.plain[w.ID].TrashFile(ctx, it.ID, it.Revision)
 		}
 		switch s := api.Status(err); {
 		case errors.Is(err, api.ErrNoFolderCondition):
@@ -841,7 +854,7 @@ func (e *Engine) changedUnder(ctx context.Context, w Workspace, items, top []Ite
 	}
 	busy := map[string]bool{}
 	for after := w.Cursor; len(under) > 0; {
-		ch, err := e.API.Changes(ctx, w.ID, after)
+		ch, err := e.plain[w.ID].Changes(ctx, after)
 		if cursorExpired(err) {
 			for _, t := range under {
 				if err := e.canceled(); err != nil {

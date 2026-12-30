@@ -1,8 +1,10 @@
 import QtQuick
 import QtQuick.Controls as Controls
+import QtQuick.Layouts
 
 // The suite's button hierarchy: one filled "primary" per group, the rest "secondary";
-// destructive actions are "danger". A disabled primary stays filled, dimmed.
+// destructive actions are "danger". A disabled primary stays filled, dimmed. In a compact window
+// it fills its row, takes a touch height and wraps a long label.
 Controls.Button {
     id: control
     required property QtObject theme
@@ -10,7 +12,8 @@ Controls.Button {
     readonly property bool primary: kind === "primary"
     readonly property color edge: kind === "danger" ? Qt.alpha(theme.danger, 0.55) : theme.line
 
-    implicitHeight: 36
+    Layout.fillWidth: theme.compact
+    implicitHeight: Math.max(theme.controlHeight, contentItem.implicitHeight + 16)
     leftPadding: 16
     rightPadding: 16
     font.pixelSize: theme.typeNav
@@ -23,7 +26,7 @@ Controls.Button {
         font: control.font
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
-        elide: Text.ElideRight
+        wrapMode: Text.Wrap
         color: control.primary ? control.theme.buttonText
              : !control.enabled ? control.theme.ink
              : control.kind === "danger" ? control.theme.danger : control.theme.inkStrong

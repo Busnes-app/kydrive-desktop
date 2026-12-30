@@ -1,3 +1,4 @@
+#include "Brand.h"
 #include "CoreClient.h"
 #include "FakeCore.h"
 
@@ -20,6 +21,42 @@ class TestCoreClient : public QObject
 {
     Q_OBJECT
 private slots:
+    // KROTRI_DOMAIN reaches staging, and nothing outside krotri.app; Ky has no hosted server.
+    void hostedServer()
+    {
+        const auto cleanup = qScopeGuard([] { qunsetenv("KROTRI_DOMAIN"); });
+#if KY_KROTRI
+        QCOMPARE(CoreClient::hostedServer(), QStringLiteral("https://drive.krotri.app"));
+        qputenv("KROTRI_DOMAIN", "staging.krotri.app");
+        QCOMPARE(CoreClient::hostedServer(), QStringLiteral("https://drive.staging.krotri.app"));
+        for (const char* refused : {"example.com", "krotri.app.example.com", "evilkrotri.app", "x/krotri.app", "krotri.app:8443", "krotri.app\n", ""}) {
+            qputenv("KROTRI_DOMAIN", refused);
+            QCOMPARE(CoreClient::hostedServer(), QStringLiteral("https://drive.krotri.app"));
+        }
+#else
+        qputenv("KROTRI_DOMAIN", "staging.krotri.app");
+        QCOMPARE(CoreClient::hostedServer(), QString());
+#endif
+    }
+
+    // The core sees a typed name as a browser would: lower case, ASCII, one kind of dot.
+    void asciiAddress()
+    {
+        const QHash<QString, QString> cases{
+            {QStringLiteral(" https://Drive.Example.com "), QStringLiteral("https://drive.example.com")},
+            {QStringLiteral("drive.example.com:8443"), QStringLiteral("https://drive.example.com:8443")},
+            {QStringLiteral("https://ｋrotri。app"), QStringLiteral("https://krotri.app")},
+            {QStringLiteral("https://krotri%2Eapp"), QStringLiteral("https://krotri.app")},
+            {QStringLiteral("krotri.app."), QStringLiteral("https://krotri.app.")}, // the core drops the dot
+            {QStringLiteral("https://кrotri.app"), QStringLiteral("https://xn--rotri-txe.app")}, // another server
+            {QStringLiteral("https://bücher.example"), QStringLiteral("https://xn--bcher-kva.example")},
+            {QStringLiteral("http://localhost:1"), QStringLiteral("http://localhost:1")},
+            {QStringLiteral("not an address"), QStringLiteral("not an address")},
+            {QString(), QString()}};
+        for (auto it = cases.begin(); it != cases.end(); ++it)
+            QCOMPARE(CoreClient::asciiAddress(it.key()), it.value());
+    }
+
     void addingAccountResetsNotificationCursor()
     {
         QTemporaryDir dir;
@@ -85,6 +122,40 @@ private slots:
         QTRY_VERIFY(client.accountID().isEmpty());
         QVERIFY(client.workspaces().isEmpty());
         QVERIFY(client.conflicts().isEmpty());
+    }
+
+    // The core may give the next account linked the ID of the one before it. Nothing of the
+    // first is kept, and its late answers are dropped.
+    void anotherOwnerUnderTheSameID()
+    {
+        QTemporaryDir dir;
+        FakeCore core(dir.filePath(QStringLiteral("sync.sock")));
+        const auto account = [](const QString& user) {
+            return QJsonArray{QJsonObject{{QStringLiteral("ID"), QStringLiteral("legacy")}, {QStringLiteral("User"), user}, {QStringLiteral("Server"), QStringLiteral("https://drive.example.com")}}};
+        };
+        core.accounts = account(QStringLiteral("alice"));
+        CoreClient client(dir.filePath(QStringLiteral("sync.sock")), QString());
+        QSignalSpy changed(&client, &CoreClient::accountChanged);
+        QTRY_COMPARE(client.accountID(), QStringLiteral("legacy"));
+        client.refresh();
+        QTRY_VERIFY(!client.conflicts().isEmpty());
+        const auto before = changed.count();
+        client.refresh();
+        QTest::qWait(100);
+        QCOMPARE(changed.count(), before); // the same account is no change
+
+        core.answerFiles = false;
+        bool answered = false;
+        client.call(QStringLiteral("Files"), {{QStringLiteral("Path"), QString()}}, [&](const QJsonValue&, const QString&) { answered = true; });
+        QTRY_VERIFY(core.methods.contains(QStringLiteral("Core.Files")));
+        core.accounts = account(QStringLiteral("bob"));
+        core.conflicts = {};
+        client.refresh();
+        QTRY_COMPARE(changed.count(), before + 1);
+        QVERIFY(client.conflicts().isEmpty());
+        core.answerLate();
+        QTest::qWait(100);
+        QVERIFY(!answered);
     }
 
     void requestsKeepTheirAccount()
@@ -238,7 +309,7 @@ private slots:
             QSignalSpy status(&client, &CoreClient::statusChanged);
             client.refresh();
             QVERIFY(status.wait());
-            QCOMPARE(client.error().startsWith(QStringLiteral("An older Krotri Drive is still running")), !syncing);
+            QCOMPARE(client.error().startsWith(QStringLiteral("An older " KY_BRAND_NAME " is still running")), !syncing);
             core.status[QStringLiteral("Version")] = QStringLiteral("999.0.0");
             client.refresh();
             QVERIFY(status.wait());
@@ -267,7 +338,7 @@ private slots:
         client.refresh();
         QTRY_COMPARE_WITH_TIMEOUT(old.state(), QProcess::NotRunning, 10000);
         QCOMPARE(old.exitStatus(), QProcess::NormalExit);
-        QCOMPARE(client.error().startsWith(QStringLiteral("An older Krotri Drive")), false);
+        QCOMPARE(client.error().startsWith(QStringLiteral("An older " KY_BRAND_NAME)), false);
     }
 
     // A shell upgraded alone starts the same older core again: it is not asked to quit again.

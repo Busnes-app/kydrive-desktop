@@ -252,7 +252,7 @@ type WipeWaits struct {
 func (w *WipeWaits) Error() string {
 	var s []string
 	if len(w.Folders) > 0 {
-		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this computer, but the folder %s synced is not there, as when a disk is disconnected, or another one, a link or a file is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Name))
+		s = append(s, fmt.Sprintf("The synced files in %s are to be removed from this %s, but the folder %s synced is not there, as when a disk is disconnected, or another one, a link or a file is in its place. They are removed when it is back; nothing there now is touched", strings.Join(w.Folders, " and "), brand.Device, brand.Name))
 	}
 	for _, p := range w.Unsure {
 		s = append(s, p+": this folder can't be recognised for certain, so its files were not removed. Delete them yourself")

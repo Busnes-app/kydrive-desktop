@@ -94,7 +94,7 @@ func (e *Engine) pull(ctx context.Context, w Workspace, head int64) error {
 		return err
 	}
 	for w.Cursor != head {
-		ch, err := e.API.Changes(ctx, w.ID, w.Cursor)
+		ch, err := e.plain[w.ID].Changes(ctx, w.Cursor)
 		if cursorExpired(err) {
 			return e.snapshot(ctx, w)
 		}
@@ -282,7 +282,7 @@ func downloadOutage(err error) bool {
 // file system refuses) from stopping the pass: the file waits in retries for the next pull.
 // Server, network and cancellation errors still end the pass.
 func (e *Engine) retryLater(ctx context.Context, w Workspace, f api.File, err error) error {
-	if err == nil || errors.Is(err, errSnapshot) || ctx.Err() != nil || api.Status(err) != 0 || downloadOutage(err) {
+	if err == nil || errors.Is(err, errSnapshot) || ctx.Err() != nil || api.IsEncrypted(err) || api.Status(err) != 0 || downloadOutage(err) {
 		return err
 	}
 	fresh, aerr := e.DB.AddRetry(w.ID, f)
@@ -342,7 +342,7 @@ func (e *Engine) snapshot(ctx context.Context, w Workspace) error {
 	var files []api.File
 	head, after := int64(-1), ""
 	for {
-		s, err := e.API.Snapshot(ctx, w.ID, after)
+		s, err := e.plain[w.ID].Snapshot(ctx, after)
 		if err != nil {
 			return err
 		}
@@ -672,15 +672,24 @@ func (e *Engine) relocate(w Workspace, from, to string) (bool, error) {
 		return false, err
 	}
 	sfi, serr := os.Lstat(src)
-	// A case-only rename on a case-insensitive file system finds src at dst.
-	if dfi, err := os.Lstat(dst); err == nil && (serr != nil || !os.SameFile(sfi, dfi)) {
-		return false, nil
+	rename := renameNew
+	if dfi, err := os.Lstat(dst); err == nil {
+		if serr != nil || !os.SameFile(sfi, dfi) {
+			return false, nil
+		}
+		rename = os.Rename // a case-only rename on a case-insensitive file system finds src at dst
 	}
 	if serr == nil {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return false, err
 		}
-		if err := os.Rename(src, dst); err != nil {
+		err := rename(src, dst)
+		if errors.Is(err, errNoSafeMove) && sfi.IsDir() {
+			err = os.Rename(src, dst) // of a folder it never replaces a file, nor a folder with something in it
+		}
+		if errors.Is(err, fs.ErrExist) {
+			return false, nil // taken meanwhile
+		} else if err != nil {
 			return false, err
 		}
 	}
@@ -703,6 +712,7 @@ func (e *Engine) makeFolder(w Workspace, rel string) error {
 		return err
 	}
 	for _, d := range absent {
+		syncDir(filepath.Dir(filepath.Join(e.dir(w), filepath.FromSlash(d)))) // it is recorded already, or its file will be
 		it, err := e.DB.ItemAt(w.ID, d)
 		if err != nil {
 			return err
@@ -805,6 +815,9 @@ func (e *Engine) upsertFolder(w Workspace, f api.Folder) error {
 		// Which folder its files were last all found in stays known: another one in its place,
 		// as when its disk is away, is recorded only once it is seen whole (sight.record).
 		it.LocalInode, it.LocalCtime = old.LocalInode, old.LocalCtime
+	}
+	if absent || old == nil || old.State == "skipped" {
+		syncDir(filepath.Dir(p))
 	}
 	if old != nil && old.State == "skipped" {
 		// No longer blocked: what was skipped below it comes with a snapshot.
@@ -941,7 +954,21 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	err = e.API.Download(ctx, f, tmp)
+	if err := e.ownTemp(w, tmp.Name(), f.Digest); err != nil {
+		tmp.Close()
+		return err
+	}
+	defer e.DB.dropTemp(w.ID, filepath.Base(tmp.Name()))
+	if missing(p) {
+		if err := e.canPlace(w, tmp.Name()); errors.Is(err, errNoSafeMove) {
+			tmp.Close()
+			return e.unplaced(w, f, rel)
+		} else if err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	err = e.plain[w.ID].Download(ctx, f, tmp)
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -949,8 +976,8 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 		err = cerr
 	}
 	ae := (*api.Error)(nil)
-	if errors.As(err, &ae) && ae.Revoked() || api.OrgNotActive(err) {
-		return err // about the account, not this file: the pass ends, and a later one downloads it
+	if errors.As(err, &ae) && ae.Revoked() || api.OrgNotActive(err) || api.IsEncrypted(err) {
+		return err // about the account or the workspace, not this file: the pass ends, and a later one downloads it
 	}
 	// Only KyDrive's own refusal, which it gives for a trashed file too, means gone; the feed says
 	// so next. After any other answer the file stays due.
@@ -986,19 +1013,27 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 	if err := os.Chtimes(tmp.Name(), mtime, mtime); err != nil {
 		return err
 	}
+	// On macOS an older mtime takes the birth time back with it, which is half of the file's ID.
+	if err := e.ownTemp(w, tmp.Name(), f.Digest); err != nil {
+		return err
+	}
 	// The verified copy as it is now; the rename below keeps its size, mtime and file ID.
 	tfi, err := os.Lstat(tmp.Name())
 	if err != nil {
 		return err
 	}
 	id, ct := inode(tmp.Name(), tfi), ctime(tmp.Name(), tfi)
+	done := func() error {
+		syncDir(filepath.Dir(p))
+		return e.record(w, f, rel, tfi, id, ct)
+	}
 	if fi, err := os.Lstat(p); err == nil {
 		old, err := e.DB.Item(f.ID)
 		if err != nil {
 			return err
 		}
 		// Never opened unless a regular file: a FIFO put there would block the hash.
-		if old == nil || old.Path != rel || old.State != "synced" || !fi.Mode().IsRegular() || !e.sameContent(p, old.Digest) {
+		if old == nil || old.Path != rel || old.State != "synced" || !fi.Mode().IsRegular() {
 			_, err := e.DB.AddRetry(w.ID, f) // changed meanwhile; the next pass decides again
 			return err
 		}
@@ -1006,13 +1041,130 @@ func (e *Engine) download(ctx context.Context, w Workspace, f api.File, rel stri
 			_, err := e.DB.AddRetry(w.ID, f) // back meanwhile; the next pass keeps it in Unsynced/
 			return err
 		}
+		if err := e.replace(w, rel, tmp.Name(), old.Digest, done); errors.Is(err, errChanged) {
+			_, err := e.DB.AddRetry(w.ID, f)
+			return err
+		} else {
+			return err
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), p); err != nil {
+	if err := placeNew(tmp.Name(), p); errors.Is(err, errNoSafeMove) {
+		return e.unplaced(w, f, rel)
+	} else if errors.Is(err, fs.ErrExist) {
+		_, err := e.DB.AddRetry(w.ID, f) // taken meanwhile; the next pass decides again
+		return err
+	} else if err != nil {
 		return err
 	}
-	return e.record(w, f, rel, tfi, id, ct)
+	return done()
+}
+
+// ownTemp records the temp file at p as this app's, for content of digest: a removal finds it by that
+// after a crash (remover.temp).
+func (e *Engine) ownTemp(w Workspace, p, digest string) error {
+	dir, err := os.OpenRoot(filepath.Dir(p))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return e.DB.Set(tempKey(w.ID, filepath.Base(p)), fileID(dir, filepath.Base(p))+"/"+digest)
+}
+
+// placeNew gives tmp, a finished copy this app made, the free name p in one step: by a rename that
+// refuses a taken name, or on a disk without one by a hard link, which refuses it too (the caller
+// removes tmp). So p never holds half a file, not even after a crash, and nothing is replaced. A
+// disk that can do neither leaves p as it is (errNoSafeMove).
+func placeNew(tmp, p string) error {
+	fi, err := os.Lstat(tmp)
+	if err != nil {
+		return err
+	}
+	if err = renameNew(tmp, p); errors.Is(err, errNoSafeMove) {
+		if lerr := linkNew(tmp, p); lerr == nil || errors.Is(lerr, fs.ErrExist) {
+			err = lerr
+		}
+	}
+	if err != nil {
+		// A network disk can do it and say no, when its answer was lost and it was asked again.
+		if now, lerr := os.Lstat(p); lerr == nil && os.SameFile(now, fi) {
+			return nil
+		}
+		if errors.Is(err, fs.ErrExist) {
+			return fs.ErrExist
+		}
+	}
+	return err
+}
+
+// linkNew is replaced only by tests, for a disk without hard links.
+var linkNew = os.Link
+
+const unplacedWhy = "not downloaded: this disk has no way to give a new file its name in one step (as exFAT and FAT on a Mac), and without one half a file could be sent as yours. Files already here still sync. To get the new ones, move the sync folder to another disk"
+
+// canPlace probes, once a finished download could not get its name in this workspace, whether
+// the disk can do it now, so that nothing is downloaded again for nothing. tmp is empty.
+func (e *Engine) canPlace(w Workspace, tmp string) error {
+	if !e.Memory.has(w.ID + "/unplaced") {
+		return nil
+	}
+	probe := strings.TrimSuffix(tmp, ".tmp") + "-probe.tmp"
+	defer os.Remove(probe)
+	if err := placeNew(tmp, probe); err != nil {
+		return err
+	}
+	e.Memory.clear(w.ID + "/unplaced")
+	if !missing(tmp) {
+		return nil
+	}
+	return renameNew(probe, tmp)
+}
+
+// unplaced keeps f for later and lists it: this disk cannot give it its name (errNoSafeMove).
+func (e *Engine) unplaced(w Workspace, f api.File, rel string) error {
+	if _, err := e.DB.AddRetry(w.ID, f); err != nil {
+		return err
+	}
+	if e.Memory.once(w.ID + "/unplaced") {
+		e.warn("New files of %s cannot be stored in its folder and are listed as %s", w.Name, unplacedWhy)
+	}
+	return e.DB.AddIssueOnce(w.ID, rel, unplacedKind, unplacedWhy)
+}
+
+// placed takes off that list what has arrived, moved or gone from the server since.
+func (e *Engine) placed(w Workspace) error {
+	n, err := e.DB.Unplaced(w.ID)
+	if err != nil || n == 0 {
+		return err
+	}
+	retries, err := e.DB.Retries(w.ID)
+	if err != nil {
+		return err
+	}
+	still := map[string]bool{}
+	for _, f := range retries {
+		dir := ""
+		if p, err := e.DB.Item(f.Parent); err != nil {
+			return err
+		} else if p != nil {
+			dir = p.Path
+		}
+		if f.Digest != "" {
+			still[path.Join(dir, f.Name)] = true
+		}
+	}
+	return e.DB.SetUnplaced(w.ID, still)
+}
+
+// syncDir makes a new name in dir survive a power cut. The record of a download or a new folder
+// is written after it: a record without its file reads as deleted here, and would be deleted on
+// the server. Best effort: some file systems, and Windows, cannot sync a folder.
+var syncDir = func(dir string) {
+	if f, err := os.Open(dir); err == nil {
+		f.Sync()
+		f.Close()
+	}
 }
 
 // remove applies a server-side removal: synced copies go, unuploaded edits move to Unsynced/.

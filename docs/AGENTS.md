@@ -7,6 +7,7 @@ Own the product's user manual and documentation workflow.
 ## Ownership
 
 - `src/` owns manual chapters; existing reference documents and plans retain their own scope.
+- `PARITY.md` compares the Linux app with the Android app; change it with either side's features.
 - Root README owns the product entry point; CONTRIBUTING.md and SECURITY.md own their policies.
 
 ## Local Contracts

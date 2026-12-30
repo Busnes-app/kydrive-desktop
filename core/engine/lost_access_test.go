@@ -440,6 +440,35 @@ func TestRefusedFeedNeedsTheListToAgree(t *testing.T) {
 	}
 }
 
+// Apply while a chosen workspace is missing from the list: its files stay, and it syncs on both
+// ways once the server lists it again.
+func TestApplyWhileAWorkspaceIsMissing(t *testing.T) {
+	f := newFake(t)
+	v := setupOn(t, f, map[string]string{"a.txt": "server"})
+	v.counting()
+	f.DropAccess(t, v.ws)
+	v.write("mine.txt", "local edit")
+	v.sync()
+	if err := v.e.Choose(context.Background(), []string{v.ws}); err != nil {
+		t.Fatal(err)
+	}
+	v.sync()
+	if !v.exists("a.txt") || !v.exists("mine.txt") || !v.chosen() {
+		t.Fatal("Apply removed the files of a workspace the server did not list")
+	}
+	f.mu.Lock()
+	f.access[v.ws] = true
+	f.mu.Unlock()
+	f.Put(t, v.ws, "b.txt", []byte("new on server"))
+	v.sync()
+	if b, ok := f.Read(t, v.ws, "mine.txt"); !ok || string(b) != "local edit" {
+		t.Fatal("the local edit did not upload once the workspace was back")
+	}
+	if v.read("b.txt") != "new on server" {
+		t.Fatal("the server's change did not arrive once the workspace was back")
+	}
+}
+
 // The mark goes with the binding: a workspace chosen again starts afresh.
 func TestUnchooseForgetsTheSuspicion(t *testing.T) {
 	f := newFake(t)
