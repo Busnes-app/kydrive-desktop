@@ -552,6 +552,24 @@ func (d *DB) StartHeadBack(workspace string) error {
 	return err
 }
 
+// SignedInAgain is StartHeadBack for every workspace, after this computer signs in again with
+// its bindings kept. The server may have been restored from a backup meanwhile, and its head
+// may be past the cursor again, so the cursor cannot tell: the next pass takes a snapshot that
+// deletes and overwrites nothing, and a workspace the server no longer lists keeps its synced
+// copies in Unsynced/ when its access is found gone.
+func (d *DB) SignedInAgain() error {
+	ws, err := d.Workspaces()
+	if err != nil {
+		return err
+	}
+	for _, w := range ws {
+		if err := d.StartHeadBack(w.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // EndHeadBack ends the snapshot. Copies it could not settle keep their mark.
 func (d *DB) EndHeadBack(workspace string) error {
 	_, err := d.db.Exec(`DELETE FROM config WHERE key=?`, headBackKey(workspace))

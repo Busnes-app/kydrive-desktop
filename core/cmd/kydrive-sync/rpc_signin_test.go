@@ -98,6 +98,20 @@ func TestSignInKeepsWorkspaces(t *testing.T) {
 	}
 }
 
+// Sign in again marks each kept workspace for a snapshot that deletes and overwrites nothing.
+func TestSignInTakesAKeepingSnapshot(t *testing.T) {
+	srv := server(t)
+	d, ctl := start(t, srv)
+	signedOut(t, d, ctl, srv.URL)
+	var out struct{}
+	if err := ctl("SignIn", struct{}{}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if d.db.Get("headback:w1") == "" {
+		t.Fatal("sign in did not mark the workspace")
+	}
+}
+
 // Q3: Sign in again as another account is refused and keeps everything as it was.
 func TestSignInRefusesAnotherAccount(t *testing.T) {
 	srv := server(t)

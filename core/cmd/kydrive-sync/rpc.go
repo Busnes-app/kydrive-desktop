@@ -392,6 +392,11 @@ func (c *Core) SignIn(_ struct{}, _ *struct{}) error {
 			return err
 		}
 	}
+	// The bindings stay, but the server may have gone back to a backup since (engine.DB.SignedInAgain).
+	if err := d.db.SignedInAgain(); err != nil {
+		d.revoke(server, tok)
+		return err
+	}
 	return d.activate(server, name, tok)
 }
 
